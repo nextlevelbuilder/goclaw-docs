@@ -6,10 +6,10 @@
 
 GoClaw includes a built-in browser automation tool powered by [Rod](https://github.com/go-rod/rod) and the Chrome DevTools Protocol (CDP). Agents can open URLs, interact with elements, capture screenshots, and read page content — all through a structured tool interface.
 
-Two operating modes are supported:
+The main operating modes are:
 
 - **Local Chrome**: Rod launches a local Chrome process automatically
-- **Remote Chrome sidecar**: Connect to a headless Chrome container via CDP (recommended for servers and Docker)
+- **Remote Chrome**: Connect to a local sidecar or an authenticated hosted browser over CDP (recommended for servers and Docker)
 
 ---
 
@@ -69,6 +69,24 @@ The Chrome container has a healthcheck that confirms CDP is ready before GoClaw 
 ## Local Chrome (Dev Only)
 
 Without `GOCLAW_BROWSER_REMOTE_URL`, Rod launches a local Chrome process. Chrome must be installed on the host. This is suitable for local development but not recommended for servers.
+
+---
+
+## Hosted Chrome
+
+`GOCLAW_BROWSER_REMOTE_URL` accepts a browser-level `wss://` endpoint whose path and query identify an authenticated hosted Chrome session. GoClaw uses that endpoint directly instead of rewriting it into a host-root `/json/version` request.
+
+For example, create a persistent browser and CDP link with Cloudbrowser:
+
+```bash
+export GOCLAW_BROWSER_ID="$(cloudbrowser create -name goclaw-browser -output json | jq -r .browserId)"
+export GOCLAW_BROWSER_REMOTE_URL="$(cloudbrowser links create "$GOCLAW_BROWSER_ID" -audience cdp -permission control -output url)"
+goclaw gateway
+```
+
+Keep the complete URL in the environment or another secret store. Its query commonly contains the browser credential. GoClaw redacts that credential from browser status and connection logs.
+
+The hosted service owns the browser lifecycle. GoClaw can disconnect without stopping the remote browser. Create, pause, resume, and revoke the browser through the provider; see the [Cloudbrowser connection guide](https://cloudbrowser.tv/docs/connections).
 
 ---
 

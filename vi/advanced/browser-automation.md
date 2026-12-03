@@ -8,10 +8,10 @@
 
 GoClaw tích hợp sẵn tool tự động hóa trình duyệt được cung cấp bởi [Rod](https://github.com/go-rod/rod) và Chrome DevTools Protocol (CDP). Agent có thể mở URL, tương tác với các phần tử, chụp ảnh màn hình, và đọc nội dung trang — tất cả thông qua giao diện tool có cấu trúc.
 
-Hai chế độ hoạt động được hỗ trợ:
+Các chế độ hoạt động chính:
 
 - **Local Chrome**: Rod tự động khởi chạy tiến trình Chrome local
-- **Remote Chrome sidecar**: Kết nối đến container Chrome headless qua CDP (khuyến nghị cho server và Docker)
+- **Remote Chrome**: Kết nối đến sidecar local hoặc trình duyệt hosted có xác thực qua CDP (khuyến nghị cho server và Docker)
 
 ---
 
@@ -71,6 +71,24 @@ Container Chrome có healthcheck xác nhận CDP sẵn sàng trước khi GoClaw
 ## Local Chrome (Chỉ cho Dev)
 
 Khi không có `GOCLAW_BROWSER_REMOTE_URL`, Rod khởi chạy tiến trình Chrome local. Chrome phải được cài trên host. Phù hợp cho phát triển local nhưng không khuyến nghị cho server.
+
+---
+
+## Chrome hosted
+
+`GOCLAW_BROWSER_REMOTE_URL` chấp nhận endpoint `wss://` ở cấp trình duyệt. Path và query của URL xác định một phiên Chrome hosted có xác thực; GoClaw kết nối trực tiếp đến URL đó thay vì đổi thành request `/json/version` ở root của host.
+
+Ví dụ, tạo trình duyệt lưu trạng thái và liên kết CDP bằng Cloudbrowser:
+
+```bash
+export GOCLAW_BROWSER_ID="$(cloudbrowser create -name goclaw-browser -output json | jq -r .browserId)"
+export GOCLAW_BROWSER_REMOTE_URL="$(cloudbrowser links create "$GOCLAW_BROWSER_ID" -audience cdp -permission control -output url)"
+goclaw gateway
+```
+
+Giữ URL đầy đủ trong biến môi trường hoặc secret store. Query thường chứa credential của trình duyệt. GoClaw che credential này trong trạng thái trình duyệt và log kết nối.
+
+Dịch vụ hosted quản lý vòng đời trình duyệt. GoClaw có thể ngắt kết nối mà không dừng trình duyệt remote. Dùng dịch vụ để tạo, pause, resume và revoke trình duyệt; xem [hướng dẫn kết nối Cloudbrowser](https://cloudbrowser.tv/docs/connections).
 
 ---
 
