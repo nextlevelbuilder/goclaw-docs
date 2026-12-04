@@ -76,19 +76,17 @@ Chrome 容器有健康检查，确认 CDP 就绪后 GoClaw 才启动。
 
 ## 托管 Chrome
 
-`GOCLAW_BROWSER_REMOTE_URL` 可以接受浏览器级 `wss://` 地址。地址的 path 和 query 用于标识带认证的托管 Chrome 会话；GoClaw 会直接连接该地址，不会把它改写为根路径的 `/json/version` 请求。
+托管 CDP 需要 [GoClaw v3.15.0-beta.266](https://github.com/nextlevelbuilder/goclaw/releases/tag/v3.15.0-beta.266) 或支持直连端点的后续版本。将 `GOCLAW_BROWSER_REMOTE_URL` 设置为服务商提供的完整浏览器级 `wss://` URL。若 WebSocket URL 包含路径或查询参数，GoClaw 会直接连接。若只提供源地址，GoClaw 仍通过 `/json/version` 查找连接端点。
 
-例如，使用 Cloudbrowser 创建持久化浏览器和 CDP 链接：
+从密钥存储将服务商提供的 URL 载入 `CDP_URL`，然后启动已配置的 Gateway。
 
 ```bash
-export GOCLAW_BROWSER_ID="$(cloudbrowser create -name goclaw-browser -output json | jq -r .browserId)"
-export GOCLAW_BROWSER_REMOTE_URL="$(cloudbrowser links create "$GOCLAW_BROWSER_ID" -audience cdp -permission control -output url)"
-goclaw gateway
+GOCLAW_BROWSER_REMOTE_URL="$CDP_URL" goclaw gateway
 ```
 
-完整 URL 应保存在环境变量或其他密钥存储中，因为 query 通常包含浏览器凭据。GoClaw 会在浏览器状态和连接日志中隐藏该凭据。
+保护整个 URL。路径和查询参数都可能包含凭据。GoClaw 的浏览器状态和 Gateway 启动日志仅显示源地址。
 
-托管服务负责浏览器生命周期。GoClaw 断开连接时不会停止远程浏览器。请通过服务创建、暂停、恢复和撤销浏览器，参见 [Cloudbrowser 连接指南](https://cloudbrowser.tv/docs/connections)。
+服务商管理浏览器的生命周期。GoClaw 断开连接后，浏览器仍会运行。请通过服务商暂停或删除浏览器，或撤销连接 URL。[Cloudbrowser CDP 连接文档](https://cloudbrowser.tv/docs/connections)提供了浏览器级端点的示例。
 
 ---
 

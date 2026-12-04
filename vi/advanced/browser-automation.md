@@ -76,19 +76,17 @@ Khi không có `GOCLAW_BROWSER_REMOTE_URL`, Rod khởi chạy tiến trình Chro
 
 ## Chrome hosted
 
-`GOCLAW_BROWSER_REMOTE_URL` chấp nhận endpoint `wss://` ở cấp trình duyệt. Path và query của URL xác định một phiên Chrome hosted có xác thực; GoClaw kết nối trực tiếp đến URL đó thay vì đổi thành request `/json/version` ở root của host.
+Kết nối CDP hosted yêu cầu [GoClaw v3.15.0-beta.266](https://github.com/nextlevelbuilder/goclaw/releases/tag/v3.15.0-beta.266) hoặc bản mới hơn có hỗ trợ kết nối trực tiếp. Đặt `GOCLAW_BROWSER_REMOTE_URL` thành URL `wss://` cấp trình duyệt đầy đủ do nhà cung cấp cấp. GoClaw kết nối trực tiếp khi URL WebSocket có đường dẫn hoặc query. Với URL chỉ có origin, GoClaw vẫn dùng `/json/version` để tìm endpoint.
 
-Ví dụ, tạo trình duyệt lưu trạng thái và liên kết CDP bằng Cloudbrowser:
+Nạp URL của nhà cung cấp từ kho bí mật vào `CDP_URL`, rồi khởi động gateway đã cấu hình.
 
 ```bash
-export GOCLAW_BROWSER_ID="$(cloudbrowser create -name goclaw-browser -output json | jq -r .browserId)"
-export GOCLAW_BROWSER_REMOTE_URL="$(cloudbrowser links create "$GOCLAW_BROWSER_ID" -audience cdp -permission control -output url)"
-goclaw gateway
+GOCLAW_BROWSER_REMOTE_URL="$CDP_URL" goclaw gateway
 ```
 
-Giữ URL đầy đủ trong biến môi trường hoặc secret store. Query thường chứa credential của trình duyệt. GoClaw che credential này trong trạng thái trình duyệt và log kết nối.
+Giữ kín toàn bộ URL. Cả đường dẫn và query đều có thể chứa thông tin xác thực. GoClaw chỉ hiển thị origin trong trạng thái trình duyệt và log khởi động gateway.
 
-Dịch vụ hosted quản lý vòng đời trình duyệt. GoClaw có thể ngắt kết nối mà không dừng trình duyệt remote. Dùng dịch vụ để tạo, pause, resume và revoke trình duyệt; xem [hướng dẫn kết nối Cloudbrowser](https://cloudbrowser.tv/docs/connections).
+Nhà cung cấp quản lý vòng đời trình duyệt. Khi GoClaw ngắt kết nối, trình duyệt vẫn chạy. Dùng nhà cung cấp để tạm dừng hoặc xóa trình duyệt và thu hồi URL kết nối. Xem [tài liệu kết nối CDP của Cloudbrowser](https://cloudbrowser.tv/docs/connections) để biết một ví dụ về endpoint cấp trình duyệt.
 
 ---
 

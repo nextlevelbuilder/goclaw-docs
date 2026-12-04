@@ -74,19 +74,17 @@ Without `GOCLAW_BROWSER_REMOTE_URL`, Rod launches a local Chrome process. Chrome
 
 ## Hosted Chrome
 
-`GOCLAW_BROWSER_REMOTE_URL` accepts a browser-level `wss://` endpoint whose path and query identify an authenticated hosted Chrome session. GoClaw uses that endpoint directly instead of rewriting it into a host-root `/json/version` request.
+Hosted CDP requires [GoClaw v3.15.0-beta.266](https://github.com/nextlevelbuilder/goclaw/releases/tag/v3.15.0-beta.266) or a later build with direct endpoint support. Set `GOCLAW_BROWSER_REMOTE_URL` to the complete browser-level `wss://` URL from your provider. GoClaw uses a WebSocket URL with a path or query directly. A bare origin still uses `/json/version` for discovery.
 
-For example, create a persistent browser and CDP link with Cloudbrowser:
+Load the provider's URL into `CDP_URL` from your secret store, then start the configured gateway.
 
 ```bash
-export GOCLAW_BROWSER_ID="$(cloudbrowser create -name goclaw-browser -output json | jq -r .browserId)"
-export GOCLAW_BROWSER_REMOTE_URL="$(cloudbrowser links create "$GOCLAW_BROWSER_ID" -audience cdp -permission control -output url)"
-goclaw gateway
+GOCLAW_BROWSER_REMOTE_URL="$CDP_URL" goclaw gateway
 ```
 
-Keep the complete URL in the environment or another secret store. Its query commonly contains the browser credential. GoClaw redacts that credential from browser status and connection logs.
+Keep the whole URL private. Both the path and query can hold credentials. GoClaw shows only the origin in browser status and gateway startup logs.
 
-The hosted service owns the browser lifecycle. GoClaw can disconnect without stopping the remote browser. Create, pause, resume, and revoke the browser through the provider; see the [Cloudbrowser connection guide](https://cloudbrowser.tv/docs/connections).
+Your provider controls the lifecycle. Disconnecting GoClaw leaves the browser running. Use the provider to pause or delete it and to revoke a connection URL. For an example of a browser-level endpoint, see [Cloudbrowser's CDP connection reference](https://cloudbrowser.tv/docs/connections).
 
 ---
 
