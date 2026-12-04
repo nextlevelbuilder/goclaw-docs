@@ -6,10 +6,10 @@
 
 GoClaw includes a built-in browser automation tool powered by [Rod](https://github.com/go-rod/rod) and the Chrome DevTools Protocol (CDP). Agents can open URLs, interact with elements, capture screenshots, and read page content — all through a structured tool interface.
 
-Two operating modes are supported:
+The main operating modes are:
 
 - **Local Chrome**: Rod launches a local Chrome process automatically
-- **Remote Chrome sidecar**: Connect to a headless Chrome container via CDP (recommended for servers and Docker)
+- **Remote Chrome**: Connect to a local sidecar or an authenticated hosted browser over CDP (recommended for servers and Docker)
 
 ---
 
@@ -69,6 +69,22 @@ The Chrome container has a healthcheck that confirms CDP is ready before GoClaw 
 ## Local Chrome (Dev Only)
 
 Without `GOCLAW_BROWSER_REMOTE_URL`, Rod launches a local Chrome process. Chrome must be installed on the host. This is suitable for local development but not recommended for servers.
+
+---
+
+## Hosted Chrome
+
+Hosted CDP requires [GoClaw v3.15.0-beta.266](https://github.com/nextlevelbuilder/goclaw/releases/tag/v3.15.0-beta.266) or a later build with direct endpoint support. Set `GOCLAW_BROWSER_REMOTE_URL` to the complete browser-level `wss://` URL from your provider. GoClaw uses a WebSocket URL with a path or query directly. A bare origin still uses `/json/version` for discovery.
+
+Load the provider's URL into `CDP_URL` from your secret store, then start the configured gateway.
+
+```bash
+GOCLAW_BROWSER_REMOTE_URL="$CDP_URL" goclaw gateway
+```
+
+Keep the whole URL private. Both the path and query can hold credentials. GoClaw shows only the origin in browser status and gateway startup logs.
+
+Your provider controls the lifecycle. Disconnecting GoClaw leaves the browser running. Use the provider to pause or delete it and to revoke a connection URL. For an example of a browser-level endpoint, see [Cloudbrowser's CDP connection reference](https://cloudbrowser.tv/docs/connections).
 
 ---
 

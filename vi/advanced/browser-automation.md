@@ -8,10 +8,10 @@
 
 GoClaw tích hợp sẵn tool tự động hóa trình duyệt được cung cấp bởi [Rod](https://github.com/go-rod/rod) và Chrome DevTools Protocol (CDP). Agent có thể mở URL, tương tác với các phần tử, chụp ảnh màn hình, và đọc nội dung trang — tất cả thông qua giao diện tool có cấu trúc.
 
-Hai chế độ hoạt động được hỗ trợ:
+Các chế độ hoạt động chính:
 
 - **Local Chrome**: Rod tự động khởi chạy tiến trình Chrome local
-- **Remote Chrome sidecar**: Kết nối đến container Chrome headless qua CDP (khuyến nghị cho server và Docker)
+- **Remote Chrome**: Kết nối đến sidecar local hoặc trình duyệt hosted có xác thực qua CDP (khuyến nghị cho server và Docker)
 
 ---
 
@@ -71,6 +71,22 @@ Container Chrome có healthcheck xác nhận CDP sẵn sàng trước khi GoClaw
 ## Local Chrome (Chỉ cho Dev)
 
 Khi không có `GOCLAW_BROWSER_REMOTE_URL`, Rod khởi chạy tiến trình Chrome local. Chrome phải được cài trên host. Phù hợp cho phát triển local nhưng không khuyến nghị cho server.
+
+---
+
+## Chrome hosted
+
+Kết nối CDP hosted yêu cầu [GoClaw v3.15.0-beta.266](https://github.com/nextlevelbuilder/goclaw/releases/tag/v3.15.0-beta.266) hoặc bản mới hơn có hỗ trợ kết nối trực tiếp. Đặt `GOCLAW_BROWSER_REMOTE_URL` thành URL `wss://` cấp trình duyệt đầy đủ do nhà cung cấp cấp. GoClaw kết nối trực tiếp khi URL WebSocket có đường dẫn hoặc query. Với URL chỉ có origin, GoClaw vẫn dùng `/json/version` để tìm endpoint.
+
+Nạp URL của nhà cung cấp từ kho bí mật vào `CDP_URL`, rồi khởi động gateway đã cấu hình.
+
+```bash
+GOCLAW_BROWSER_REMOTE_URL="$CDP_URL" goclaw gateway
+```
+
+Giữ kín toàn bộ URL. Cả đường dẫn và query đều có thể chứa thông tin xác thực. GoClaw chỉ hiển thị origin trong trạng thái trình duyệt và log khởi động gateway.
+
+Nhà cung cấp quản lý vòng đời trình duyệt. Khi GoClaw ngắt kết nối, trình duyệt vẫn chạy. Dùng nhà cung cấp để tạm dừng hoặc xóa trình duyệt và thu hồi URL kết nối. Xem [tài liệu kết nối CDP của Cloudbrowser](https://cloudbrowser.tv/docs/connections) để biết một ví dụ về endpoint cấp trình duyệt.
 
 ---
 

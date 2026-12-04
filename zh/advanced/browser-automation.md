@@ -8,10 +8,10 @@
 
 GoClaw 内置了由 [Rod](https://github.com/go-rod/rod) 和 Chrome DevTools Protocol（CDP）驱动的浏览器自动化工具。Agent 可以打开 URL、与元素交互、捕获截图、读取页面内容 — 一切通过结构化工具接口完成。
 
-支持两种运行模式：
+主要运行模式包括：
 
 - **本地 Chrome**：Rod 自动启动本地 Chrome 进程
-- **远程 Chrome sidecar**：通过 CDP 连接到无头 Chrome 容器（推荐用于服务器和 Docker）
+- **远程 Chrome**：通过 CDP 连接本地 sidecar 或带认证的托管浏览器（推荐用于服务器和 Docker）
 
 ---
 
@@ -71,6 +71,22 @@ Chrome 容器有健康检查，确认 CDP 就绪后 GoClaw 才启动。
 ## 本地 Chrome（仅限开发）
 
 未设置 `GOCLAW_BROWSER_REMOTE_URL` 时，Rod 启动本地 Chrome 进程。宿主机必须已安装 Chrome。适合本地开发，不推荐用于服务器。
+
+---
+
+## 托管 Chrome
+
+托管 CDP 需要 [GoClaw v3.15.0-beta.266](https://github.com/nextlevelbuilder/goclaw/releases/tag/v3.15.0-beta.266) 或支持直连端点的后续版本。将 `GOCLAW_BROWSER_REMOTE_URL` 设置为服务商提供的完整浏览器级 `wss://` URL。若 WebSocket URL 包含路径或查询参数，GoClaw 会直接连接。若只提供源地址，GoClaw 仍通过 `/json/version` 查找连接端点。
+
+从密钥存储将服务商提供的 URL 载入 `CDP_URL`，然后启动已配置的 Gateway。
+
+```bash
+GOCLAW_BROWSER_REMOTE_URL="$CDP_URL" goclaw gateway
+```
+
+保护整个 URL。路径和查询参数都可能包含凭据。GoClaw 的浏览器状态和 Gateway 启动日志仅显示源地址。
+
+服务商管理浏览器的生命周期。GoClaw 断开连接后，浏览器仍会运行。请通过服务商暂停或删除浏览器，或撤销连接 URL。[Cloudbrowser CDP 连接文档](https://cloudbrowser.tv/docs/connections)提供了浏览器级端点的示例。
 
 ---
 
