@@ -26,7 +26,7 @@ agent 的部分配置可以从 chat 中更改（例如启用 file writer 或 hea
 
 | 字段 | 示例 | 含义 |
 |------|------|------|
-| `scope` | `agent`、`group:*`、`group:zalo:123`、`group:telegram:-100`、`*` | grant 适用的位置。 |
+| `scope` | `agent`、`group:*`、`group:my-zalo-oa:123`、`group:my-telegram-bot:-100`、`guild:<id>:*`、`*` | grant 适用的位置。在 `group:` 范围中，中间部分是 channel 的**实例名称**，而不是平台名称。 |
 | `config_type` | `file_writer`、`heartbeat`、`cron`、`context_files`、`*` | grant 覆盖的操作族。 |
 | `user_id` | `123456`、`zalo-user-id`、`*` | grant 覆盖的对象。`*` 授予所选范围内的每位成员。 |
 | `permission` | `allow`、`deny` | 决策。deny 可以覆盖更宽的 allow。 |
@@ -35,13 +35,13 @@ agent 的部分配置可以从 chat 中更改（例如启用 file writer 或 hea
 
 当多行匹配同一请求时，GoClaw 自上而下解析，并停在第一个适用的规则：
 
-1. 个体 deny。
+1. 个体 deny（针对该确切 `user_id` 的行）。
 2. 个体 allow。
-3. 范围/用户通配符 deny。
-4. 范围/用户通配符 allow。
+3. `user_id="*"` deny。
+4. `user_id="*"` allow。
 5. 默认 deny。
 
-因此针对某个用户的特定 `deny` 始终胜过通配符 `allow`，未匹配到的任何内容都按默认拒绝。
+只有 `user_id` 通配符会降低一行的优先级。针对特定用户的行，即使其 `scope` 或 `config_type` 是通配符，仍属于个体行。因此针对某个用户的特定 `deny` 始终胜过通配符 `allow`，未匹配到的任何内容都按默认拒绝。
 
 ## Channel 矩阵
 
@@ -51,9 +51,9 @@ agent 能做什么取决于请求来自哪里。下表汇总了常见的 channel
 |-----------------|-----------------|----------|-------------------|------------------------|--------------|
 | Dashboard | 受 RBAC 控制 | N/A | admin/operator 路径，然后 workspace 边界 | admin 路径，然后 context interceptor | 使用 Permissions 选项卡 |
 | 私信 | 按 agent/session 访问 | Channel adapter | 由 workspace 边界允许 | 由 agent/context 规则允许 | 通常不需要 |
-| Telegram group | Group 范围 + sender ID | Channel adapter | group 受控时需要 `file_writer` | 需要 `context_files` 或 `file_writer` 且 sender 真实 | `scope=group:telegram:<chatId>`、`user_id=*` |
-| Zalo group | Group 范围 + sender ID | Channel adapter、group thread 元数据 | group 受控时需要 `file_writer` | 需要 `context_files` 或 `file_writer` 且 sender 真实 | `scope=group:zalo:<chatId>`、`user_id=*` |
-| Discord guild/channel | Guild 范围 + sender ID | Channel adapter | guild 受控时需要 `file_writer` | 需要 `context_files` 或 `file_writer` 且 sender 真实 | `scope=guild:<id>` 或匹配的 group 范围、`user_id=*` |
+| Telegram group | Group 范围 + sender ID | Channel adapter | group 受控时需要 `file_writer` | 需要 `context_files` 或 `file_writer` 且 sender 真实 | `scope=group:<实例名称>:<chatId>`、`user_id=*` |
+| Zalo group | Group 范围 + sender ID | Channel adapter、group thread 元数据 | group 受控时需要 `file_writer` | 需要 `context_files` 或 `file_writer` 且 sender 真实 | `scope=group:<实例名称>:<chatId>`、`user_id=*` |
+| Discord guild/channel | Guild 范围 + sender ID | Channel adapter | guild 受控时需要 `file_writer` | 需要 `context_files` 或 `file_writer` 且 sender 真实 | `scope=guild:<id>:*`、`user_id=*` |
 | 计划/主动运行 | 系统 sender | Channel adapter | group 受控写入被拒绝，除非 context 被提升 | 受保护 group context 写入被拒绝 | 配置显式规则，或从 dashboard/admin context 运行 |
 
 ## Zalo context 写入规则
@@ -61,7 +61,7 @@ agent 能做什么取决于请求来自哪里。下表汇总了常见的 channel
 一个常见的 Zalo group 失败是：agent 试图从一个缺少 sender 的 group session 写入受保护的 context 文件——`SOUL.md`、`IDENTITY.md`、`AGENTS.md`、`USER.md`、`USER_PREDEFINED.md` 或 `CAPABILITIES.md`。受保护的 context 写入会经过 group permission gate，要求：
 
 - `sender_id` 是**真实的平台用户**，不为空或合成。
-- `user_id` 标识 group 范围，例如 `group:zalo:<chatId>`。
+- `user_id` 标识 group 范围，例如 `group:my-zalo-oa:<chatId>`，其中 `my-zalo-oa` 是 channel 实例名称。
 - sender 匹配一个 `context_files` allow（或旧版 `file_writer` allow），包括 `user_id="*"` 这样的通配符行。
 - 缺少租户 context 或 permission-store 错误会 **fail closed**——写入被拒绝而非被允许。
 
@@ -110,7 +110,7 @@ Context 凭证行**绝不返回 secret 材料**。它们仅投影元数据，例
 
 | 问题 | 解决方案 |
 |------|----------|
-| Zalo group context 写入被拒绝 | 确保消息有真实的 `sender_id`，并为 `group:zalo:<chatId>` 存在匹配的 `context_files`（或 `file_writer`）allow。 |
+| Zalo group context 写入被拒绝 | 确保消息有真实的 `sender_id`，并为 `group:<实例名称>:<chatId>` 存在匹配的 `context_files`（或 `file_writer`）allow。 |
 | 通配符 allow 未生效 | 个体 `deny` 胜过通配符 `allow`。移除 deny 或将其范围收窄。 |
 | 计划运行无法写 group 文件 | 主动/系统运行对 group 受控写入被拒绝——配置显式规则或从 dashboard/admin context 运行。 |
 | GoClaw 发送的回复从未送达 | channel adapter 拒绝了投递——GoClaw 权限与平台发送权限相互独立。 |

@@ -9,15 +9,15 @@ Giao tiếp RPC trực tiếp với GoClaw gateway qua WebSocket. Không cần n
 **Endpoint:**
 
 ```
-ws://your-gateway.com:8080/ws
-wss://your-gateway.com:8080/ws  (TLS)
+ws://your-gateway.com:18790/ws
+wss://your-gateway.com:18790/ws  (TLS)
 ```
 
 **WebSocket Upgrade:**
 
 ```
 GET /ws HTTP/1.1
-Host: your-gateway.com:8080
+Host: your-gateway.com:18790
 Upgrade: websocket
 Connection: Upgrade
 Sec-WebSocket-Key: ...
@@ -46,7 +46,7 @@ Tin nhắn đầu tiên phải là frame `connect`:
 
 | Trường | Kiểu | Bắt buộc | Mô tả |
 |-------|------|----------|-------------|
-| `token` | string | Không | Token API của gateway (trống = vai trò viewer) |
+| `token` | string | Không | Gateway token hoặc API key. Nếu không có, kết nối sẽ bắt đầu [browser pairing](/channel-browser-pairing) hoặc bị từ chối |
 | `user_id` | string | Có | Định danh client/user (mờ đục, tối đa 255 ký tự) |
 
 **Response:**
@@ -66,9 +66,12 @@ Tin nhắn đầu tiên phải là frame `connect`:
 
 ### Vai trò
 
-- **viewer** (mặc định): Chỉ đọc (không có token hoặc token sai)
-- **operator**: Đọc + ghi + chat
-- **admin**: Toàn quyền (với token gateway đúng)
+- **viewer**: Chỉ đọc (API key có `operator.read`)
+- **operator**: Đọc + ghi + chat (trình duyệt đã pairing, hoặc API key có scope ghi)
+- **admin**: Quyền quản trị (gateway token, hoặc API key có `operator.admin`)
+- **owner**: Mọi quyền, bao gồm `config.*` (gateway token cùng một `user_id` nằm trong `gateway.owner_ids`; chỉ `system` khi danh sách đó trống)
+
+Không có vai trò mặc định. Token sai trả về `UNAUTHORIZED`. Token trống trả về `ok: true` kèm `"status": "pending_pairing"` và một mã pairing; kết nối vẫn chưa được xác thực cho đến khi admin phê duyệt. Chỉ gateway chạy ở chế độ local no-auth (không cấu hình token) mới chấp nhận kết nối không có credentials, với vai trò `operator`.
 
 ## Gửi tin nhắn
 
@@ -82,7 +85,8 @@ Sau khi xác thực, gửi request `chat.send`:
   "params": {
     "agentId": "main",
     "message": "What is 2+2?",
-    "channel": "websocket"
+    "sessionKey": "agent:main:ws:direct:my-chat",
+    "stream": true
   }
 }
 ```
@@ -91,10 +95,11 @@ Sau khi xác thực, gửi request `chat.send`:
 
 | Trường | Kiểu | Mô tả |
 |-------|------|-------------|
-| `agentId` | string | Agent cần truy vấn |
+| `agentId` | string | Agent cần truy vấn (mặc định: agent trong `sessionKey`, nếu không có thì `default`) |
 | `message` | string | Tin nhắn của user |
-| `channel` | string | Thường là `"websocket"` |
-| `sessionId` | string | Tuỳ chọn: tiếp tục session hiện có |
+| `sessionKey` | string | Tuỳ chọn: session cần tạo hoặc tiếp tục. Khi bỏ qua, mỗi lần gọi bắt đầu một session mới |
+| `stream` | boolean | Tuỳ chọn: `true` gửi câu trả lời ngay trong lúc được sinh ra. Mặc định `false`: mỗi phản hồi của model đến dưới dạng một event `chunk`, nên một run có dùng tool có thể gửi nhiều event |
+| `media` | array | Tuỳ chọn: file đính kèm dưới dạng các object `{path, filename}` |
 
 **Response:**
 
@@ -104,10 +109,12 @@ Sau khi xác thực, gửi request `chat.send`:
   "id": "2",
   "ok": true,
   "payload": {
+    "runId": "5f0c2b9e-7f0d-4c55-9d5e-0a3a8a8f6c11",
     "content": "2+2 equals 4.",
     "usage": {
-      "input_tokens": 42,
-      "output_tokens": 8
+      "prompt_tokens": 42,
+      "completion_tokens": 8,
+      "total_tokens": 50
     }
   }
 }
@@ -120,28 +127,35 @@ Trong quá trình agent xử lý, server đẩy event:
 ```json
 {
   "type": "event",
-  "event": "chat",
+  "event": "agent",
   "payload": {
-    "chunk": "2+2 equals",
-    "delta": " equals"
-  },
-  "seq": 1
+    "type": "chunk",
+    "agentId": "main",
+    "runId": "5f0c2b9e-7f0d-4c55-9d5e-0a3a8a8f6c11",
+    "sessionKey": "agent:main:ws:direct:my-chat",
+    "payload": { "content": "2+2 equals" }
+  }
 }
 ```
 
 **Loại Event:**
 
-| Event | Payload | Mô tả |
+Mọi event của run đều dùng tên event `agent`. Hãy kiểm tra `payload.type`; dữ liệu nằm trong `payload.payload` lồng bên trong.
+
+| `payload.type` | `payload.payload` | Mô tả |
 |-------|---------|-------------|
-| `chat` | `{chunk, delta}` | Streaming text chunk |
-| `agent` | `{run_id, status}` | Vòng đời agent (started, completed, failed) |
-| `tool.call` | `{tool, input}` | Gọi tool |
-| `tool.result` | `{tool, output}` | Kết quả tool |
+| `chunk` | `{content}` | Nội dung câu trả lời |
+| `thinking` | `{content}` | Nội dung suy luận |
+| `run.started` | `{message}` | Run đã bắt đầu |
+| `run.completed` | `{content, usage, ...}` | Run đã hoàn tất |
+| `run.failed` | `{error}` | Run thất bại |
+| `tool.call` | `{name, id, arguments}` | Gọi tool |
+| `tool.result` | `{name, id, is_error, ...}` | Kết quả tool |
 
 ## Client JavaScript tối giản
 
 ```javascript
-const ws = new WebSocket('ws://localhost:8080/ws');
+const ws = new WebSocket('ws://localhost:18790/ws');
 
 ws.onopen = () => {
   // Xác thực
@@ -150,6 +164,7 @@ ws.onopen = () => {
     id: '1',
     method: 'connect',
     params: {
+      token: 'YOUR_GATEWAY_TOKEN',
       user_id: 'web_client_1'
     }
   }));
@@ -157,6 +172,11 @@ ws.onopen = () => {
 
 ws.onmessage = (event) => {
   const frame = JSON.parse(event.data);
+
+  if (frame.type === 'res' && !frame.ok) {
+    console.error('Request failed:', frame.error.message);
+    return;
+  }
 
   if (frame.type === 'res' && frame.id === '1') {
     // Đã kết nối! Giờ gửi tin nhắn
@@ -167,7 +187,8 @@ ws.onmessage = (event) => {
       params: {
         agentId: 'main',
         message: 'Hello!',
-        channel: 'websocket'
+        sessionKey: 'agent:main:ws:direct:my-chat',
+        stream: true
       }
     }));
   }
@@ -176,8 +197,8 @@ ws.onmessage = (event) => {
     console.log('Response:', frame.payload.content);
   }
 
-  if (frame.type === 'event' && frame.event === 'chat') {
-    console.log('Chunk:', frame.payload.chunk);
+  if (frame.type === 'event' && frame.event === 'agent' && frame.payload.type === 'chunk') {
+    console.log('Chunk:', frame.payload.payload.content);
   }
 };
 
@@ -192,7 +213,7 @@ ws.onclose = () => {
 
 ## Quản lý Session
 
-Dùng lại session ID để tiếp tục cuộc trò chuyện:
+Dùng lại session key để tiếp tục cuộc trò chuyện:
 
 ```json
 {
@@ -202,13 +223,12 @@ Dùng lại session ID để tiếp tục cuộc trò chuyện:
   "params": {
     "agentId": "main",
     "message": "Add 5 to the result.",
-    "sessionId": "session_xyz",
-    "channel": "websocket"
+    "sessionKey": "agent:main:ws:direct:my-chat"
   }
 }
 ```
 
-Session ID được trả về trong mỗi response. Lưu lại và truyền vào để duy trì lịch sử cuộc trò chuyện.
+Bạn tự chọn key theo dạng `agent:<agentId>:ws:direct:<conversation-id>` và truyền cùng key đó trong mọi lần gọi. Response của `chat.send` không chứa session key; nếu bỏ qua key, mỗi lần gọi sẽ bắt đầu một session mới không có lịch sử. Event `agent` mang key trong `payload.sessionKey`.
 
 ## Keepalive
 
@@ -223,7 +243,7 @@ Server gửi ping frame mỗi 30 giây. Client phải trả lời bằng pong. H
 | Deadline ghi | 10 giây |
 | Buffer gửi | 256 tin nhắn |
 
-Tin nhắn vượt giới hạn bị drop và ghi log.
+Tin nhắn vượt giới hạn đọc sẽ làm đóng kết nối. Khi buffer gửi đầy, các tin nhắn gửi đi tiếp theo bị drop và ghi log.
 
 ## Xử lý lỗi
 
@@ -249,7 +269,7 @@ Request thất bại bao gồm chi tiết lỗi:
 | "Connection refused" | Kiểm tra gateway đang chạy trên host/port đúng. |
 | "Unauthorized" | Xác minh token đúng. Kiểm tra user_id đã được cung cấp. |
 | "Message too large" | Giảm kích thước tin nhắn (giới hạn 512 KB). |
-| Không có streaming event | Đảm bảo provider hỗ trợ streaming. Kiểm tra cấu hình model. |
+| Không có streaming event | Đặt `stream: true` trong `chat.send`. Đảm bảo provider hỗ trợ streaming. Kiểm tra cấu hình model. |
 | Kết nối bị ngắt | Server có thể đã đạt giới hạn message buffer. Kết nối lại và tiếp tục session. |
 
 ## Tiếp theo

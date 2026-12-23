@@ -100,9 +100,13 @@ Server push không có request trước.
 {
   "type": "event",
   "event": "agent",
-  "payload": { "type": "chunk", "text": "Hello" },
-  "seq": 42,
-  "stateVersion": { "presence": 1, "health": 2 }
+  "payload": {
+    "type": "chunk",
+    "agentId": "default",
+    "runId": "5f0c2b9e-7f0d-4c55-9d5e-0a3a8a8f6c11",
+    "sessionKey": "agent:default:ws:direct:demo",
+    "payload": { "content": "Hello" }
+  }
 }
 ```
 
@@ -111,8 +115,8 @@ Server push không có request trước.
 | `type` | string | Luôn là `"event"` |
 | `event` | string | Tên event |
 | `payload` | any | Dữ liệu theo từng event |
-| `seq` | integer | Số thứ tự tăng dần |
-| `stateVersion` | object | Version counter cho optimistic state sync (`presence`, `health`) |
+| `seq` | integer | Dành riêng. Hiện chưa được đặt, nên không dùng để sắp xếp thứ tự hoặc phát hiện thiếu event |
+| `stateVersion` | object | Dành riêng. Hiện chưa được đặt |
 
 ---
 
@@ -128,7 +132,7 @@ Request đầu tiên phải là `connect`. Gateway reject bất kỳ method nào
   "method": "connect",
   "params": {
     "token": "YOUR_GATEWAY_TOKEN",
-    "protocol": 3
+    "user_id": "user-123"
   }
 }
 
@@ -137,11 +141,22 @@ Request đầu tiên phải là `connect`. Gateway reject bất kỳ method nào
   "type": "res",
   "id": "init",
   "ok": true,
-  "payload": { "version": "v1.2.0", "protocol": 3 }
+  "payload": {
+    "protocol": 3,
+    "role": "admin",
+    "user_id": "user-123",
+    "tenant_id": "0193a5b0-7000-7000-8000-000000000001",
+    "is_owner": false,
+    "is_master_scope": true,
+    "edition": "standard",
+    "server": { "name": "goclaw", "version": "v3.11.0" }
+  }
 }
 ```
 
-Protocol version sai hoặc token không hợp lệ trả về `ok: false` ngay lập tức.
+`tenant_name` và `tenant_slug` được kèm theo khi tra cứu được tenant. Token không hợp lệ trả về `ok: false` ngay lập tức. Protocol version của client không được kiểm tra; hãy so sánh giá trị `protocol` trong response.
+
+> Nếu không có token, response có thể là `ok: true` với `status: "pending_pairing"`, một `pairing_code`, và một `sender_id`. Kết nối đó **chưa được xác thực**: nó chỉ có thể gọi `browser.pairing.status` cho đến khi admin phê duyệt pairing.
 
 **Yêu cầu `user_id`:** Tham số `user_id` trong `connect` bắt buộc để scope session theo từng user. Đây là opaque VARCHAR(255). Với triển khai multi-tenant, dùng định dạng ghép `tenant.{tenantId}.user.{userId}` — GoClaw dùng identity propagation và tin tưởng upstream service cung cấp identity chính xác.
 
@@ -166,10 +181,10 @@ Protocol version sai hoặc token không hợp lệ trả về `ok: false` ngay 
 
 | Method | Params | Mô tả |
 |--------|--------|-------|
-| `chat.send` | `{message, sessionKey?, agentId?}` | Gửi tin nhắn; response stream qua event `agent`/`chat` |
+| `chat.send` | `{message, sessionKey?, agentId?, stream?, media?}` | Gửi tin nhắn; output đến qua event `agent`. Đặt `stream: true` để nhận từng chunk tăng dần; mặc định mỗi phản hồi của model đến dưới dạng một event `chunk` |
 | `chat.history` | `{sessionKey}` | Lấy lịch sử tin nhắn |
 | `chat.abort` | `{sessionKey}` | Hủy run đang diễn ra |
-| `chat.inject` | `{sessionKey, content}` | Inject tin nhắn không trigger run |
+| `chat.inject` | `{sessionKey, message, label?}` | Inject tin nhắn không trigger run |
 | `chat.session.status` | `{sessionKey}` | Lấy trạng thái run và phase hoạt động của session |
 
 ### Quản lý Agents
@@ -177,13 +192,13 @@ Protocol version sai hoặc token không hợp lệ trả về `ok: false` ngay 
 | Method | Params | Mô tả |
 |--------|--------|-------|
 | `agents.list` | — | Liệt kê tất cả agents |
-| `agent.wait` | `{agentId}` | Chờ agent hoàn thành run hiện tại |
+| `agent.wait` | `{agentId}` | Tra cứu một agent. Không chờ: trả về ngay lập tức, luôn với `status: "idle"` |
 | `agents.create` | agent object | Tạo agent |
 | `agents.update` | `{agentId, name?, provider?, model?, model_fallback?, avatar?, status?, workspace?, frontmatter?, context_window?, max_tool_iterations?, is_default?, budget_monthly_cents?, tools_config?, subagents_config?, sandbox_config?, memory_config?, compaction_config?, context_pruning?, other_config?, emoji?, agent_description?, thinking_level?, max_tokens?, self_evolve?, skill_evolve?, skill_nudge_interval?, reasoning_config?, workspace_sharing?, chatgpt_oauth_routing?, shell_deny_groups?, kg_dedup_config?}` | Cập nhật agent |
-| `agents.delete` | `{id}` | Xóa agent |
+| `agents.delete` | `{agentId, deleteFiles?}` | Xóa agent theo key. `deleteFiles` mặc định là `true`, đồng thời xóa cả file workspace của agent; gửi `false` để giữ lại |
 | `agents.files.list` | `{agentId}` | Liệt kê context file |
-| `agents.files.get` | `{agentId, fileName}` | Lấy context file |
-| `agents.files.set` | `{agentId, fileName, content}` | Tạo hoặc cập nhật context file |
+| `agents.files.get` | `{agentId, name}` | Lấy context file. Chỉ chấp nhận các context file đã biết của agent |
+| `agents.files.set` | `{agentId, name, content, propagate?}` | Tạo hoặc cập nhật context file. `propagate: true` cũng đẩy file tới các user instance hiện có |
 | `agent.identity.get` | `{agentId}` | Lấy thông tin persona agent |
 
 ### Sessions
@@ -191,8 +206,8 @@ Protocol version sai hoặc token không hợp lệ trả về `ok: false` ngay 
 | Method | Params | Mô tả |
 |--------|--------|-------|
 | `sessions.list` | `{agentId?}` | Liệt kê session, tùy chọn lọc theo agent |
-| `sessions.preview` | `{sessionKey}` | Lấy tóm tắt session |
-| `sessions.patch` | `{sessionKey, ...fields}` | Patch metadata session |
+| `sessions.preview` | `{key}` | Lấy message và tóm tắt của session |
+| `sessions.patch` | `{key, label?, model?, metadata?}` | Patch metadata session |
 | `sessions.delete` | `{key}` | Xóa session |
 | `sessions.reset` | `{key}` | Xóa lịch sử session |
 | `sessions.compact` | `{key, keepLast?}` | Cắt history còn N message cuối (mặc định 4); bỏ qua nếu history < 6 |
@@ -241,10 +256,10 @@ Các giá trị `item_type` của timeline gồm `activity`, `assistant.message`
 
 | Method | Mô tả |
 |--------|-------|
-| `config.get` | Lấy config hiện tại (secrets đã che) |
-| `config.apply` | Thay thế toàn bộ config |
-| `config.patch` | Patch các field config cụ thể |
-| `config.schema` | Lấy JSON schema cho config |
+| `config.get` | Lấy config hiện tại (secrets đã che; chỉ owner) |
+| `config.apply` | Thay thế toàn bộ config (chỉ owner) |
+| `config.patch` | Patch các field config cụ thể (chỉ owner) |
+| `config.schema` | Lấy JSON schema cho config (chỉ owner) |
 | `config.defaults` | Lấy giá trị mặc định tích hợp + agents.defaults overlay (chỉ đọc, master scope) |
 | `config.permissions.list` | `{agentId, configType?}` | Liệt kê quyền cho một agent |
 | `config.permissions.check` | `{agentId, scope, configType, userId}` | Đánh giá quyết định hiệu lực (`allow` / `deny`) mà không thay đổi dữ liệu |
@@ -362,20 +377,20 @@ Response payload luôn có `resolved`, `ack`, và `split`. `resolved` là behavi
 |--------|--------|-------|
 | `cron.list` | `{includeDisabled?}` | Liệt kê cron job |
 | `cron.create` | cron job object | Tạo cron job |
-| `cron.update` | `{jobId, ...fields}` | Cập nhật cron job |
+| `cron.update` | `{jobId, patch: {...}}` | Cập nhật cron job. Các field thay đổi đặt trong `patch`; field ở cấp ngoài cùng bị bỏ qua |
 | `cron.delete` | `{jobId}` | Xóa cron job |
 | `cron.toggle` | `{jobId, enabled}` | Bật hoặc tắt job |
 | `cron.run` | `{jobId}` | Kích hoạt chạy ngay |
 | `cron.runs` | `{jobId}` | Liệt kê lịch sử chạy |
-| `cron.status` | `{jobId}` | Lấy trạng thái job |
+| `cron.status` | — | Lấy trạng thái scheduler (không phải của một job riêng lẻ) |
 
 ### Skills
 
 | Method | Params | Mô tả |
 |--------|--------|-------|
 | `skills.list` | — | Liệt kê skills |
-| `skills.get` | `{id}` | Lấy chi tiết skill |
-| `skills.update` | `{id, ...fields}` | Cập nhật metadata skill |
+| `skills.get` | `{name}` | Lấy chi tiết skill |
+| `skills.update` | `{id, updates: {...}}` | Cập nhật metadata skill. `id` là UUID của skill; các field thay đổi đặt trong `updates` |
 
 ### Hooks
 
@@ -391,7 +406,7 @@ Quản lý lifecycle hook lưu trong `agent_hooks`. Xem [Agent Hooks](/hooks-qua
 | `hooks.delete` | `{hookId}` | Xóa hook (hook builtin trả về lỗi) |
 | `hooks.toggle` | `{hookId, enabled}` | Bật hoặc tắt hook |
 | `hooks.test` | `{config, sampleEvent?}` | Dry-run hook config; không ghi audit row |
-| `hooks.history` | — | Liệt kê audit record từ `hook_executions` |
+| `hooks.history` | — | Chưa khả dụng: luôn trả về danh sách `executions` rỗng và một `note` |
 
 **`hooks.list` — tham số lọc:**
 
@@ -407,15 +422,15 @@ Quản lý lifecycle hook lưu trong `agent_hooks`. Xem [Agent Hooks](/hooks-qua
 | Field | Kiểu | Bắt buộc | Mô tả |
 |-------|------|----------|-------|
 | `event` | string | có | Tên lifecycle event |
-| `handler_type` | string | có | `command`, `http`, hoặc `prompt` |
+| `handler_type` | string | có | `command`, `http`, `prompt`, hoặc `script` |
 | `scope` | string | có | `global`, `tenant`, hoặc `agent` |
 | `name` | string | không | Nhãn dễ đọc |
-| `matcher` | string | không | Regex tool name |
+| `matcher` | string | không | Regex tool name. Prompt hook cần `matcher` hoặc `if_expr`; tùy chọn với các handler khác |
 | `if_expr` | string | không | Biểu thức CEL thay cho matcher |
 | `timeout_ms` | int | không | Timeout ms mỗi hook (mặc định 5000, tối đa 10000) |
-| `on_timeout` | string | không | `block` (mặc định) hoặc `allow` |
+| `on_timeout` | string | không | `block` hoặc `allow`. Mặc định là `block` với các event chặn (`user_prompt_submit`, `pre_tool_use`, `subagent_start`) và `allow` với các event còn lại |
 | `priority` | int | không | Cao hơn chạy trước |
-| `enabled` | bool | không | Mặc định true |
+| `enabled` | bool | không | Gửi `true` để kích hoạt hook; nếu bỏ qua, hook được tạo ở trạng thái tắt |
 | `config` | object | có | Sub-config theo handler |
 | `agent_ids` | array | không | Danh sách UUID cho scope=agent |
 
@@ -440,7 +455,7 @@ Quản lý lifecycle hook lưu trong `agent_hooks`. Xem [Agent Hooks](/hooks-qua
 |--------|-------|
 | `channels.list` | Liệt kê channel đang active |
 | `channels.status` | Lấy channel health |
-| `channels.toggle` | Bật/tắt channel |
+| `channels.toggle` | Chưa được triển khai: luôn trả về `NOT_FOUND`. Hãy dùng `channels.instances.update` với `enabled` |
 | `channels.instances.list` | Liệt kê DB channel instance |
 | `channels.instances.get` | Lấy channel instance |
 | `channels.instances.create` | Tạo channel instance |
@@ -451,7 +466,7 @@ Quản lý lifecycle hook lưu trong `agent_hooks`. Xem [Agent Hooks](/hooks-qua
 
 | Method | Params | Mô tả |
 |--------|--------|-------|
-| `device.pair.request` | `{channel, chatId}` | Yêu cầu pairing code |
+| `device.pair.request` | `{senderId, channel, chatId?, accountId?}` | Yêu cầu pairing code |
 | `device.pair.approve` | `{code, approvedBy}` | Phê duyệt pairing request |
 | `device.pair.deny` | `{code}` | Từ chối pairing request |
 | `device.pair.list` | — | Liệt kê pairing đang chờ và đã phê duyệt |
@@ -526,9 +541,9 @@ Quản lý lifecycle hook lưu trong `agent_hooks`. Xem [Agent Hooks](/hooks-qua
 
 | Method | Params | Mô tả |
 |--------|--------|-------|
-| `api_keys.list` | — | Liệt kê API key (non-admin chỉ thấy key của mình) |
-| `api_keys.create` | `{name, scopes, expires_in?, owner_id?, tenant_id?}` | Tạo API key; trả về raw key một lần duy nhất |
-| `api_keys.revoke` | `{id}` | Thu hồi API key (non-admin chỉ thu hồi key của mình) |
+| `api_keys.list` | — | Liệt kê API key (chỉ admin) |
+| `api_keys.create` | `{name, scopes, expires_in?, owner_id?, tenant_id?}` | Tạo API key; trả về raw key một lần duy nhất (chỉ admin) |
+| `api_keys.revoke` | `{id}` | Thu hồi API key (chỉ admin) |
 
 ### Voices (TTS)
 
@@ -539,22 +554,22 @@ Quản lý lifecycle hook lưu trong `agent_hooks`. Xem [Agent Hooks](/hooks-qua
 
 ### Workstations
 
-> **Chỉ bản Standard edition.** Method không được đăng ký khi gateway chạy ở Lite edition; lời gọi trả về `method_not_found`. Mọi method đều yêu cầu admin role.
+> **Chỉ bản Standard edition.** Method không được đăng ký khi gateway chạy ở Lite edition; lời gọi trả về `INVALID_REQUEST` với thông báo "unknown method". Mọi method đều yêu cầu admin role.
 
 | Method | Params | Mô tả |
 |--------|--------|-------|
 | `workstations.list` | — | Liệt kê workstation cho tenant hiện tại |
 | `workstations.get` | `{id}` | Lấy thông tin workstation |
 | `workstations.create` | `{workstationKey, name, backendType, metadata, defaultCwd?, defaultEnv?}` | Tạo workstation (`backendType` là `ssh` hoặc `docker`) |
-| `workstations.update` | `{id, ...fields}` | Cập nhật workstation |
+| `workstations.update` | `{id, updates: {...}}` | Cập nhật workstation. Các key trong `updates` dùng snake_case, như `name`, `default_cwd`, hoặc `active` |
 | `workstations.delete` | `{id}` | Xóa workstation |
-| `workstations.testConnection` | `{id}` | Thăm dò kết nối backend mà không thực thi lệnh |
+| `workstations.testConnection` | `{id}` | Chưa được triển khai: luôn trả về `NOT_IMPLEMENTED` |
 | `workstations.linkAgent` | `{workstationId, agentId, isDefault?}` | Liên kết agent với workstation |
 | `workstations.unlinkAgent` | `{workstationId, agentId}` | Hủy liên kết |
 | `workstations.permissions.list` | `{workstationId}` | Liệt kê các mẫu allowlist |
-| `workstations.permissions.add` | `{workstationId, pattern, description?, enabled?}` | Thêm mẫu allowlist |
-| `workstations.permissions.remove` | `{workstationId, permissionId}` | Xóa một mẫu |
-| `workstations.permissions.toggle` | `{workstationId, permissionId, enabled}` | Bật/tắt một mẫu |
+| `workstations.permissions.add` | `{workstationId, pattern}` | Thêm mẫu allowlist (được tạo ở trạng thái bật) |
+| `workstations.permissions.remove` | `{id}` | Xóa một mẫu (`id` là permission ID) |
+| `workstations.permissions.toggle` | `{id, enabled}` | Bật/tắt một mẫu (`id` là permission ID) |
 | `workstations.activity.list` | `{workstationId, limit?, before?, action?}` | Audit log phân trang; filter `action` nhận `exec` hoặc `deny` |
 
 ### Tenants
@@ -563,7 +578,7 @@ Quản lý lifecycle hook lưu trong `agent_hooks`. Xem [Agent Hooks](/hooks-qua
 |--------|--------|-------|
 | `tenants.list` | — | Liệt kê tất cả tenant (chỉ owner) |
 | `tenants.get` | `{id}` | Lấy tenant theo ID |
-| `tenants.create` | `{name, slug, settings?}` | Tạo tenant và workspace |
+| `tenants.create` | `{name, slug}` | Tạo tenant và workspace. Đặt `settings` sau đó bằng `tenants.update` |
 | `tenants.update` | `{id, name?, status?, settings?}` | Cập nhật thuộc tính tenant |
 | `tenants.users.list` | `{tenant_id}` | Liệt kê user trong tenant |
 | `tenants.users.add` | `{tenant_id, user_id, role?}` | Thêm user (role: owner/admin/operator/member/viewer) |
@@ -577,8 +592,6 @@ Quản lý lifecycle hook lưu trong `agent_hooks`. Xem [Agent Hooks](/hooks-qua
 | `whatsapp.qr.start` | `{instance_id}` | Bắt đầu quy trình đăng nhập QR WhatsApp |
 | `zalo.personal.qr.start` | `{instance_id}` | Bắt đầu quy trình đăng nhập QR Zalo Personal |
 | `zalo.personal.contacts` | `{instance_id}` | Lấy danh sách bạn bè và nhóm Zalo |
-
-> **Trạng thái: Đã lên kế hoạch** — `whatsapp.qr.start`, `zalo.personal.qr.start` và `zalo.personal.contacts` đã có hằng số protocol nhưng handler chưa được triển khai trong gateway.
 
 ### Bitrix Portals
 
@@ -596,7 +609,7 @@ Quản lý self-service các kết nối portal Bitrix24. Mọi method đều gi
 | Param | Kiểu | Mô tả |
 |-------|------|-------|
 | `name` | string | Slug portal — chữ thường, số, gạch ngang, gạch dưới (2–64 ký tự) |
-| `domain` | string | Host portal — `*.bitrix24.{com,eu,ru,…}` hoặc `*.bitrix.info` |
+| `domain` | string | Host portal — `*.bitrix24.{com,eu,ru,…}`, `*.bitrix.info`, hoặc hostname self-hosted kèm port tùy chọn (được kiểm tra theo SSRF policy) |
 | `client_id` | string | Bitrix OAuth client ID |
 | `client_secret` | string | Bitrix OAuth client secret |
 
@@ -608,7 +621,7 @@ Quản lý self-service các kết nối portal Bitrix24. Mọi method đều gi
 
 ### Agent Events (`"agent"`)
 
-Phát ra trong quá trình agent run. Kiểm tra `payload.type`:
+Phát ra trong quá trình agent run. Kiểm tra `payload.type`; dữ liệu của event nằm trong `payload.payload` lồng bên trong:
 
 | `payload.type` | Mô tả |
 |----------------|-------|
@@ -619,43 +632,27 @@ Phát ra trong quá trình agent run. Kiểm tra `payload.type`:
 | `run.retrying` | Run đang được retry |
 | `tool.call` | Tool được gọi |
 | `tool.result` | Tool trả kết quả |
-| `block.reply` | Reply bị input guard chặn |
+| `block.reply` | Tin nhắn trung gian của assistant (text tiến độ hoặc thông báo gọi tool) được gửi trong khi run |
 | `activity` | Cập nhật hoạt động agent |
 
 ### Chat Events (`"chat"`)
 
+Output chat không dùng tên event riêng. Các loại này cũng đến dưới dạng event `agent`, với text nằm trong `payload.payload.content`:
+
 | `payload.type` | Mô tả |
 |----------------|-------|
-| `chunk` | Token text streaming |
-| `message` | Tin nhắn đầy đủ (non-streaming) |
+| `chunk` | Nội dung câu trả lời: tăng dần với `stream: true`, nếu không thì một event cho mỗi phản hồi của model (một run có dùng tool có thể gửi nhiều event) |
 | `thinking` | Extended thinking / reasoning output |
 
 ### System & Các Event Khác
 
 | Event | Mô tả |
 |-------|-------|
-| `health` | Ping health định kỳ của gateway |
-| `tick` | Heartbeat tick |
 | `shutdown` | Gateway đang tắt |
 | `cron` | Cron job status thay đổi |
-| `exec.approval.requested` | Shell command cần user phê duyệt |
-| `exec.approval.resolved` | Quyết định phê duyệt đã có |
 | `device.pair.requested` | Pairing request mới từ channel user |
 | `device.pair.resolved` | Pairing được phê duyệt hoặc từ chối |
-| `presence` | Thay đổi trạng thái hiện diện của user |
 | `agent.summoning` | Predefined agent persona generation đang diễn ra |
-| `delegation.started` | Bắt đầu delegation sang subagent |
-| `delegation.completed` | Delegation hoàn thành thành công |
-| `delegation.failed` | Delegation thất bại |
-| `delegation.cancelled` | Delegation bị huỷ |
-| `delegation.progress` | Kết quả delegation trung gian |
-| `delegation.announce` | Kết quả subagent được gom lại gửi về parent |
-| `delegation.accumulated` | Kết quả delegation tích luỹ |
-| `connect.challenge` | Challenge xác thực được phát |
-| `voicewake.changed` | Cài đặt voice wake word thay đổi |
-| `talk.mode` | Trạng thái talk mode thay đổi |
-| `node.pair.requested` | Nhận được node pairing request |
-| `node.pair.resolved` | Node pairing được giải quyết |
 | `session.updated` | Metadata chat session được cập nhật |
 | `trace.updated` | Agent trace được cập nhật |
 | `heartbeat` | Sự kiện thực thi heartbeat |
@@ -687,7 +684,6 @@ Phát ra trong quá trình agent run. Kiểm tra `payload.type`:
 | `team.deleted` | Team bị xóa |
 | `team.member.added` | Thành viên được thêm vào team |
 | `team.member.removed` | Thành viên bị xóa khỏi team |
-| `team.message.sent` | Tin nhắn peer-to-peer trong team |
 | `team.leader.processing` | Team leader đang xử lý request |
 | `team.task.created` | Task được tạo |
 | `team.task.completed` | Task hoàn thành |
@@ -716,7 +712,7 @@ const ws = new WebSocket("ws://localhost:18790/ws");
 ws.onopen = () => {
   ws.send(JSON.stringify({
     type: "req", id: "1", method: "connect",
-    params: { token: "YOUR_TOKEN", user_id: "user-123", protocol: 3 }
+    params: { token: "YOUR_TOKEN", user_id: "user-123" }
   }));
 };
 
@@ -727,14 +723,14 @@ ws.onmessage = (e) => {
   if (frame.type === "res" && frame.id === "1" && frame.ok) {
     ws.send(JSON.stringify({
       type: "req", id: "2", method: "chat.send",
-      params: { message: "Hello!", sessionKey: "user:demo" }
+      params: { message: "Hello!", sessionKey: "agent:default:ws:direct:demo", stream: true }
     }));
   }
 
   // Stream response token
-  if (frame.type === "event" && frame.event === "chat") {
+  if (frame.type === "event" && frame.event === "agent") {
     if (frame.payload?.type === "chunk") {
-      process.stdout.write(frame.payload.text ?? "");
+      process.stdout.write(frame.payload.payload?.content ?? "");
     }
   }
 };

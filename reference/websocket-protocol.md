@@ -98,9 +98,13 @@ Server-pushed without a preceding request.
 {
   "type": "event",
   "event": "agent",
-  "payload": { "type": "chunk", "text": "Hello" },
-  "seq": 42,
-  "stateVersion": { "presence": 1, "health": 2 }
+  "payload": {
+    "type": "chunk",
+    "agentId": "default",
+    "runId": "5f0c2b9e-7f0d-4c55-9d5e-0a3a8a8f6c11",
+    "sessionKey": "agent:default:ws:direct:demo",
+    "payload": { "content": "Hello" }
+  }
 }
 ```
 
@@ -109,8 +113,8 @@ Server-pushed without a preceding request.
 | `type` | string | Always `"event"` |
 | `event` | string | Event name |
 | `payload` | any | Event-specific data |
-| `seq` | integer | Monotonically increasing ordering number |
-| `stateVersion` | object | Version counters for optimistic state sync (`presence`, `health`) |
+| `seq` | integer | Reserved. Not currently set, so do not use it for ordering or gap detection |
+| `stateVersion` | object | Reserved. Not currently set |
 
 ---
 
@@ -126,7 +130,7 @@ The first request must be `connect`. The gateway rejects any other method until 
   "method": "connect",
   "params": {
     "token": "YOUR_GATEWAY_TOKEN",
-    "protocol": 3
+    "user_id": "user-123"
   }
 }
 
@@ -135,11 +139,22 @@ The first request must be `connect`. The gateway rejects any other method until 
   "type": "res",
   "id": "init",
   "ok": true,
-  "payload": { "version": "v1.2.0", "protocol": 3 }
+  "payload": {
+    "protocol": 3,
+    "role": "admin",
+    "user_id": "user-123",
+    "tenant_id": "0193a5b0-7000-7000-8000-000000000001",
+    "is_owner": false,
+    "is_master_scope": true,
+    "edition": "standard",
+    "server": { "name": "goclaw", "version": "v3.11.0" }
+  }
 }
 ```
 
-A wrong protocol version or invalid token returns `ok: false` immediately.
+`tenant_name` and `tenant_slug` are included when the tenant can be looked up. An invalid token returns `ok: false` immediately. The client's protocol version is not checked; compare the `protocol` value in the response instead.
+
+> Without a token, the response can be `ok: true` with `status: "pending_pairing"`, a `pairing_code`, and a `sender_id`. That connection is **not authenticated** yet: it can only call `browser.pairing.status` until an admin approves the pairing.
 
 **`user_id` requirement:** The `user_id` parameter in `connect` is required for per-user session scoping. It is an opaque VARCHAR(255). For multi-tenant deployments, use the compound format `tenant.{tenantId}.user.{userId}` — GoClaw uses identity propagation and trusts the upstream service to supply the correct identity.
 
@@ -163,10 +178,10 @@ A wrong protocol version or invalid token returns `ok: false` immediately.
 
 | Method | Params | Description |
 |--------|--------|-------------|
-| `chat.send` | `{message, sessionKey?, agentId?}` | Send a message; response streams via `agent`/`chat` events |
+| `chat.send` | `{message, sessionKey?, agentId?, stream?, media?}` | Send a message; output arrives via `agent` events. Set `stream: true` for incremental chunks; by default each model reply arrives as one `chunk` event |
 | `chat.history` | `{sessionKey}` | Retrieve message history |
 | `chat.abort` | `{sessionKey}` | Abort an in-progress run |
-| `chat.inject` | `{sessionKey, content}` | Inject a message without triggering a run |
+| `chat.inject` | `{sessionKey, message, label?}` | Inject a message without triggering a run |
 | `chat.session.status` | `{sessionKey}` | Get live run state + activity phase of a session |
 
 ### Agents Management
@@ -174,13 +189,13 @@ A wrong protocol version or invalid token returns `ok: false` immediately.
 | Method | Params | Description |
 |--------|--------|-------------|
 | `agents.list` | — | List all agents |
-| `agent.wait` | `{agentId}` | Wait for agent to finish current run |
+| `agent.wait` | `{agentId}` | Look up an agent. Does not wait: returns immediately, always with `status: "idle"` |
 | `agents.create` | agent object | Create an agent |
 | `agents.update` | `{agentId, name?, provider?, model?, model_fallback?, avatar?, status?, workspace?, frontmatter?, context_window?, max_tool_iterations?, is_default?, budget_monthly_cents?, tools_config?, subagents_config?, sandbox_config?, memory_config?, compaction_config?, context_pruning?, other_config?, emoji?, agent_description?, thinking_level?, max_tokens?, self_evolve?, skill_evolve?, skill_nudge_interval?, reasoning_config?, workspace_sharing?, chatgpt_oauth_routing?, shell_deny_groups?, kg_dedup_config?}` | Update an agent |
-| `agents.delete` | `{id}` | Delete an agent |
+| `agents.delete` | `{agentId, deleteFiles?}` | Delete an agent by its key. `deleteFiles` defaults to `true`, which also removes the agent's workspace files; send `false` to keep them |
 | `agents.files.list` | `{agentId}` | List context files |
-| `agents.files.get` | `{agentId, fileName}` | Get a context file |
-| `agents.files.set` | `{agentId, fileName, content}` | Create or update a context file |
+| `agents.files.get` | `{agentId, name}` | Get a context file. Only the agent's known context files are accepted |
+| `agents.files.set` | `{agentId, name, content, propagate?}` | Create or update a context file. `propagate: true` also pushes it to existing user instances |
 | `agent.identity.get` | `{agentId}` | Get agent persona info |
 | `agents.links.list` | `{agentId, direction?}` | List delegation links (`"from"`, `"to"`, `"all"`) |
 | `agents.links.create` | `{sourceAgent, targetAgent, direction?, description?, maxConcurrent?, settings?}` | Create a delegation link between agents |
@@ -192,8 +207,8 @@ A wrong protocol version or invalid token returns `ok: false` immediately.
 | Method | Params | Description |
 |--------|--------|-------------|
 | `sessions.list` | `{agentId?}` | List sessions, optionally filtered by agent |
-| `sessions.preview` | `{sessionKey}` | Get session summary |
-| `sessions.patch` | `{sessionKey, ...fields}` | Patch session metadata |
+| `sessions.preview` | `{key}` | Get session messages and summary |
+| `sessions.patch` | `{key, label?, model?, metadata?}` | Patch session metadata |
 | `sessions.delete` | `{key}` | Delete a session |
 | `sessions.reset` | `{key}` | Clear session history |
 | `sessions.compact` | `{key, keepLast?}` | Truncate history to last N messages (default 4); no-op if history < 6 |
@@ -242,10 +257,10 @@ Timeline `item_type` values include `activity`, `assistant.message`, `tool.call`
 
 | Method | Description |
 |--------|-------------|
-| `config.get` | Get current config (secrets redacted) |
-| `config.apply` | Replace config entirely |
-| `config.patch` | Patch specific config fields |
-| `config.schema` | Get JSON schema for config |
+| `config.get` | Get current config (secrets redacted; owner only) |
+| `config.apply` | Replace config entirely (owner only) |
+| `config.patch` | Patch specific config fields (owner only) |
+| `config.schema` | Get JSON schema for config (owner only) |
 | `config.defaults` | Get compiled-in defaults + agents.defaults overlay (read-only, master scope) |
 | `config.permissions.list` | `{agentId, configType?}` | List permissions for an agent |
 | `config.permissions.check` | `{agentId, scope, configType, userId}` | Evaluate the effective decision (`allow` / `deny`) without mutating |
@@ -363,20 +378,20 @@ The response payload always contains `resolved`, `ack`, and `split`. `resolved` 
 |--------|--------|-------------|
 | `cron.list` | `{includeDisabled?}` | List cron jobs |
 | `cron.create` | cron job object | Create a cron job |
-| `cron.update` | `{jobId, ...fields}` | Update a cron job |
+| `cron.update` | `{jobId, patch: {...}}` | Update a cron job. Changed fields go inside `patch`; top-level fields are ignored |
 | `cron.delete` | `{jobId}` | Delete a cron job |
 | `cron.toggle` | `{jobId, enabled}` | Enable or disable a job |
 | `cron.run` | `{jobId}` | Trigger immediate run |
 | `cron.runs` | `{jobId}` | List run history |
-| `cron.status` | `{jobId}` | Get job status |
+| `cron.status` | — | Get the scheduler status (not a single job's) |
 
 ### Skills
 
 | Method | Params | Description |
 |--------|--------|-------------|
 | `skills.list` | — | List skills |
-| `skills.get` | `{id}` | Get skill details |
-| `skills.update` | `{id, ...fields}` | Update skill metadata |
+| `skills.get` | `{name}` | Get skill details |
+| `skills.update` | `{id, updates: {...}}` | Update skill metadata. `id` is the skill UUID; changed fields go inside `updates` |
 
 ### Hooks
 
@@ -392,7 +407,7 @@ Manage lifecycle hooks stored in `agent_hooks`. See [Agent Hooks](/hooks-quality
 | `hooks.delete` | `{hookId}` | Delete a hook (builtin hooks return error) |
 | `hooks.toggle` | `{hookId, enabled}` | Enable or disable a hook |
 | `hooks.test` | `{config, sampleEvent?}` | Dry-run a hook config; no audit row written |
-| `hooks.history` | — | List `hook_executions` audit records |
+| `hooks.history` | — | Not available yet: always returns an empty `executions` list and a `note` |
 
 **`hooks.list` — filter params:**
 
@@ -414,15 +429,15 @@ Manage lifecycle hooks stored in `agent_hooks`. See [Agent Hooks](/hooks-quality
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `event` | string | yes | Lifecycle event name |
-| `handler_type` | string | yes | `command`, `http`, or `prompt` |
+| `handler_type` | string | yes | `command`, `http`, `prompt`, or `script` |
 | `scope` | string | yes | `global`, `tenant`, or `agent` |
 | `name` | string | no | Human-readable label |
-| `matcher` | string | no | Tool name regex (optional for command/http; required for prompt) |
+| `matcher` | string | no | Tool name regex. Prompt hooks need `matcher` or `if_expr`; optional for the other handlers |
 | `if_expr` | string | no | CEL expression alternative to matcher |
 | `timeout_ms` | int | no | Per-hook timeout ms (default 5000, max 10000) |
-| `on_timeout` | string | no | `block` (default) or `allow` |
+| `on_timeout` | string | no | `block` or `allow`. Defaults to `block` for blocking events (`user_prompt_submit`, `pre_tool_use`, `subagent_start`) and `allow` for the others |
 | `priority` | int | no | Higher runs first |
-| `enabled` | bool | no | Default true |
+| `enabled` | bool | no | Send `true` to activate the hook; when omitted, it is created disabled |
 | `config` | object | yes | Handler-specific sub-config |
 | `agent_ids` | array | no | UUID list for scope=agent |
 
@@ -455,7 +470,7 @@ Manage lifecycle hooks stored in `agent_hooks`. See [Agent Hooks](/hooks-quality
 |--------|-------------|
 | `channels.list` | List active channels |
 | `channels.status` | Get channel health |
-| `channels.toggle` | Enable/disable a channel |
+| `channels.toggle` | Not implemented: always returns `NOT_FOUND`. Use `channels.instances.update` with `enabled` instead |
 | `channels.instances.list` | List DB channel instances |
 | `channels.instances.get` | Get a channel instance |
 | `channels.instances.create` | Create a channel instance |
@@ -466,7 +481,7 @@ Manage lifecycle hooks stored in `agent_hooks`. See [Agent Hooks](/hooks-quality
 
 | Method | Params | Description |
 |--------|--------|-------------|
-| `device.pair.request` | `{channel, chatId}` | Request pairing code |
+| `device.pair.request` | `{senderId, channel, chatId?, accountId?}` | Request pairing code |
 | `device.pair.approve` | `{code, approvedBy}` | Approve a pairing request |
 | `device.pair.deny` | `{code}` | Deny a pairing request |
 | `device.pair.list` | — | List pending and approved pairings |
@@ -543,9 +558,9 @@ Manage lifecycle hooks stored in `agent_hooks`. See [Agent Hooks](/hooks-quality
 
 | Method | Params | Description |
 |--------|--------|-------------|
-| `api_keys.list` | — | List API keys (non-admin sees own only) |
-| `api_keys.create` | `{name, scopes, expires_in?, owner_id?, tenant_id?}` | Create an API key; returns raw key once |
-| `api_keys.revoke` | `{id}` | Revoke an API key (non-admin can revoke own only) |
+| `api_keys.list` | — | List API keys (admin only) |
+| `api_keys.create` | `{name, scopes, expires_in?, owner_id?, tenant_id?}` | Create an API key; returns raw key once (admin only) |
+| `api_keys.revoke` | `{id}` | Revoke an API key (admin only) |
 
 ### Voices (TTS)
 
@@ -556,22 +571,22 @@ Manage lifecycle hooks stored in `agent_hooks`. See [Agent Hooks](/hooks-quality
 
 ### Workstations
 
-> **Standard edition only.** Methods are not registered when the gateway runs in Lite edition; calls return `method_not_found`. Admin role required for every method.
+> **Standard edition only.** Methods are not registered when the gateway runs in Lite edition; calls return `INVALID_REQUEST` with an "unknown method" message. Admin role required for every method.
 
 | Method | Params | Description |
 |--------|--------|-------------|
 | `workstations.list` | — | List workstations for the current tenant |
 | `workstations.get` | `{id}` | Get a workstation |
 | `workstations.create` | `{workstationKey, name, backendType, metadata, defaultCwd?, defaultEnv?}` | Create a workstation (`backendType` is `ssh` or `docker`) |
-| `workstations.update` | `{id, ...fields}` | Update a workstation |
+| `workstations.update` | `{id, updates: {...}}` | Update a workstation. Keys inside `updates` are snake_case, such as `name`, `default_cwd`, or `active` |
 | `workstations.delete` | `{id}` | Delete a workstation |
-| `workstations.testConnection` | `{id}` | Probe backend connectivity without executing commands |
+| `workstations.testConnection` | `{id}` | Not implemented: always returns `NOT_IMPLEMENTED` |
 | `workstations.linkAgent` | `{workstationId, agentId, isDefault?}` | Link an agent to a workstation |
 | `workstations.unlinkAgent` | `{workstationId, agentId}` | Remove the link |
 | `workstations.permissions.list` | `{workstationId}` | List allowlist patterns |
-| `workstations.permissions.add` | `{workstationId, pattern, description?, enabled?}` | Append an allowlist pattern |
-| `workstations.permissions.remove` | `{workstationId, permissionId}` | Remove a pattern |
-| `workstations.permissions.toggle` | `{workstationId, permissionId, enabled}` | Enable/disable a pattern |
+| `workstations.permissions.add` | `{workstationId, pattern}` | Append an allowlist pattern (created enabled) |
+| `workstations.permissions.remove` | `{id}` | Remove a pattern (`id` is the permission ID) |
+| `workstations.permissions.toggle` | `{id, enabled}` | Enable/disable a pattern (`id` is the permission ID) |
 | `workstations.activity.list` | `{workstationId, limit?, before?, action?}` | Paginated activity audit log; `action` filter accepts `exec` or `deny` |
 
 ### Tenants
@@ -580,7 +595,7 @@ Manage lifecycle hooks stored in `agent_hooks`. See [Agent Hooks](/hooks-quality
 |--------|--------|-------------|
 | `tenants.list` | — | List all tenants (owner only) |
 | `tenants.get` | `{id}` | Get a tenant by ID |
-| `tenants.create` | `{name, slug, settings?}` | Create a tenant and its workspace |
+| `tenants.create` | `{name, slug}` | Create a tenant and its workspace. Set `settings` afterwards with `tenants.update` |
 | `tenants.update` | `{id, name?, status?, settings?}` | Update tenant properties |
 | `tenants.users.list` | `{tenant_id}` | List users in a tenant |
 | `tenants.users.add` | `{tenant_id, user_id, role?}` | Add user (roles: owner/admin/operator/member/viewer) |
@@ -594,8 +609,6 @@ Manage lifecycle hooks stored in `agent_hooks`. See [Agent Hooks](/hooks-quality
 | `whatsapp.qr.start` | `{instance_id}` | Start WhatsApp QR login flow for direct WhatsApp channel |
 | `zalo.personal.qr.start` | `{instance_id}` | Start Zalo Personal QR login flow |
 | `zalo.personal.contacts` | `{instance_id}` | Fetch Zalo friends and groups |
-
-> **Status: Planned** — `whatsapp.qr.start`, `zalo.personal.qr.start`, and `zalo.personal.contacts` have protocol constants defined but handlers are not yet implemented in the gateway.
 
 ### Bitrix Portals
 
@@ -613,7 +626,7 @@ Self-service management of Bitrix24 portal connections. All methods are tenant-s
 | Param | Type | Description |
 |-------|------|-------------|
 | `name` | string | Portal slug — lowercase letters, digits, hyphen, underscore (2–64 chars) |
-| `domain` | string | Portal host — `*.bitrix24.{com,eu,ru,…}` or `*.bitrix.info` |
+| `domain` | string | Portal host — `*.bitrix24.{com,eu,ru,…}`, `*.bitrix.info`, or a self-hosted hostname with optional port (checked against the SSRF policy) |
 | `client_id` | string | Bitrix OAuth client ID |
 | `client_secret` | string | Bitrix OAuth client secret |
 
@@ -625,7 +638,7 @@ Self-service management of Bitrix24 portal connections. All methods are tenant-s
 
 ### Agent Events (`"agent"`)
 
-Emitted during agent runs. Check `payload.type`:
+Emitted during agent runs. Check `payload.type`; the event's data is in the nested `payload.payload`:
 
 | `payload.type` | Description |
 |----------------|-------------|
@@ -636,43 +649,27 @@ Emitted during agent runs. Check `payload.type`:
 | `run.retrying` | Run is being retried |
 | `tool.call` | Tool was invoked |
 | `tool.result` | Tool returned a result |
-| `block.reply` | Reply was blocked by input guard |
+| `block.reply` | Intermediate assistant message (progress text or a tool announcement) sent during the run |
 | `activity` | Agent activity update |
 
 ### Chat Events (`"chat"`)
 
+Chat output does not use an event name of its own. These types also arrive as `agent` events, with the text in `payload.payload.content`:
+
 | `payload.type` | Description |
 |----------------|-------------|
-| `chunk` | Streaming text token |
-| `message` | Full message (non-streaming) |
+| `chunk` | Answer text: incremental with `stream: true`, otherwise one event per model reply (a run that uses tools can send several) |
 | `thinking` | Extended thinking / reasoning output |
 
 ### System & Other Events
 
 | Event | Description |
 |-------|-------------|
-| `health` | Periodic gateway health ping |
-| `tick` | Heartbeat tick |
 | `shutdown` | Gateway shutting down |
 | `cron` | Cron job status change |
-| `exec.approval.requested` | Shell command needs user approval |
-| `exec.approval.resolved` | Approval decision made |
 | `device.pair.requested` | New pairing request from channel user |
 | `device.pair.resolved` | Pairing approved or denied |
-| `presence` | User presence change |
 | `agent.summoning` | Predefined agent persona generation in progress |
-| `delegation.started` | Delegation to subagent started |
-| `delegation.completed` | Delegation completed successfully |
-| `delegation.failed` | Delegation failed |
-| `delegation.cancelled` | Delegation was cancelled |
-| `delegation.progress` | Intermediate delegation result |
-| `delegation.announce` | Batched subagent results delivered to parent |
-| `delegation.accumulated` | Accumulated delegation results |
-| `connect.challenge` | Authentication challenge issued |
-| `voicewake.changed` | Voice wake word setting changed |
-| `talk.mode` | Talk mode state change |
-| `node.pair.requested` | Node pairing request received |
-| `node.pair.resolved` | Node pairing resolved |
 | `session.updated` | Chat session metadata updated |
 | `trace.updated` | Agent trace updated |
 | `heartbeat` | Heartbeat execution event |
@@ -706,7 +703,6 @@ Emitted during agent runs. Check `payload.type`:
 | `team.deleted` | Team deleted |
 | `team.member.added` | Member added to team |
 | `team.member.removed` | Member removed from team |
-| `team.message.sent` | Peer-to-peer message in team |
 | `team.leader.processing` | Team leader processing request |
 | `team.task.created` | Task created |
 | `team.task.completed` | Task completed |
@@ -735,7 +731,7 @@ const ws = new WebSocket("ws://localhost:18790/ws");
 ws.onopen = () => {
   ws.send(JSON.stringify({
     type: "req", id: "1", method: "connect",
-    params: { token: "YOUR_TOKEN", user_id: "user-123", protocol: 3 }
+    params: { token: "YOUR_TOKEN", user_id: "user-123" }
   }));
 };
 
@@ -746,14 +742,14 @@ ws.onmessage = (e) => {
   if (frame.type === "res" && frame.id === "1" && frame.ok) {
     ws.send(JSON.stringify({
       type: "req", id: "2", method: "chat.send",
-      params: { message: "Hello!", sessionKey: "user:demo" }
+      params: { message: "Hello!", sessionKey: "agent:default:ws:direct:demo", stream: true }
     }));
   }
 
   // Stream response tokens
-  if (frame.type === "event" && frame.event === "chat") {
+  if (frame.type === "event" && frame.event === "agent") {
     if (frame.payload?.type === "chunk") {
-      process.stdout.write(frame.payload.text ?? "");
+      process.stdout.write(frame.payload.payload?.content ?? "");
     }
   }
 };

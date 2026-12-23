@@ -54,9 +54,9 @@ curl -X POST https://gw.example.com/v1/webhooks \
 {
   "id": "f5a1...",
   "name": "billing-sync",
-  "secret_prefix": "wh_ABCD",
+  "secret_prefix": "wh_ABCDE",
   "secret": "wh_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH",
-  "hmac_signing_key": "a3f4...hex64chars",
+  "hmac_signing_key": "wh_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH",
   "kind": "llm",
   "rate_limit_per_min": 60,
   "require_hmac": true,
@@ -74,7 +74,7 @@ curl -X POST https://gw.example.com/v1/webhooks \
 |------|------|------|------|
 | `name` | string | 是 | 最长 100 字符 |
 | `kind` | string | 是 | `"llm"` 或 `"message"` |
-| `agent_id` | UUID | `llm` 类型必填 | 要触发的 agent |
+| `agent_id` | UUID | 否 | 要触发的 agent。`llm` webhook 应设置该字段：不设置也能创建成功，但之后每次调用都会返回 `400` |
 | `channel_id` | UUID | 可选 | 将 `message` webhook 绑定到特定频道实例 |
 | `require_hmac` | bool | 否 | 强制仅使用 HMAC（禁用 bearer） |
 | `localhost_only` | bool | 否 | 仅允许 127.0.0.1/::1。Lite 版本强制为 `true` |
@@ -106,13 +106,13 @@ Content-Type: application/json
 签名算法：
 
 ```
-signing_key = hex.Decode(hmac_signing_key)   // hex_64 → 32 字节原始数据
+signing_key = utf8_bytes(hmac_signing_key)   // 完整的 "wh_..." 字符串，不解码
 payload     = "{unix_ts}.{request_body_bytes}"
 signature   = HMAC_SHA256(signing_key, payload)
 header      = "t={unix_ts},v1={hex(signature)}"
 ```
 
-`hmac_signing_key` 等于 `hex(SHA-256(raw_secret))`。网关从不存储 raw secret —— 只存哈希及一段 AES-256-GCM 密文（供后台 worker 在投递时重新计算 HMAC）。
+`hmac_signing_key` 与 `secret` 是同一个字符串。请原样使用，不要做 hex 或 base32 解码。网关从不以明文存储 raw secret —— 只存哈希及一段 AES-256-GCM 密文（供后台 worker 在投递时重新计算 HMAC）。
 
 **时间戳偏差。** `|now - t| > 300` 秒的请求会被拒绝。请通过 NTP 同步时钟。
 
@@ -143,9 +143,9 @@ curl -X POST https://gw.example.com/v1/webhooks/llm \
 | `session_key` | string | 否 | 多轮会话连续性的稳定 key |
 | `user_id` | string | 否 | 外部用户标识，用于作用域 |
 | `model` | string | 否 | 单次请求 model 覆盖 |
-| `mode` | string | 否 | `"sync"`（默认）或 `"async"` |
-| `callback_url` | string | async 时必填 | HTTPS URL；按 SSRF 策略校验 |
-| `metadata` | object | 否 | 异步回调时原样回传（最大 8 KB） |
+| `mode` | string | 否 | `"sync"`（默认）或 `"async"`。只要提供了 `callback_url`，即使 `mode` 为 `"sync"`，调用也会异步执行 |
+| `callback_url` | string | async 时必填 | `http` 或 `https` URL；按 SSRF 策略校验 |
+| `metadata` | object | 否 | 异步回调时原样回传。没有单独的大小限制；整个请求 body 上限为 1 MB |
 
 **同步模式** 30 秒超时，返回完整 agent 输出：
 
@@ -193,7 +193,7 @@ curl -X POST https://gw.example.com/v1/webhooks/llm \
 | `channel_name` | string | 是（除非 webhook 已绑定 `channel_id`） | 频道实例名 |
 | `chat_id` | string | 是 | 该频道下的收件人 ID |
 | `content` | string | 是（除非提供 `media_url`） | 文本正文，最大 16 KB |
-| `media_url` | string | 否 | HTTPS URL，按 SSRF 策略校验并先做 HEAD 探测 |
+| `media_url` | string | 否 | `http` 或 `https` URL，按 SSRF 策略校验并先做 HEAD 探测 |
 | `media_caption` | string | 否 | 媒体 caption |
 | `fallback_to_text` | bool | 否 | 为 true 时，频道不支持媒体则仅发文本 |
 
@@ -216,15 +216,17 @@ curl -X POST https://gw.example.com/v1/webhooks/llm \
 所有 webhook 端点均接受 `Idempotency-Key` header（最长 255 字符）。
 
 - 该 key 的首次请求：正常处理。
-- 同 key + 完全相同的 body：直接返回缓存响应，`200 OK`。
+- 同 key + 完全相同的 body：返回已存储的响应，`200 OK`。如果因首次调用仍在运行或已失败而没有已存储的响应，则返回 `202 Accepted` 与 `{"status": "...", "call_id": "..."}`。失败的调用不会在同一 key 下重新执行；如需重试请使用新的 key。
 - 同 key + 不同 body：返回 `409 Conflict`（`webhook.idempotency_conflict`）。
-- key 在 24 小时后过期（`webhook_calls` 表 TTL）。
+- 在对应的 `webhook_calls` 行被删除之前，key 会一直有效匹配。已结束的行会在调用创建 30 天后被清理。
 
 可用 UUID 或 payload 的哈希作为 key。重试时请发送 **完全相同的 body**。
 
 ## 出站回调
 
 `mode=async` 的 LLM 调用会通过 `HTTP POST` 将结果投递到 `callback_url`。投递为 **至少一次**，接收方必须幂等。
+
+agent 的响应只有在投递成功后才会保存，因此每次重试都会**重新运行 agent**。各次尝试的输出可能不同，token 用量和工具副作用也可能重复发生。
 
 每次尝试都携带：
 
@@ -254,15 +256,14 @@ Payload：
 
 重试计划（±10% 抖动）：
 
-| 次序 | 延迟 |
+| 失败的尝试 | 下次尝试前的延迟 |
 |------|------|
-| 1 | 30 秒 |
-| 2 | 2 分钟 |
-| 3 | 10 分钟 |
-| 4 | 1 小时 |
-| 5 | 6 小时 |
+| 1 | 2 分钟 |
+| 2 | 10 分钟 |
+| 3 | 1 小时 |
+| 4 | 6 小时 |
 
-连续 5 次失败后行记录变为 `status=dead`。接收方返回的 `429 Retry-After` 会被遵守（上限 6 小时）。除 `429` 外的 `4xx` 视为永久失败。任何 `2xx` 都标记投递完成。
+5 次尝试均失败后（首次投递加 4 次重试），行记录变为 `status=dead`。接收方返回的 `429 Retry-After` 会被遵守（上限 6 小时）。除 `429` 外的 `4xx` 视为永久失败。任何 `2xx` 都标记投递完成。
 
 ## 校验签名
 
@@ -289,14 +290,10 @@ func verify(body []byte, sigHeader, hmacSigningKey string) error {
             sigHex = part[3:]
         }
     }
-    if abs(time.Now().Unix()-ts) > 300 {
+    if skew := time.Now().Unix() - ts; skew > 300 || skew < -300 {
         return fmt.Errorf("timestamp skew")
     }
-    key, err := hex.DecodeString(hmacSigningKey)
-    if err != nil {
-        return err
-    }
-    mac := hmac.New(sha256.New, key)
+    mac := hmac.New(sha256.New, []byte(hmacSigningKey))
     fmt.Fprintf(mac, "%d.", ts)
     mac.Write(body)
     expected := mac.Sum(nil)
@@ -313,11 +310,10 @@ func verify(body []byte, sigHeader, hmacSigningKey string) error {
 ```js
 const crypto = require('crypto');
 
-function signWebhookRequest(body, hmacSigningKeyHex) {
+function signWebhookRequest(body, hmacSigningKey) {
   const ts = Math.floor(Date.now() / 1000);
-  const key = Buffer.from(hmacSigningKeyHex, 'hex');
   const payload = Buffer.concat([Buffer.from(`${ts}.`), Buffer.from(body)]);
-  const sig = crypto.createHmac('sha256', key).update(payload).digest('hex');
+  const sig = crypto.createHmac('sha256', hmacSigningKey).update(payload).digest('hex');
   return { ts, header: `t=${ts},v1=${sig}` };
 }
 
@@ -340,9 +336,9 @@ await fetch('https://gw.example.com/v1/webhooks/llm', {
 ```python
 import hashlib, hmac, json, os, time, requests
 
-def sign(body: bytes, hmac_signing_key_hex: str) -> str:
+def sign(body: bytes, hmac_signing_key: str) -> str:
     ts = int(time.time())
-    key = bytes.fromhex(hmac_signing_key_hex)
+    key = hmac_signing_key.encode()
     payload = f"{ts}.".encode() + body
     sig = hmac.new(key, payload, hashlib.sha256).hexdigest()
     return f"t={ts},v1={sig}"
@@ -383,11 +379,11 @@ Lite 模式下，所有 webhook 都会被自动创建为 `localhost_only=true`�
 
 ## 安全
 
-- **SSRF 防护。** `media_url` 与 `callback_url` 都按 SSRF 策略校验并做 HEAD 探测；`callback_url` 在投递时会再次校验以防 DNS 重绑定（`security.webhook.callback_ssrf_blocked`）。
+- **SSRF 防护。** `media_url` 与 `callback_url` 接受 `http` 和 `https`，并按 SSRF 策略校验。`media_url` 还会做 HEAD 探测；`callback_url` 在投递时会再次校验以防 DNS 重绑定（`security.webhook.callback_ssrf_blocked`）。
 - **Secret 存储。** 数据库只保存 `SHA-256(secret)` 与 AES-256-GCM 密文，raw secret 不会写日志。
 - **租户隔离。** Agent 与 channel 必须属于该 webhook 的租户（`security.webhook.tenant_mismatch`）。
 - **Rotate。** `POST /v1/webhooks/{id}/rotate` 立即作废旧 secret，没有过渡期。请提前与调用方协调。
-- **加密密钥。** `GOCLAW_ENCRYPTION_KEY`（base64、32 字节原始数据）必须在所有网关副本一致。轮换它会通过标准的密钥轮换迁移重新加密所有 webhook secret。
+- **加密密钥。** `GOCLAW_ENCRYPTION_KEY`（base64、32 字节原始数据）必须在所有网关副本一致。更换该密钥时，GoClaw 不会重新加密已存储的值：现有的 webhook secret 以及所有用旧密钥加密的其他值都将无法解密。此后 HMAC 鉴权和异步回调会失败，直到你为每个 webhook 轮换 secret。
 
 ## 审计 payload
 

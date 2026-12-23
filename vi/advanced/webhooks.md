@@ -54,9 +54,9 @@ Response (201 Created):
 {
   "id": "f5a1...",
   "name": "billing-sync",
-  "secret_prefix": "wh_ABCD",
+  "secret_prefix": "wh_ABCDE",
   "secret": "wh_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH",
-  "hmac_signing_key": "a3f4...hex64chars",
+  "hmac_signing_key": "wh_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH",
   "kind": "llm",
   "rate_limit_per_min": 60,
   "require_hmac": true,
@@ -74,7 +74,7 @@ Response (201 Created):
 |-------|------|----------|---------|
 | `name` | string | có | Tối đa 100 ký tự |
 | `kind` | string | có | `"llm"` hoặc `"message"` |
-| `agent_id` | UUID | với kind `llm` | Agent sẽ được gọi |
+| `agent_id` | UUID | không | Agent sẽ được gọi. Hãy đặt field này cho webhook `llm`: thiếu nó vẫn tạo được webhook, nhưng mọi call sau đó đều trả về `400` |
 | `channel_id` | UUID | tuỳ chọn | Cố định webhook `message` vào một channel cụ thể |
 | `require_hmac` | bool | không | Bắt buộc dùng HMAC (vô hiệu bearer) |
 | `localhost_only` | bool | không | Chỉ chấp nhận 127.0.0.1/::1. Trên Lite luôn bị ép thành `true` |
@@ -106,13 +106,13 @@ Content-Type: application/json
 Thuật toán ký:
 
 ```
-signing_key = hex.Decode(hmac_signing_key)   // hex_64 → 32 raw bytes
+signing_key = utf8_bytes(hmac_signing_key)   // toàn bộ chuỗi "wh_...", không decode
 payload     = "{unix_ts}.{request_body_bytes}"
 signature   = HMAC_SHA256(signing_key, payload)
 header      = "t={unix_ts},v1={hex(signature)}"
 ```
 
-`hmac_signing_key` chính là `hex(SHA-256(raw_secret))`. Gateway không bao giờ lưu raw secret — chỉ lưu hash và một ciphertext AES-256-GCM dùng cho worker outbound khi cần ký lại.
+`hmac_signing_key` là cùng một chuỗi với `secret`. Hãy dùng nguyên chuỗi; không decode hex hay base32. Gateway không bao giờ lưu raw secret dạng plaintext — chỉ lưu hash và một ciphertext AES-256-GCM dùng cho worker outbound khi cần ký lại.
 
 **Timestamp skew.** Request có `|now - t| > 300` giây bị từ chối. Hãy đồng bộ đồng hồ qua NTP.
 
@@ -143,9 +143,9 @@ Các field request:
 | `session_key` | string | không | Khoá để liên tục hội thoại nhiều turn |
 | `user_id` | string | không | Định danh user bên ngoài để scope |
 | `model` | string | không | Override model cho request này |
-| `mode` | string | không | `"sync"` (mặc định) hoặc `"async"` |
-| `callback_url` | string | bắt buộc khi async | HTTPS URL; validate qua SSRF policy |
-| `metadata` | object | không | Echo lại vào callback async (tối đa 8 KB) |
+| `mode` | string | không | `"sync"` (mặc định) hoặc `"async"`. Khi có `callback_url`, call sẽ chạy async ngay cả khi `mode` là `"sync"` |
+| `callback_url` | string | bắt buộc khi async | URL `http` hoặc `https`; validate qua SSRF policy |
+| `metadata` | object | không | Echo lại vào callback async. Không có giới hạn kích thước riêng; toàn bộ request body bị giới hạn ở 1 MB |
 
 **Sync mode** timeout sau 30 giây và trả về toàn bộ output của agent:
 
@@ -193,7 +193,7 @@ Gửi tin nhắn tới user qua channel đã kết nối. **Chỉ Standard editi
 | `channel_name` | string | có (trừ khi webhook có `channel_id` bound) | Tên channel instance |
 | `chat_id` | string | có | ID người nhận theo channel |
 | `content` | string | có (trừ khi gửi `media_url`) | Nội dung text; tối đa 16 KB |
-| `media_url` | string | không | HTTPS URL. SSRF-guarded + HEAD-probe trước khi tải |
+| `media_url` | string | không | URL `http` hoặc `https`. SSRF-guarded + HEAD-probe trước khi tải |
 | `media_caption` | string | không | Caption cho media |
 | `fallback_to_text` | bool | không | True = chỉ gửi text khi channel không nhận media |
 
@@ -216,15 +216,17 @@ Response:
 Mọi endpoint webhook đều chấp nhận header `Idempotency-Key` (tối đa 255 ký tự).
 
 - Request đầu tiên với key đó: xử lý bình thường.
-- Cùng key + body giống hệt: trả về response đã cache với `200 OK`.
+- Cùng key + body giống hệt: trả về response đã lưu với `200 OK`. Nếu chưa có response nào được lưu, do call đầu tiên vẫn đang chạy hoặc đã thất bại, trả về `202 Accepted` với `{"status": "...", "call_id": "..."}`. Call đã thất bại không được chạy lại với cùng key; hãy gửi key mới để retry.
 - Cùng key + body khác: trả `409 Conflict` (`webhook.idempotency_conflict`).
-- Key hết hạn sau 24 giờ (TTL của bảng `webhook_calls`).
+- Key vẫn còn match cho tới khi row `webhook_calls` của nó bị xoá. Các row đã hoàn tất được dọn sau 30 ngày kể từ khi call được tạo.
 
 Dùng UUID hoặc hash của payload. Khi retry hãy gửi **đúng body cũ**.
 
 ## Outbound callbacks
 
 Async LLM call gửi kết quả về `callback_url` qua `HTTP POST`. Delivery là **at-least-once** — receiver phải idempotent.
+
+Response của agent chỉ được lưu sau khi delivery thành công, nên mỗi lần retry sẽ **chạy lại agent**. Output có thể khác nhau giữa các lần thử, còn token usage và side effect của tool có thể lặp lại.
 
 Mọi lần thử đều mang header:
 
@@ -254,15 +256,14 @@ Payload:
 
 Lịch retry (jitter ±10%):
 
-| Lần | Delay |
+| Lần thất bại | Delay trước lần thử tiếp theo |
 |-----|-------|
-| 1 | 30 giây |
-| 2 | 2 phút |
-| 3 | 10 phút |
-| 4 | 1 giờ |
-| 5 | 6 giờ |
+| 1 | 2 phút |
+| 2 | 10 phút |
+| 3 | 1 giờ |
+| 4 | 6 giờ |
 
-Sau 5 lần thất bại, row chuyển sang `status=dead`. Header `429 Retry-After` từ receiver được tôn trọng (giới hạn ở 6 giờ). Mọi response `4xx` khác `429` đều coi là failure vĩnh viễn. Mọi `2xx` đánh dấu delivery hoàn tất.
+Sau 5 lần thử thất bại (lần delivery đầu tiên cộng 4 lần retry), row chuyển sang `status=dead`. Header `429 Retry-After` từ receiver được tôn trọng (giới hạn ở 6 giờ). Mọi response `4xx` khác `429` đều coi là failure vĩnh viễn. Mọi `2xx` đánh dấu delivery hoàn tất.
 
 ## Verify chữ ký
 
@@ -289,14 +290,10 @@ func verify(body []byte, sigHeader, hmacSigningKey string) error {
             sigHex = part[3:]
         }
     }
-    if abs(time.Now().Unix()-ts) > 300 {
+    if skew := time.Now().Unix() - ts; skew > 300 || skew < -300 {
         return fmt.Errorf("timestamp skew")
     }
-    key, err := hex.DecodeString(hmacSigningKey)
-    if err != nil {
-        return err
-    }
-    mac := hmac.New(sha256.New, key)
+    mac := hmac.New(sha256.New, []byte(hmacSigningKey))
     fmt.Fprintf(mac, "%d.", ts)
     mac.Write(body)
     expected := mac.Sum(nil)
@@ -313,11 +310,10 @@ func verify(body []byte, sigHeader, hmacSigningKey string) error {
 ```js
 const crypto = require('crypto');
 
-function signWebhookRequest(body, hmacSigningKeyHex) {
+function signWebhookRequest(body, hmacSigningKey) {
   const ts = Math.floor(Date.now() / 1000);
-  const key = Buffer.from(hmacSigningKeyHex, 'hex');
   const payload = Buffer.concat([Buffer.from(`${ts}.`), Buffer.from(body)]);
-  const sig = crypto.createHmac('sha256', key).update(payload).digest('hex');
+  const sig = crypto.createHmac('sha256', hmacSigningKey).update(payload).digest('hex');
   return { ts, header: `t=${ts},v1=${sig}` };
 }
 
@@ -340,9 +336,9 @@ await fetch('https://gw.example.com/v1/webhooks/llm', {
 ```python
 import hashlib, hmac, json, os, time, requests
 
-def sign(body: bytes, hmac_signing_key_hex: str) -> str:
+def sign(body: bytes, hmac_signing_key: str) -> str:
     ts = int(time.time())
-    key = bytes.fromhex(hmac_signing_key_hex)
+    key = hmac_signing_key.encode()
     payload = f"{ts}.".encode() + body
     sig = hmac.new(key, payload, hashlib.sha256).hexdigest()
     return f"t={ts},v1={sig}"
@@ -383,11 +379,11 @@ Trên Lite, mọi webhook đều tự động được tạo với `localhost_on
 
 ## Bảo mật
 
-- **Chặn SSRF.** `media_url` và `callback_url` được validate qua SSRF policy và HEAD-probe; callback URL còn được kiểm tra lại ở thời điểm delivery để chống DNS rebinding (`security.webhook.callback_ssrf_blocked`).
+- **Chặn SSRF.** `media_url` và `callback_url` chấp nhận `http` và `https`, và được validate qua SSRF policy. `media_url` còn được HEAD-probe; callback URL được kiểm tra lại ở thời điểm delivery để chống DNS rebinding (`security.webhook.callback_ssrf_blocked`).
 - **Lưu secret.** Chỉ `SHA-256(secret)` và ciphertext AES-256-GCM được lưu; raw secret không bao giờ được log.
 - **Tenant isolation.** Agent và channel phải thuộc tenant của webhook (`security.webhook.tenant_mismatch`).
 - **Rotate.** `POST /v1/webhooks/{id}/rotate` vô hiệu secret cũ ngay lập tức — không có grace window. Phối hợp với caller trước khi rotate.
-- **Encryption key.** `GOCLAW_ENCRYPTION_KEY` (base64, 32 byte) phải giống nhau trên mọi replica gateway. Rotate key sẽ re-encrypt toàn bộ secret webhook qua migration chuẩn.
+- **Encryption key.** `GOCLAW_ENCRYPTION_KEY` (base64, 32 byte) phải giống nhau trên mọi replica gateway. GoClaw không re-encrypt các giá trị đã lưu khi bạn đổi key: secret webhook hiện có, cùng mọi giá trị khác được mã hoá bằng key cũ, sẽ không giải mã được nữa. Khi đó HMAC auth và async callback sẽ lỗi cho tới khi bạn rotate secret của từng webhook.
 
 ## Audit payload
 

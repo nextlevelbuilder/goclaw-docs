@@ -6,7 +6,7 @@
 
 > **Looking for a complete index?** See [API Endpoint Catalog](api-endpoints-catalog.md) for an auto-generated list of all REST endpoints.
 
-GoClaw's HTTP API is served on the same port as the WebSocket gateway. All endpoints require a `Bearer` token in the `Authorization` header matching `GOCLAW_GATEWAY_TOKEN`.
+GoClaw's HTTP API is served on the same port as the WebSocket gateway. Except for a few public endpoints (`/health`, `/v1/edition`, `/v1/openapi.json`, `/docs`) and webhook receivers, requests need a `Bearer` token in the `Authorization` header: the gateway token (`GOCLAW_GATEWAY_TOKEN`) or an [API key](/api-keys-rbac).
 
 Interactive documentation: `/docs` (Swagger UI) · raw spec: `/v1/openapi.json`
 
@@ -22,6 +22,8 @@ Authorization: Bearer YOUR_GATEWAY_TOKEN
 X-GoClaw-User-Id: user123
 ```
 
+Some endpoints below require a **system owner**. To call them, use the gateway token and send a user ID listed in `gateway.owner_ids` in the `X-GoClaw-User-Id` header. See [API Keys & RBAC](/api-keys-rbac#overview).
+
 ### Common Headers
 
 | Header | Purpose |
@@ -31,7 +33,6 @@ X-GoClaw-User-Id: user123
 | `X-GoClaw-Agent-Id` | Agent identifier for scoped operations |
 | `X-GoClaw-Tenant-Id` | Tenant scope — UUID or slug |
 | `Accept-Language` | Locale (`en`, `vi`, `zh`) for i18n error messages |
-| `X-GoClaw-No-Image-Gen` | (optional) Send to opt out of native image generation for that request. Bypasses both the provider capability check and the agent flag tri-level gate. Applies to chat endpoints. |
 
 **Input validation:** All string inputs are sanitized — SQL special characters are escaped in ILIKE queries, request bodies are limited to 1 MB, and agent/provider/tool names are validated against allowlist patterns (`[a-zA-Z0-9_-]`).
 
@@ -39,13 +40,14 @@ X-GoClaw-User-Id: user123
 
 ## Chat Completions
 
-OpenAI-compatible chat API for programmatic access to agents.
+OpenAI-compatible chat API for programmatic access to agents. Only the last `user` message in `messages` is passed to the agent; system messages and earlier turns in the request are ignored. Conversation history comes from the agent's session instead.
 
 ### `POST /v1/chat/completions`
 
 ```bash
 curl -X POST http://localhost:18790/v1/chat/completions \
   -H "Authorization: Bearer TOKEN" \
+  -H "X-GoClaw-User-Id: user123" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "goclaw:agent-id-or-key",
@@ -69,9 +71,9 @@ curl -X POST http://localhost:18790/v1/chat/completions \
 }
 ```
 
-Set `"stream": true` for SSE chunks terminated by `data: [DONE]`.
+Set `"stream": true` for SSE chunks terminated by `data: [DONE]`. The full answer is sent as one content chunk after the run finishes, not token by token.
 
-`X-GoClaw-User-Id` also controls Chat Completions session identity. Requests resolved to the same user ID and agent reuse a stable session, preserving conversation context across calls. If no user identity is resolved (for example, no header and no API-key owner binding), GoClaw creates a random, run-scoped session key, so the call is stateless. Managed deployments may require a user identity instead of allowing this fallback.
+`X-GoClaw-User-Id` also controls Chat Completions session identity. Requests resolved to the same user ID and agent reuse a stable session, preserving conversation context across calls. If no user identity is resolved (no header and no API-key owner binding), the request is rejected with `400`.
 
 ---
 
@@ -79,7 +81,11 @@ Set `"stream": true` for SSE chunks terminated by `data: [DONE]`.
 
 ### `POST /v1/responses`
 
-Alternative response-based protocol (compatible with OpenAI Responses API). Accepts the same auth and returns structured response objects.
+Alternative response-based protocol. Accepts the same auth and returns structured response objects. It is not a drop-in replacement for the OpenAI Responses API:
+
+- The body takes `model`, `messages` (required; there is no `input` field), and `stream`. Only the last `user` message is passed to the agent.
+- With `"stream": true`, it emits GoClaw's own SSE events: `response.started`, one `response.delta` with the full answer, then `response.done`.
+- Every call starts a new session.
 
 ---
 
@@ -201,7 +207,7 @@ curl -X POST http://localhost:18790/v1/agents \
   -d '{
     "agent_key": "researcher",
     "display_name": "Research Assistant",
-    "agent_type": "open",
+    "agent_type": "predefined",
     "provider": "anthropic",
     "model": "claude-sonnet-4-5-20250929",
     "context_window": 200000,
@@ -209,6 +215,8 @@ curl -X POST http://localhost:18790/v1/agents \
     "workspace": "~/.goclaw/workspace-researcher"
   }'
 ```
+
+New agents are always `predefined`: sending `"agent_type": "open"` also creates a `predefined` agent.
 
 ### `GET /v1/agents/{id}`
 
@@ -224,7 +232,13 @@ Delete an agent.
 
 ### `POST /v1/agents/{id}/regenerate`
 
-Regenerate agent context files from templates.
+Regenerate agent context files with an LLM. The body must contain `prompt`, which describes the change you want:
+
+```json
+{ "prompt": "Make the tone more formal" }
+```
+
+Returns `202 Accepted` with `{"ok": "true", "status": "summoning"}` while the work runs in the background. A missing `prompt` returns `400`.
 
 ### `POST /v1/agents/{id}/resummon`
 
@@ -265,12 +279,12 @@ Invalid JSON, an empty `workspace`, or a path containing `..` returns `400`.
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/agents/{id}/instances` | List user instances |
-| `GET` | `/v1/agents/{id}/instances/{userID}/files` | List user context files |
-| `PUT` | `/v1/agents/{id}/instances/{userID}/files/{fileName}` | Update user context file (admin) |
+| `GET` | `/v1/agents/{id}/instances/{userID}/files` | List user context files, including their content |
+| `PUT` | `/v1/agents/{id}/instances/{userID}/files/{fileName}` | Update a user's `USER.md` (admin). Any other file name returns `400` |
 | `PATCH` | `/v1/agents/{id}/instances/{userID}/metadata` | Update instance metadata (admin) |
 | `GET` | `/v1/agents/{id}/system-prompt-preview` | Preview rendered system prompt (admin) |
 
-> To read file content, list files via `GET /v1/agents/{id}/instances/{userID}/files` then retrieve through the [Vault](#knowledge-vault) or [Storage](#storage) API. There is no single-file GET for instance files.
+> To read file content, call `GET /v1/agents/{id}/instances/{userID}/files`: each entry in `files` includes its `content`. There is no single-file GET for instance files.
 
 ### Agent Export / Import
 
@@ -285,11 +299,13 @@ Export and import agent configurations and data as a tar.gz archive. Supports se
 | `POST` | `/v1/agents/import/preview` | Parse archive and return manifest without importing |
 | `POST` | `/v1/agents/{id}/import` | **Merge** archive data into an existing agent |
 
+Import and import preview require a **system owner**. Merge import requires the agent's owner or a system owner.
+
 **Export query params:**
 
 | Param | Type | Description |
 |-------|------|-------------|
-| `sections` | string | Comma-separated list of sections to include. Defaults to `config,context_files`. Available: `config`, `context_files`, `memory`, `knowledge_graph`, `cron`, `user_profiles`, `user_overrides`, `workspace` |
+| `sections` | string | Comma-separated list of sections to include. Defaults to `config,context_files`. Available: `config`, `context_files`, `memory`, `knowledge_graph`, `cron`, `user_profiles`, `user_overrides`, `workspace`, `team`, `episodic`, `evolution`, `vault` |
 | `stream` | `bool` | When `true`, returns SSE progress events then a `complete` event with `download_url` for token-based download |
 
 **Import query params (`POST /v1/agents/import`):**
@@ -450,7 +466,7 @@ curl -X POST http://localhost:18790/v1/providers \
   }'
 ```
 
-**Supported types:** `anthropic_native`, `openai_compat`, `chatgpt_oauth`, `gemini_native`, `dashscope`, `bailian`, `minimax`, `claude_cli`, `acp`
+**Supported types:** `anthropic_native`, `openai_compat`, `chatgpt_oauth`, `gemini_native`, `openrouter`, `groq`, `deepseek`, `mistral`, `xai`, `minimax_native`, `cohere`, `perplexity`, `dashscope`, `bailian`, `claude_cli`, `yescale`, `zai`, `zai_coding`, `ollama`, `ollama_cloud`, `acp`, `novita`, `byteplus`, `byteplus_coding`, `vertex`, `kimi_coding`. Any other value returns `400`.
 
 ### `GET /v1/providers/{id}`
 
@@ -472,7 +488,7 @@ List models available from the provider (proxied to the upstream API).
 
 Verify provider connectivity or a specific model. Request body is optional (`requestBody.required: false`).
 
-**Ping mode** — omit body (or send `{}`). Returns `{"valid": true}` if the provider is registered and reachable. Equivalent to a `/healthz` check; no LLM call is made.
+**Ping mode** — omit body (or send `{}`). Returns `{"valid": true}` if the provider is registered in the gateway. No network call is made, so a wrong URL or API key is not detected; pass a `model` to test the connection.
 
 ```bash
 curl -X POST http://localhost:18790/v1/providers/{id}/verify \
@@ -516,7 +532,7 @@ The request body is optional. Sending `{"verify": true}` is rejected with `400` 
 }
 ```
 
-`status` is `reconnected` (re-registered in memory), `not_registered` (enabled but registration failed), or `disabled` (provider is disabled). A `cache_invalidate` event is emitted so connected agents pick up the change.
+`status` is `reconnected` (re-registered in memory), `not_registered` (enabled but registration failed), or `disabled` (provider is disabled). A `cache.invalidate` event is emitted so connected agents pick up the change.
 
 ### `GET /v1/providers/{id}/codex-pool-activity`
 
@@ -540,7 +556,7 @@ List all skills.
 
 ### `POST /v1/skills/upload`
 
-Upload a skill as a `.zip` file (max 20 MB).
+Upload a skill as a `.zip` file. The default size limit is 20 MB; set `skills.max_upload_size_mb` to change it (1–500).
 
 ```bash
 curl -X POST http://localhost:18790/v1/skills/upload \
@@ -668,32 +684,32 @@ Skills can collect usage metrics and propose their own improvements. Self-evolut
 
 ### Skill Access Control & Grants (batch)
 
-Read and manage who can use a skill. The plural `grants/agents` and `grants/users` routes accept **batch** sets; the singular routes documented under [Skill Grants](#skill-grants) remain available for single grants. All routes require **admin role**.
+Read and manage who can use a skill. The plural `grants/agents` and `grants/users` routes are aliases of the singular routes documented under [Skill Grants](#skill-grants). Each `POST` grants access to one agent or one user. All routes require **admin role**.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/skills/{id}/access` | Read access config (visibility + agent/user grants) |
 | `PATCH` | `/v1/skills/{id}/access` | Update access config (e.g. `visibility`) |
-| `GET` | `/v1/skills/{id}/access/effective` | Effective access for this skill |
-| `GET` | `/v1/skills/access/effective` | Effective access across all skills |
-| `GET` | `/v1/skills/{id}/grants/agents` | List agent grants (batch view) |
-| `POST` | `/v1/skills/{id}/grants/agents` | Batch-set agent grants (`agent_id`, optional `version`/`pinned_version`, `can_manage`) |
+| `GET` | `/v1/skills/{id}/access/effective` | Effective access to this skill for `?agent_id=` (UUID, required) and `?user_id=` |
+| `GET` | `/v1/skills/access/effective` | Effective access across all skills for `?agent_id=` (UUID, required) and `?user_id=` |
+| `GET` | `/v1/skills/{id}/grants/agents` | List agent grants |
+| `POST` | `/v1/skills/{id}/grants/agents` | Grant one agent access (`agent_id`, optional `version`/`pinned_version`, `can_manage`) |
 | `DELETE` | `/v1/skills/{id}/grants/agents/{agentID}` | Remove an agent grant |
-| `GET` | `/v1/skills/{id}/grants/users` | List user grants (batch view) |
-| `POST` | `/v1/skills/{id}/grants/users` | Batch-set user grants (`user_id`) |
+| `GET` | `/v1/skills/{id}/grants/users` | List user grants |
+| `POST` | `/v1/skills/{id}/grants/users` | Grant one user access (`user_id`) |
 | `DELETE` | `/v1/skills/{id}/grants/users/{userID}` | Remove a user grant |
 
 **Effective-access response** includes `accessible`, `reason`, `can_manage`, and optional `pinned_version` per skill.
 
 ### Skill Dependencies
 
-Inspect and resolve a skill's runtime dependencies. Requires **admin role**.
+Inspect and resolve a skill's runtime dependencies. Requires **admin role** in **master scope**; admins of other tenants get `403`.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/skills/{id}/dependencies` | List the skill's dependencies and their status |
-| `POST` | `/v1/skills/{id}/dependencies/scan` | Re-scan declared dependencies and refresh status |
-| `POST` | `/v1/skills/{id}/dependencies/check` | Check whether dependencies are satisfied |
+| `POST` | `/v1/skills/{id}/dependencies/scan` | Same read-only status as the `GET` route |
+| `POST` | `/v1/skills/{id}/dependencies/check` | Same read-only status as the `GET` route |
 | `POST` | `/v1/skills/{id}/dependencies/install` | Install missing dependencies for the skill |
 
 ---
@@ -728,7 +744,7 @@ Set `"dryRun": true` to return tool schema without execution.
 | `GET` | `/v1/tools/builtin` | List all built-in tools |
 | `GET` | `/v1/tools/builtin/{name}` | Get tool definition |
 | `GET` | `/v1/tools/builtin/{name}/tenant-config` | Get tenant-specific configuration for a built-in tool |
-| `PUT` | `/v1/tools/builtin/{name}` | Update enabled/settings |
+| `PUT` | `/v1/tools/builtin/{name}` | Update enabled/settings for the whole gateway (admin, master scope). Other tenants use the `tenant-config` route |
 | `PUT` | `/v1/tools/builtin/{name}/tenant-config` | Set per-tenant override (admin) |
 | `DELETE` | `/v1/tools/builtin/{name}/tenant-config` | Remove per-tenant override (admin) |
 
@@ -752,7 +768,7 @@ Per-agent vector memory using pgvector.
 | `POST` | `/v1/agents/{agentID}/memory/index-all` | Index all documents |
 | `POST` | `/v1/agents/{agentID}/memory/search` | Semantic search |
 
-Optional query parameter `?user_id=` for per-user scoping.
+For per-user scoping, pass `user_id`. `GET` and `DELETE` read it from the query string (`?user_id=`). `PUT`, `index`, `index-all`, and `search` read it from the JSON body and ignore the query parameter.
 
 ---
 
@@ -768,7 +784,9 @@ Track tool-usage metrics and receive automated improvement suggestions.
 |--------|------|-------------|
 | `GET` | `/v1/agents/{agentID}/evolution/metrics` | List raw or aggregated evolution metrics |
 | `GET` | `/v1/agents/{agentID}/evolution/suggestions` | List evolution suggestions |
-| `PATCH` | `/v1/agents/{agentID}/evolution/suggestions/{suggestionID}` | Update suggestion status (`pending` → `approved`/`rejected`/`rolled_back`) |
+| `PATCH` | `/v1/agents/{agentID}/evolution/suggestions/{suggestionID}` | Update suggestion status (`pending` → `approved`/`rejected`/`rolled_back`). See the note below on approval |
+
+> **Approving applies the change at once.** Depending on the suggestion type, it creates a skill, changes the agent's retrieval threshold, or disables a tool for the whole tenant. The suggestion's final status is then `applied`.
 
 **`GET /v1/agents/{agentID}/evolution/metrics` query params:**
 
@@ -827,7 +845,7 @@ Admin-scoped endpoints for cross-agent vault operations.
 | `POST` | `/v1/vault/enrichment/stop` | Stop the enrichment worker for the current agent |
 | `GET` | `/v1/vault/documents` | List documents across all agents |
 | `GET` | `/v1/vault/tree` | Returns hierarchical tree view of vault document structure |
-| `GET` | `/v1/vault/graph` | Returns vault document graph visualization data (cross-tenant, node limit 2000) |
+| `GET` | `/v1/vault/graph` | Returns vault document graph visualization data for the current tenant (`limit` defaults to 2000 nodes, max 10000) |
 
 #### Agent-Scoped Vault Endpoints
 
@@ -885,7 +903,7 @@ Document objects include a `chat_id` field (nullable string, added in v3.11.0): 
 
 `outlinks` contain full link records. `backlinks` contain source document metadata (`from_doc_id`, `context`, `title`, `path`, and optional `team_id`). `doc_names` maps each outlink target ID to its title, falling back to the path basename. Empty results are returned as empty arrays; non-owner backlinks are filtered to the target document's team boundary.
 
-**Search body:** `{ "query": "...", "scope": "team", "doc_types": ["guide"], "max_results": 10 }`
+**Search body:** `{ "query": "...", "scope": "team", "doc_types": ["note"], "max_results": 10 }`. Document types are `context`, `memory`, `note`, `skill`, `episodic`, and `media`.
 
 ---
 
@@ -920,7 +938,7 @@ Per-agent flags controlling v3 subsystems.
 | `GET` | `/v1/agents/{agentID}/v3-flags` | Get all v3 flags for an agent |
 | `PATCH` | `/v1/agents/{agentID}/v3-flags` | Update flags (partial update accepted) |
 
-**Flag keys:** `evolution_enabled`, `episodic_enabled`, `vault_enabled`, `orchestration_enabled`, `skill_evolve`, `self_evolve`
+**Flag keys:** `self_evolution_metrics`, `self_evolution_suggestions`. The keys `v3_pipeline_enabled`, `v3_memory_enabled`, and `v3_retrieval_enabled` are still accepted but deprecated: those subsystems are always on. Any other key returns `400`.
 
 ---
 
@@ -934,7 +952,7 @@ Per-agent entity-relation graph.
 | `GET` | `/v1/agents/{agentID}/kg/entities/{entityID}` | Get entity with relations |
 | `POST` | `/v1/agents/{agentID}/kg/entities` | Upsert entity |
 | `DELETE` | `/v1/agents/{agentID}/kg/entities/{entityID}` | Delete entity |
-| `POST` | `/v1/agents/{agentID}/kg/traverse` | Traverse graph (max depth 3) |
+| `POST` | `/v1/agents/{agentID}/kg/traverse` | Traverse graph from `entity_id` (`max_depth` defaults to 2, max 5) |
 | `POST` | `/v1/agents/{agentID}/kg/extract` | LLM-powered entity extraction |
 | `GET` | `/v1/agents/{agentID}/kg/stats` | Knowledge graph statistics |
 | `GET` | `/v1/agents/{agentID}/kg/graph` | Full graph for visualization |
@@ -953,7 +971,7 @@ Per-agent entity-relation graph.
 List LLM traces.
 
 ```bash
-curl "http://localhost:18790/v1/traces?agentId=UUID&q=timeout&min_input_tokens=1000&limit=50" \
+curl "http://localhost:18790/v1/traces?agent_id=UUID&q=timeout&min_input_tokens=1000&limit=50" \
   -H "Authorization: Bearer TOKEN"
 ```
 
@@ -961,8 +979,8 @@ curl "http://localhost:18790/v1/traces?agentId=UUID&q=timeout&min_input_tokens=1
 
 | Param | Type | Description |
 |-------|------|-------------|
-| `agentId` | string | Filter by agent |
-| `userId` | string | Filter by user |
+| `agent_id` | UUID | Filter by agent |
+| `user_id` | string | Filter by user |
 | `status` | string | Filter by status |
 | `channel` | string | Filter by channel |
 | `q` | string | Broad contains-search across trace/span fields |
@@ -1023,9 +1041,11 @@ Return the persisted, display-safe archive timeline for a single run — the sam
 | `GET` | `/v1/usage/summary` | Summary with period comparison |
 | `GET` | `/v1/usage/events/timeseries` | Event-based time-series (computed from raw usage events) |
 | `GET` | `/v1/usage/events/breakdown` | Event-based breakdown by provider/model/channel |
-| `GET` | `/v1/usage/events/summary` | Event-based summary with period comparison |
+| `GET` | `/v1/usage/events/summary` | Event-based summary for the requested range |
 
-**Query params:** `from`, `to` (RFC 3339), `agent_id`, `provider`, `model`, `channel`, `group_by`
+**Query params:** `from`, `to` (RFC 3339), `agent_id`, `provider`, `model`, `channel`, `group_by`. `from` and `to` are required; a request without them returns `400`.
+
+`/v1/usage/summary` is the exception: it ignores `from` and `to` and takes `period` instead (`24h` by default, or `today`, `7d`, `30d`).
 
 > The `/v1/usage/events/*` variants compute the same shapes from the raw usage-event store rather than precomputed snapshots — useful for exact, up-to-the-event figures.
 
@@ -1125,7 +1145,7 @@ curl -X PUT http://localhost:18790/v1/model-pricing/overrides \
 
 ## Browser Cookie Sync
 
-Store selected browser cookies so server-side browser sessions (e.g. the browser tool) can reuse a signed-in state. All endpoints require **operator role**. Cookies are scoped to tenant + user (+ optional agent) and encrypted at rest — `GOCLAW_ENCRYPTION_KEY` must be set, otherwise sync returns `503`.
+Store selected browser cookies so server-side browser sessions (e.g. the browser tool) can reuse a signed-in state. All endpoints require **operator role**. Cookies are scoped to tenant + user + agent and encrypted at rest — `GOCLAW_ENCRYPTION_KEY` must be set, otherwise sync returns `503`.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1160,7 +1180,7 @@ curl -X POST http://localhost:18790/v1/browser/cookies/sync \
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `agent_id` | string | Optional agent scope (alias: `agent`) |
+| `agent_id` | string | Required. Agent scope (alias: `agent`) |
 | `source` | string | Origin label (default `chrome-extension`) |
 | `cookies` | array | Cookie items. Required, non-empty, max 200 |
 
@@ -1170,11 +1190,11 @@ curl -X POST http://localhost:18790/v1/browser/cookies/sync \
 
 ### `GET /v1/browser/cookies`
 
-Returns cookie **metadata** only — values are never exposed. Optional query filters: `agent_id`, `domain`, `name`, `path`. Response `{ "items": [ { "domain", "name", "path", "secure", "httpOnly", "sameSite", "expiresAt", "source", "updatedAt" } ] }`.
+Returns cookie **metadata** only — values are never exposed. The `agent_id` query param is required (`400` without it). Optional query filters: `domain`, `name`, `path`. Response `{ "items": [ { "domain", "name", "path", "secure", "httpOnly", "sameSite", "expiresAt", "source", "updatedAt" } ] }`.
 
 ### `DELETE /v1/browser/cookies`
 
-Delete cookies in the current scope. Same optional filters as the list endpoint. Response `{ "deleted": N }`.
+Delete cookies in the current scope. Same query params as the list endpoint, including the required `agent_id`. Response `{ "deleted": N }`.
 
 ---
 
@@ -1213,7 +1233,7 @@ Update an MCP server. Updatable fields:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `name` | string | Server display name |
+| `name` | string | Server name. Lowercase letters, digits, and hyphens only (`400` otherwise) |
 | `transport` | string | `"stdio"`, `"sse"`, `"streamable-http"` |
 | `command` | string | Command to run (stdio) |
 | `args` | string[] | Command arguments |
@@ -1224,9 +1244,9 @@ Update an MCP server. Updatable fields:
 | `enabled` | boolean | Enable/disable |
 | `tool_prefix` | string | Prefix for tool names |
 | `timeout_sec` | integer | Request timeout in seconds |
-| `agent_id` | string | Bind to specific agent |
-| `config` | object | Additional configuration |
 | `settings` | object | Server settings |
+
+To give an agent access to a server, use an agent grant rather than a server field.
 
 ### `DELETE /v1/mcp/servers/{id}`
 
@@ -1357,7 +1377,7 @@ curl -X POST http://localhost:18790/v1/channels/instances \
   }'
 ```
 
-**Supported channels:** `telegram`, `discord`, `slack`, `whatsapp`, `zalo_oa`, `zalo_personal`, `feishu`
+**Supported channels:** `telegram`, `discord`, `slack`, `whatsapp`, `zalo_oa`, `zalo_personal`, `feishu`, `facebook`, `pancake`, `bitrix24`
 
 ### `GET /v1/channels/instances/{id}`
 
@@ -1374,11 +1394,7 @@ Update a channel instance. Updatable fields:
 | `agent_id` | string | Bound agent UUID |
 | `enabled` | boolean | Enable/disable |
 | `display_name` | string | Human-readable name |
-| `group_policy` | string | Group message policy |
-| `allow_from` | string[] | Allowed sender IDs |
-| `metadata` | object | Custom metadata |
-| `webhook_secret` | string | Webhook verification secret |
-| `config` | object | Additional configuration |
+| `config` | object | Channel-specific settings, such as `group_policy` and `allow_from` |
 
 ### `DELETE /v1/channels/instances/{id}`
 
@@ -1394,7 +1410,7 @@ Delete a channel instance.
 | `POST` | `/v1/channels/instances/{id}/writers` | Add a writer |
 | `DELETE` | `/v1/channels/instances/{id}/writers/{userId}` | Remove a writer |
 
-**`POST .../writers/test`** — dry-run a writer check before persisting one. Body `{ "group_id": "...", "user_id": "..." }` (both required). Always returns `200` with the evaluation:
+**`POST .../writers/test`** — dry-run a writer check before persisting one. Body `{ "group_id": "...", "user_id": "..." }` (both required). `group_id` has the form `group:<channel instance name>:<chatId>`; any other form, or another instance's name, gives `invalid_group`. Always returns `200` with the evaluation:
 
 ```json
 {
@@ -1402,7 +1418,7 @@ Delete a channel instance.
   "reason": "writer",
   "instance_id": "uuid",
   "agent_id": "uuid",
-  "group_id": "telegram:-100123",
+  "group_id": "group:my-telegram-bot:-100123",
   "user_id": "user123",
   "writer_count": 3
 }
@@ -1428,7 +1444,7 @@ Per-channel-instance passive memory extraction — mine recent conversations int
 
 ### Context Capability Administration
 
-Manage per-context (per scope) tool access for a channel instance. A context is identified by `{scopeType}/{scopeKey}` (e.g. a group or DM). Grant/credential routes require **admin role**; list/capabilities reads are viewer-accessible.
+Manage per-context (per scope) tool access for a channel instance. A context is identified by `{scopeType}/{scopeKey}` (e.g. a group or DM). Grant/credential routes require **admin role** plus tenant-admin access (a system owner, or a user ID with the `owner` or `admin` role in the tenant); list/capabilities reads are viewer-accessible.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1455,7 +1471,7 @@ Manage per-context (per scope) tool access for a channel instance. A context is 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/contacts` | List contacts (paginated) |
-| `GET` | `/v1/contacts/resolve` | Resolve contacts by IDs (query string `ids=` repeated; max 100) |
+| `GET` | `/v1/contacts/resolve` | Resolve contacts by sender IDs (one comma-separated `ids=` value, e.g. `?ids=123,456`; max 100) |
 | `POST` | `/v1/contacts/merge` | Merge duplicate contact records |
 | `POST` | `/v1/contacts/unmerge` | Unmerge previously merged contacts |
 | `GET` | `/v1/contacts/merged/{tenantUserId}` | List merged contacts for a tenant user |
@@ -1554,11 +1570,13 @@ Also available as a shared download endpoint (shared with agent export tokens):
 | `DELETE` | `/v1/pending-messages` | Delete message group |
 | `POST` | `/v1/pending-messages/compact` | LLM-based summarization (async, 202) |
 
+> **Data loss:** if no usable LLM provider is available, `compact` **deletes the whole message group** instead of summarizing it, and returns `200` with `{"status": "ok", "method": "deleted"}`.
+
 ---
 
 ## Secure CLI Credentials
 
-Requires **admin role** (full gateway token or empty gateway token in dev/single-user mode).
+Requires **admin role** (gateway token, API key with `operator.admin`, or no token in local/dev mode; see [Backward Compatibility](/api-keys-rbac#backward-compatibility)).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1568,7 +1586,7 @@ Requires **admin role** (full gateway token or empty gateway token in dev/single
 | `PUT` | `/v1/cli-credentials/{id}` | Update credential |
 | `DELETE` | `/v1/cli-credentials/{id}` | Delete credential |
 | `GET` | `/v1/cli-credentials/presets` | Get preset credential templates |
-| `POST` | `/v1/cli-credentials/{id}/test` | Test credential connection (dry-run) |
+| `POST` | `/v1/cli-credentials/{id}/test` | Check commands against the credential's deny patterns. Body: `{"test_commands": ["gh repo list"]}`; each result has `command`, `allowed`, and `matched_deny`. Does not run anything or test the credential |
 | `POST` | `/v1/cli-credentials/check-binary` | Validate a binary path for CLI credential use |
 
 ### Per-User CLI Credentials
@@ -1593,7 +1611,7 @@ Agent-scoped credential storage for a CLI config — store the credential values
 
 ### CLI Credential Agent Grants
 
-Per-agent binary grants — control which agents can use a specific CLI credential binary, with optional restrictions on arguments, verbosity, and timeout. Requires **admin role**.
+Per-agent binary grants — control which agents can use a specific CLI credential binary, with optional restrictions on arguments, verbosity, and timeout. Requires **admin role** plus tenant-admin access (a system owner, or a user ID with the `owner` or `admin` role in the tenant).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1618,15 +1636,15 @@ Per-agent binary grants — control which agents can use a specific CLI credenti
 
 **Create response** (`201 Created`): the created grant object (no plaintext env values — only `env_keys` + `env_set`).
 
-> **`env:reveal`** returns the decrypted plaintext for the grant's env vars. The endpoint is rate-limited per credential (configurable RPM + burst) and audited. Requires `GOCLAW_ENCRYPTION_KEY` to be set; otherwise grants store unencrypted env on disk only when explicitly configured to do so.
+> **`env:reveal`** returns the decrypted plaintext for the grant's env vars. The endpoint is audited and rate-limited per calling user (10 requests per minute, burst 3; not configurable). It always returns `403` in the master tenant scope, so it is not usable on a single-tenant install. Grant env vars require `GOCLAW_ENCRYPTION_KEY`: without it, both saving and reading them fail.
 
-Changes to grants emit a `cache_invalidate` event on the message bus so connected agents pick up the update immediately.
+Changes to grants emit a `cache.invalidate` event on the message bus so connected agents pick up the update immediately.
 
 ---
 
 ## Text-to-Speech (TTS)
 
-Per-tenant TTS synthesis and configuration. Requires `RoleOperator` for synthesis/test endpoints and `RoleAdmin` for config endpoints.
+Per-tenant TTS synthesis and configuration. Requires `RoleOperator` for synthesis/test endpoints and `RoleAdmin` plus tenant-admin access (a system owner, or a user ID with the `owner` or `admin` role in the tenant) for config endpoints.
 
 ### `POST /v1/tts/synthesize`
 
@@ -1681,7 +1699,7 @@ Test connectivity to a TTS provider using supplied credentials (does not persist
 | `model_id` | string | Model identifier. Optional. |
 | `group_id` | string | MiniMax group ID. Required for `minimax`. |
 | `rate` | string | Speech rate (Edge TTS only). Optional. |
-| `timeout_ms` | integer | Request timeout in ms. Optional (default: 10 000). |
+| `timeout_ms` | integer | Request timeout in ms. Optional (default: the tenant's `tts.timeout_ms`, otherwise 120 000). |
 | `params` | object | Provider-specific params blob. Optional. |
 
 **Response:**
@@ -1711,7 +1729,7 @@ Return the static capability catalog for every known TTS provider — independen
       "provider": "openai",
       "models": ["tts-1", "tts-1-hd"],
       "params": [
-        { "key": "speed", "type": "float", "min": 0.25, "max": 4.0, "default": 1.0 }
+        { "key": "speed", "type": "range", "label": "Speed", "min": 0.25, "max": 4.0, "default": 1.0 }
       ]
     },
     ...
@@ -1719,13 +1737,13 @@ Return the static capability catalog for every known TTS provider — independen
 }
 ```
 
-Each entry in `params` has: `key`, `type` (`string`|`float`|`int`|`bool`|`enum`), optional `min`/`max`/`default`/`enum_values`, and optional `depends_on` condition.
+Each entry in `params` has: `key`, `label`, `type` (`range`|`number`|`integer`|`enum`|`boolean`|`string`|`text`), optional `min`/`max`/`step`/`default`, `enum` (list of `{value, label}` options, for `enum` params), and optional `depends_on` conditions.
 
 **Auth:** `RoleOperator`
 
 ### `GET /v1/tts/config`
 
-Return the current tenant's TTS configuration. API keys are masked as `"***"`. Requires `RoleAdmin` and a valid tenant context.
+Return the current tenant's TTS configuration. API keys are masked as `"***"`. Requires `RoleAdmin`, tenant-admin access, and a valid tenant context.
 
 **Response:**
 
@@ -1746,7 +1764,7 @@ Return the current tenant's TTS configuration. API keys are masked as `"***"`. R
 
 ### `POST /v1/tts/config`
 
-Save TTS configuration for the current tenant. Requires `RoleAdmin`.
+Save TTS configuration for the current tenant. Requires `RoleAdmin` and tenant-admin access.
 
 **Request body:**
 
@@ -1768,7 +1786,7 @@ Save TTS configuration for the current tenant. Requires `RoleAdmin`.
     "api_key": "...",
     "voice_id": "Aoede",
     "model_id": "gemini-2.5-flash-preview-tts",
-    "speakers": "[{\"name\":\"Speaker1\",\"voice\":\"Aoede\"}]"
+    "speakers": "[{\"speaker\":\"Speaker1\",\"voiceId\":\"Aoede\"}]"
   }
 }
 ```
@@ -1776,13 +1794,13 @@ Save TTS configuration for the current tenant. Requires `RoleAdmin`.
 | Field | Type | Description |
 |-------|------|-------------|
 | `provider` | string | Active TTS provider slug. |
-| `auto` | string | Auto-apply mode: `off`, `final`, `all`. |
-| `mode` | string | Synthesis trigger: `final` (end of turn) or `chunk` (streaming). |
+| `auto` | string | When replies are spoken: `off`, `always`, `inbound` (only when the user sent voice), or `tagged` (only replies containing `[[tts]]`). Not validated on save. |
+| `mode` | string | Which replies are eligible: `final` (final replies only) or `all` (tool and block replies too). Not validated on save. |
 | `max_length` | integer | Max characters per synthesis call. |
 | `timeout_ms` | integer | Provider request timeout in ms. |
 | `{provider}` | object | Per-provider config. `api_key: "***"` leaves stored key unchanged. |
 | `{provider}.params` | object | Provider-specific params blob (validated against capability schema). |
-| `gemini.speakers` | string | JSON-encoded `[]SpeakerVoice` for Gemini multi-speaker mode. |
+| `gemini.speakers` | string | JSON-encoded list of `{speaker, voiceId}` objects for Gemini multi-speaker mode. |
 
 **Response:** `{ "ok": true }`
 
@@ -1802,6 +1820,8 @@ Voice list discovery for TTS providers with tenant-scoped caching. Supports Elev
 | Param | Type | Description |
 |-------|------|-------------|
 | `provider` | string | Voice provider: `elevenlabs` (default) or `minimax`. |
+
+> The cache is per tenant, not per provider. While one provider's voices are cached, a request for the other provider returns the cached list. To switch, call `POST /v1/voices/refresh?provider=...` first.
 
 **`GET /v1/voices` response:**
 
@@ -1828,6 +1848,8 @@ List all installed packages grouped by category (system, pip, npm).
 
 ### `POST /v1/packages/install`
 
+Install a package. Requires **admin role** in **master scope**; so does uninstall.
+
 ```json
 { "package": "github-cli" }
 ```
@@ -1843,8 +1865,20 @@ Same format as install.
 Check if Python and Node runtimes are available.
 
 ```json
-{ "python": true, "node": true }
+{
+  "runtimes": [
+    { "name": "python3", "available": true, "version": "Python 3.12.8" },
+    { "name": "pip3", "available": true, "version": "pip 24.3.1" },
+    { "name": "node", "available": true, "version": "v22.12.0" },
+    { "name": "npm", "available": false },
+    { "name": "pkg-helper", "available": true, "version": "socket" },
+    { "name": "github-bin", "available": false }
+  ],
+  "ready": true
+}
 ```
+
+`ready` is `true` when `python3` and `pip3` are both available.
 
 ### `GET /v1/packages/github-releases`
 
@@ -1882,16 +1916,16 @@ List shell command deny groups (security policy).
 
 ### Package Updates
 
-Watch and apply package updates across system / pip / npm registries. Read access requires viewer+; writes require admin.
+Watch and apply package updates across system / pip / npm registries. Read access requires viewer+; writes require admin role in master scope (admins of other tenants get `403`).
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/packages/updates` | List pending updates discovered from each registry |
 | `POST` | `/v1/packages/updates/refresh` | Force-refresh the update registry cache |
 | `POST` | `/v1/packages/update` | Apply a single update — body `{ "package": "pip:pandas" }` |
-| `POST` | `/v1/packages/updates/apply-all` | Apply every pending update (long-running; returns SSE progress when `?stream=true`) |
+| `POST` | `/v1/packages/updates/apply-all` | Apply every pending update, or only those listed in the optional `packages` array. Blocks until done, then returns `{succeeded, failed, durationMs}` |
 
-Updates emit `cache_invalidate` events on the bus so connected clients refresh their package lists.
+Updates emit `package.update.checked`, `package.update.started`, `package.update.succeeded`, and `package.update.failed` events on the bus.
 
 ---
 
@@ -1919,7 +1953,7 @@ Workspace file management.
 | `POST` | `/v1/media/upload` | Upload file (multipart, 50 MB limit) |
 | `GET` | `/v1/media/{id}` | Serve media by ID with caching |
 
-Auth via Bearer token or `?token=` query param (for `<img>` and `<audio>` tags).
+Auth via Bearer token, or a short-lived signed file token in the `?ft=` query param (for `<img>` and `<audio>` tags). GoClaw adds `?ft=` to the media URLs it returns; never put the gateway token in a URL.
 
 ---
 
@@ -1988,7 +2022,7 @@ Compatibility aliases for the default `openai-codex` provider:
 
 ## Tenants
 
-Multi-tenant management (gateway token scope only).
+Multi-tenant management. Every endpoint requires a **system owner**; other admins get `403`.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -2006,11 +2040,11 @@ Multi-tenant management (gateway token scope only).
 
 ### System Backup (Admin)
 
-Full system backup for disaster recovery. Requires admin role.
+Full system backup for disaster recovery. Requires a **system owner**. Preflight needs only the admin role.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/v1/system/backup` | Trigger system backup (returns archive or SSE progress) |
+| `POST` | `/v1/system/backup` | Trigger system backup. Streams SSE progress; the `complete` event has the `download_url` for the archive |
 | `GET` | `/v1/system/backup/preflight` | Check backup preconditions |
 | `GET` | `/v1/system/backup/download/{token}` | Download backup archive by short-lived token |
 
@@ -2018,9 +2052,11 @@ Full system backup for disaster recovery. Requires admin role.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/v1/system/restore` | Restore tenant/system from backup archive. Requires admin role. |
+| `POST` | `/v1/system/restore` | Restore the system from a backup archive. Requires a system owner. |
 
 ### System Backup S3
+
+Requires a system owner.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -2032,11 +2068,11 @@ Full system backup for disaster recovery. Requires admin role.
 
 ### Tenant Backup
 
-Per-tenant backup and restore. Admin role required.
+Per-tenant backup and restore. Admin role required. Creating a backup also requires a system owner, or a user ID with the `owner` or `admin` role in that tenant; restore requires a system owner. Backup, preflight, and restore need a `tenant_id` or `tenant_slug` query param (`400` without one); restore with `mode=new` accepts only `tenant_slug`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/v1/tenant/backup` | Trigger tenant backup (returns archive or SSE progress) |
+| `POST` | `/v1/tenant/backup` | Trigger tenant backup. Streams SSE progress; the `complete` event has the `download_url` for the archive |
 | `GET` | `/v1/tenant/backup/preflight` | Check tenant backup preconditions |
 | `GET` | `/v1/tenant/backup/download/{token}` | Download tenant backup archive by short-lived token |
 | `POST` | `/v1/tenant/restore` | Restore tenant from a backup archive |
@@ -2134,7 +2170,7 @@ Exposes GoClaw tools to Claude CLI via streamable HTTP at `/mcp/bridge`. Only li
 
 ## Workstations
 
-> **Standard edition only.** Gateway routes return `403` on Lite. Requires admin role.
+> **Standard edition only.** The routes are not registered on Lite, so requests return `404`. Requires admin role plus tenant-admin access (a system owner, or a user ID with the `owner` or `admin` role in the tenant).
 
 Workstations are remote execution endpoints (SSH or Docker) that agents can target for sandboxed command execution. Each workstation has an allowlist of permitted command patterns and a tamper-evident activity audit log.
 
@@ -2143,9 +2179,9 @@ Workstations are remote execution endpoints (SSH or Docker) that agents can targ
 | `GET` | `/v1/workstations` | List workstations for the current tenant |
 | `POST` | `/v1/workstations` | Create a workstation |
 | `GET` | `/v1/workstations/{id}` | Get a workstation by ID |
-| `PUT` | `/v1/workstations/{id}` | Update a workstation |
+| `PUT` | `/v1/workstations/{id}` | Update a workstation. Body fields are snake_case here, such as `name`, `default_cwd`, or `active` |
 | `DELETE` | `/v1/workstations/{id}` | Delete a workstation |
-| `POST` | `/v1/workstations/{id}/test` | Test connectivity (SSH probe or `docker ps`) — does not execute commands |
+| `POST` | `/v1/workstations/{id}/test` | Not implemented: always returns `501` |
 | `GET` | `/v1/workstations/{id}/permissions` | List allowlist patterns |
 | `POST` | `/v1/workstations/{id}/permissions` | Add an allowlist pattern |
 | `DELETE` | `/v1/workstations/{id}/permissions/{permId}` | Remove a pattern |
@@ -2156,29 +2192,30 @@ Workstations are remote execution endpoints (SSH or Docker) that agents can targ
 
 ```json
 {
-  "workstation_key": "build-host",
+  "workstationKey": "build-host",
   "name": "Build host",
-  "backend_type": "ssh",
+  "backendType": "ssh",
   "metadata": {
     "host": "build.internal",
     "port": 22,
     "user": "claw",
-    "private_key_ref": "kms://..."
+    "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n..."
   },
-  "default_cwd": "/srv/builds",
-  "default_env": {"PATH": "/usr/local/bin:/usr/bin"}
+  "defaultCwd": "/srv/builds",
+  "defaultEnv": {"PATH": "/usr/local/bin:/usr/bin"}
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `workstation_key` | string | Stable client-facing key — unique per tenant |
+| `workstationKey` | string | Stable client-facing key — unique per tenant |
 | `name` | string | Display name |
-| `backend_type` | enum | `ssh` or `docker` (DB CHECK constraint) |
-| `metadata` | object | Backend-specific connection config — encrypted at rest |
-| `default_cwd` | string | Default working directory for exec calls |
-| `default_env` | object | Env vars merged into every exec — encrypted at rest |
-| `active` | boolean | Workstation is selectable for agent linking |
+| `backendType` | enum | `ssh` or `docker` (DB CHECK constraint) |
+| `metadata` | object | Backend-specific connection config — encrypted at rest. For `ssh`: `host`, `user`, optional `port`, and either `privateKey` (inline PEM) or `password` |
+| `defaultCwd` | string | Default working directory for exec calls |
+| `defaultEnv` | object | Env vars merged into every exec — encrypted at rest |
+
+New workstations are always created active.
 
 **Activity log entries:**
 
@@ -2191,7 +2228,7 @@ Workstations are remote execution endpoints (SSH or Docker) that agents can targ
 | `duration_ms` | integer | Wall time (nullable for `deny`) |
 | `agent_id` | UUID | Agent that initiated the call |
 
-> Workstation backends share a single per-tenant rate limit and obey the global shell deny-groups list.
+> Within a tenant, each workstation allows 30 commands per minute per agent and 300 commands per hour in total. Workstation backends also obey the global shell deny-groups list.
 
 ---
 
@@ -2199,8 +2236,8 @@ Workstations are remote execution endpoints (SSH or Docker) that agents can targ
 
 Two surfaces:
 
-1. **Inbound webhook endpoints** — receive HMAC-signed requests from external systems and route them through agents or channels. No bearer token required; auth is performed via `X-GoClaw-Signature` (HMAC-SHA256) + IP allowlist + optional `localhost_only` gate.
-2. **Webhook administration** — CRUD over the webhook registry. Requires admin role and gateway token.
+1. **Inbound webhook endpoints** — receive requests from external systems and route them through agents or channels. They do not use the gateway token. Callers authenticate with the webhook's own secret, either as `Authorization: Bearer wh_...` (rejected when `require_hmac` is `true`) or by signing the request with `X-GoClaw-Signature` (HMAC-SHA256). An IP allowlist and a `localhost_only` gate are optional.
+2. **Webhook administration** — CRUD over the webhook registry. Requires admin role plus tenant-admin access.
 
 > Inbound webhooks require `GOCLAW_ENCRYPTION_KEY` to be set so secrets can be stored encrypted at rest. See [Environment Variables](environment-variables.md#secrets).
 
@@ -2208,19 +2245,18 @@ Two surfaces:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/v1/webhooks/llm` | LLM-kind webhook entrypoint (OpenAI-compatible payload routed to the configured agent) |
+| `POST` | `/v1/webhooks/llm` | LLM-kind webhook entrypoint (runs the configured agent). Body: `input` (string or `[{role, content}]` array, required), `session_key`, `user_id`, `model`, `mode`, `callback_url`, `metadata` |
 | `POST` | `/v1/webhooks/message` | Message-kind webhook entrypoint (delivers to a channel/chat) |
 
-Both receivers require headers:
+HMAC-signed requests to either receiver use these headers:
 
 | Header | Purpose |
 |--------|---------|
-| `X-GoClaw-Webhook-Id` | Webhook UUID |
-| `X-GoClaw-Signature` | `sha256=...` HMAC of the raw body using the webhook's signing key |
-| `X-GoClaw-Timestamp` | RFC3339 timestamp (≤ 5 min skew) |
+| `X-Webhook-Id` | Webhook UUID |
+| `X-GoClaw-Signature` | `t=<unix_seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `{unix_seconds}.{raw body}` using the webhook's signing key (≤ 5 min skew) |
 | `Idempotency-Key` | Optional — dedupes repeated deliveries (TTL stored in `webhook_calls`) |
 
-Mode is selected via the query string `?mode=sync|async` (default `sync` for `llm`, `async` for `message`).
+For `llm`, `mode` in the JSON body selects `sync` (default) or `async`; supplying `callback_url` also makes the call async. `message` calls are always synchronous. See [Webhooks](/webhooks) for signing examples.
 
 ### Webhook Administration
 
@@ -2239,8 +2275,8 @@ Mode is selected via the query string `?mode=sync|async` (default `sync` for `ll
 {
   "name": "Datadog incidents",
   "kind": "message",
-  "agent_id": "uuid (required for kind=llm)",
-  "channel_id": "uuid (required for kind=message)",
+  "agent_id": "uuid (used by kind=llm)",
+  "channel_id": "uuid (optional, used by kind=message)",
   "scopes": ["chat.send"],
   "rate_limit_per_min": 60,
   "ip_allowlist": ["10.0.0.0/8", "203.0.113.42"],
@@ -2252,12 +2288,12 @@ Mode is selected via the query string `?mode=sync|async` (default `sync` for `ll
 | Field | Type | Description |
 |-------|------|-------------|
 | `kind` | enum | `llm` or `message` (DB CHECK constraint) |
-| `agent_id` | UUID | Required for `llm`; ignored for `message` |
-| `channel_id` | UUID | Required for `message`; ignored for `llm` |
+| `agent_id` | UUID | Agent that an `llm` webhook runs. Not checked at creation, but calls to an `llm` webhook without it return `400`; ignored for `message` |
+| `channel_id` | UUID | Optional. Pins a `message` webhook to one channel instance; without it, each request names the channel in `channel_name`. Ignored for `llm` |
 | `scopes` | string[] | Permission scopes the inbound request can exercise (default minimal) |
 | `rate_limit_per_min` | integer | Per-webhook rate limit (default tenant-wide cap) |
 | `ip_allowlist` | string[] | CIDR or single-IP entries; empty = no IP restriction |
-| `require_hmac` | boolean | Enforce HMAC signature (default `true`) |
+| `require_hmac` | boolean | Enforce HMAC signature and reject bearer auth (default `false`) |
 | `localhost_only` | boolean | Reject non-loopback callers (Lite edition forces `true`) |
 
 **Create response** (`201 Created`):
@@ -2266,14 +2302,14 @@ Mode is selected via the query string `?mode=sync|async` (default `sync` for `ll
 {
   "id": "uuid",
   "secret": "wh_...",
-  "hmac_signing_key": "raw 32-byte hex",
-  "secret_prefix": "wh_xxxx",
+  "hmac_signing_key": "wh_... (same string as secret)",
+  "secret_prefix": "wh_xxxxx",
   "kind": "message",
   "...": "..."
 }
 ```
 
-> `secret` and `hmac_signing_key` are returned **only on create and rotate**. Subsequent GETs expose `secret_prefix` (first 4 chars) and a one-way `secret_hash`. The `webhook_calls` table records every delivery with `attempts`, `status` (`queued|running|done|failed|dead`), `mode` (`sync|async`), `delivery_id`, and an optional `lease_token` for async lease-based dispatch.
+> `secret` and `hmac_signing_key` are returned **only on create and rotate**. Subsequent GETs expose only `secret_prefix` (the first 8 characters of the secret). The `webhook_calls` table records every delivery with `attempts`, `status` (`queued|running|done|failed|dead`), `mode` (`sync|async`), `delivery_id`, and an optional `lease_token` for async lease-based dispatch.
 
 ---
 
@@ -2283,8 +2319,10 @@ Admin-only self-upgrade flow that downloads a signed release archive and restart
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/v1/system/gateway/upgrade` | Trigger an upgrade — body `{ "target_version": "v3.12.0" }` or omitted for latest |
+| `POST` | `/v1/system/gateway/upgrade` | Trigger an upgrade — body `{ "tag": "v3.12.0" }` or `{ "tag": "latest" }`. `tag` is required |
 | `GET` | `/v1/system/gateway/upgrade/status` | Poll upgrade progress (`idle | downloading | verifying | applying | restarting | done | failed`) |
+
+Both endpoints require admin role in master scope and an `X-GoClaw-Upgrade-Token` header that matches the gateway's `GOCLAW_UPGRADE_TRIGGER_TOKEN` environment variable. If that variable is not set, they return `503`.
 
 > Upgrade is a one-way operation; restore from backup if a release proves bad. The endpoint refuses to run when the gateway is launched without write access to its own binary.
 
@@ -2311,13 +2349,21 @@ Admin-only self-upgrade flow that downloads a signed release archive and restart
 ```json
 {
   "error": {
-    "code": "ERR_AGENT_NOT_FOUND",
-    "message": "Agent not found. Verify the agent ID and try again."
+    "code": "NOT_FOUND",
+    "message": "agent not found: researcher"
   }
 }
 ```
 
-Error responses use a structured envelope with `code` (machine-readable error type) and `message` (human-readable, i18n-translated).
+Some endpoints return this structured envelope with `code` (machine-readable error type, such as `INVALID_REQUEST`, `UNAUTHORIZED`, `NOT_FOUND`, `ALREADY_EXISTS`, or `INTERNAL`) and `message` (human-readable, i18n-translated).
+
+Many others, including authentication failures and the provider, skill, trace, MCP, package, and TTS endpoints, return a plain string instead:
+
+```json
+{ "error": "unauthorized" }
+```
+
+Rely on the HTTP status code first, and check whether `error` is an object or a string before reading `error.code`.
 
 | Code | Meaning |
 |------|---------|
@@ -2339,18 +2385,16 @@ Error messages are localized based on the `Accept-Language` header.
 
 The following are **only available via WebSocket RPC**, not HTTP:
 
-- **Sessions:** List, preview, patch, delete, reset (`sessions.*`)
+- **Sessions:** Preview, patch, delete, reset, compact (`sessions.*`); listing, branching, and history reads are [available over HTTP](#sessions)
 - **Cron jobs:** List, create, update, delete, toggle, status, run, runs (`cron.*`)
 - **Config management:** Get, apply, patch, schema (`config.*`)
 - **Config permissions:** List, check, grant, revoke (`config.permissions.*`)
-- **Workstations:** List, get, create, update, delete, test, link/unlink agent, permissions CRUD, activity (`workstations.*`)
+- **Workstation links:** Link and unlink agents (`workstations.linkAgent`, `workstations.unlinkAgent`); everything else is [available over HTTP](#workstations)
 - **Send messages:** Send to channels (`send`)
 - **Chat:** Send, history, abort, inject, session status (`chat.*`)
 - **Heartbeat:** Get, set, toggle, test, logs, checklist, targets (`heartbeat.*`)
 - **Device pairing:** Request, approve, deny, list, revoke (`device.pair.*`)
 - **Exec approvals:** List, approve, deny (`exec.approval.*`)
-- **TTS:** Status, enable, disable, convert, set provider, providers (`tts.*`)
-- **Browser automation:** Act, snapshot, screenshot (`browser.*`)
 - **Logs:** Tail server logs (`logs.tail`)
 
 > See [WebSocket Protocol](/websocket-protocol) for full method reference and frame format.

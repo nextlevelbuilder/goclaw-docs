@@ -8,13 +8,15 @@ GoClaw uses a **5-layer permission system**. API keys and roles sit at layer 1 �
 
 > API keys and tenant RBAC are only the first layer. Agent-config permissions, group/channel scopes, and channel-context credentials are documented in the [Permission Matrix](/permission-matrix).
 
-Three roles exist:
+API keys resolve to one of three roles:
 
 | Role | Level | Description |
 |------|-------|-------------|
-| `admin` | 3 | Full access — can manage API keys, agents, config, teams, and everything below |
-| `operator` | 2 | Read + write — can chat, manage sessions, crons, approvals, pairing |
+| `admin` | 3 | Full management access — can manage API keys, agents, teams, pairing, and everything below |
+| `operator` | 2 | Read + write — can chat, manage sessions, crons, approvals, and request device pairing |
 | `viewer` | 1 | Read-only — can list/get resources but cannot modify anything |
+
+A fourth role, `owner`, sits above `admin`. Reading and changing the gateway config (`config.get`, `config.apply`, `config.patch`, `config.schema`) requires it. You get it by connecting with the gateway token and a user ID listed in `gateway.owner_ids` (`GOCLAW_OWNER_IDS`); when that list is empty, only the user ID `system` is an owner. An API key never resolves to `owner`.
 
 Roles are **not set directly on an API key**. Instead, you assign **scopes** and GoClaw derives the effective role from those scopes at runtime.
 
@@ -24,11 +26,12 @@ Roles are **not set directly on an API key**. Instead, you assign **scopes** and
 
 | Scope | Grants |
 |-------|--------|
-| `operator.admin` | `admin` role — full access including key management and config |
+| `operator.admin` | `admin` role — full management access including key management (not the owner-only `config.*` methods) |
 | `operator.write` | `operator` role — write operations (chat, sessions, crons) |
 | `operator.approvals` | `operator` role — exec approval accept/deny |
 | `operator.pairing` | `operator` role — device pairing operations |
 | `operator.read` | `viewer` role — read-only listing and fetching |
+| `operator.provision` | `viewer` role — valid scope for tenant-provisioning integrations; combine it with `operator.admin` to call `tenants.create` and `tenants.users.add` |
 
 **Role derivation (highest-privilege-wins)** via `RoleFromScopes()` in `permissions/policy.go`:
 
@@ -47,25 +50,37 @@ A key can hold multiple scopes — the highest-privilege scope wins.
 
 | Methods | Required role |
 |---------|---------------|
+| `config.get`, `config.apply`, `config.patch`, `config.schema`, `chat_behavior.preview` | owner |
+| `tenants.*`, except `tenants.mine` | owner (`tenants.create` and `tenants.users.add` also accept an admin key that has `operator.provision`) |
 | `api_keys.list`, `api_keys.create`, `api_keys.revoke` | admin |
-| `config.apply`, `config.patch` | admin |
+| `config.permissions.*`, `config.defaults` | admin |
+| `bitrix.portals.create`, `bitrix.portals.delete` | admin |
 | `agents.create`, `agents.update`, `agents.delete` | admin |
-| `channels.toggle` | admin |
-| `teams.list`, `teams.create`, `teams.delete` | admin |
-| `pairing.approve`, `pairing.revoke` | admin |
-| `chat.send`, `chat.abort` | operator |
-| `sessions.delete`, `sessions.reset`, `sessions.patch` | operator |
-| `cron.create`, `cron.update`, `cron.delete`, `cron.toggle` | operator |
+| `agents.links.create`, `agents.links.update`, `agents.links.delete` | admin |
+| `channels.instances.create`, `channels.instances.update`, `channels.instances.delete` | admin |
+| `teams.create`, `teams.update`, `teams.delete`, `teams.members.*`, `teams.tasks.delete`, `teams.tasks.delete-bulk` | admin |
+| `device.pair.approve`, `device.pair.deny`, `device.pair.list`, `device.pair.revoke` | admin |
+| `skills.update`, `voices.refresh`, `logs.tail` | admin |
+| `heartbeat.set`, `heartbeat.toggle`, `heartbeat.test`, `heartbeat.checklist.set` | admin |
+| `hooks.create`, `hooks.update`, `hooks.delete`, `hooks.toggle` | admin |
+| `workstations.*` | admin |
+| `chat.send`, `chat.abort`, `chat.inject` | operator |
+| `sessions.delete`, `sessions.reset`, `sessions.patch`, `sessions.compact` | operator |
+| `cron.create`, `cron.update`, `cron.delete`, `cron.toggle`, `cron.run` | operator |
+| `agents.files.set`, `hooks.test` | operator |
+| `teams.tasks.create`, `teams.tasks.assign`, `teams.tasks.approve`, `teams.tasks.reject`, `teams.tasks.comment`, `teams.workspace.delete` | operator |
 | `approvals.*`, `exec.approval.*` | operator |
-| `pairing.*`, `device.pair.*` | operator |
+| `device.pair.request` | operator |
 | `send` | operator |
-| Everything else (list, get, read) | viewer |
+| Other read methods, such as `agents.list`, `sessions.list`, `teams.list` (non-admins see only teams they belong to), `cron.list` | viewer |
+
+A method with no role assigned in the policy is refused for every role.
 
 ---
 
 ## Backward Compatibility
 
-If `gateway.token` is empty (no gateway token configured), all requests — including unauthenticated ones — are granted `RoleAdmin` access automatically. This lets self-hosted setups work without strict auth. Once a token is set, all requests must provide valid credentials or they receive `401 Unauthorized`.
+If `gateway.token` is empty (no gateway token configured), the gateway starts only when it is bound to a loopback host such as `127.0.0.1`, or when `GOCLAW_ALLOW_INSECURE_NO_AUTH=1` is set. In that local/dev mode, HTTP requests without credentials get `admin` access and WebSocket clients get `operator`. In any other setup the gateway refuses to start without a token. Once a token is set, all requests must provide valid credentials or they receive `401 Unauthorized`.
 
 ---
 
@@ -77,7 +92,7 @@ All API requests use HTTP Bearer token authentication:
 Authorization: Bearer <your-api-key>
 ```
 
-The gateway also accepts the static token from `auth.token` in `config.json`. That token acts as a super-admin with no scope restrictions. API keys are the recommended way to grant scoped, revocable access to external systems.
+The gateway also accepts the static gateway token, set with `GOCLAW_GATEWAY_TOKEN` or `gateway.token`. That token gives the `admin` role, or `owner` when the request also carries a user ID listed in `gateway.owner_ids`. API keys are the recommended way to grant scoped, revocable access to external systems.
 
 ---
 
@@ -86,10 +101,10 @@ The gateway also accepts the static token from `auth.token` in `config.json`. Th
 API keys follow the format `goclaw_` + 32 lowercase hex characters (16 random bytes, 128-bit entropy):
 
 ```
-goclaw_a1b2c3d4e5f6789012345678901234567890abcdef
+goclaw_a1b2c3d4e5f67890123456789abcdef0
 ```
 
-The **display prefix** shown in list responses is `goclaw_` + the first 8 hex chars of the random part (e.g., `goclaw_a1b2c3d4`). This lets you identify a key in the UI without storing the secret.
+The **display prefix** shown in list responses is the first 8 hex chars of the random part, without `goclaw_` (e.g., `a1b2c3d4`). This lets you identify a key in the UI without storing the secret.
 
 **Show-once pattern:** the raw `key` field is returned only in the create response. All subsequent list/get calls return only `prefix`. Copy the key immediately after creation — it cannot be retrieved again.
 
@@ -100,7 +115,7 @@ The **display prefix** shown in list responses is `goclaw_` + the first 8 hex ch
 **Requires: admin role**
 
 ```bash
-curl -X POST http://localhost:8080/v1/api-keys \
+curl -X POST http://localhost:18790/v1/api-keys \
   -H "Authorization: Bearer <admin-token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -122,8 +137,8 @@ Response (HTTP 201):
 {
   "id": "01944f3a-1234-7abc-8def-000000000001",
   "name": "ci-pipeline",
-  "prefix": "goclaw_a1b2c3d4",
-  "key": "goclaw_a1b2c3d4e5f6789012345678901234567890abcdef",
+  "prefix": "a1b2c3d4",
+  "key": "goclaw_a1b2c3d4e5f67890123456789abcdef0",
   "scopes": ["operator.read", "operator.write"],
   "expires_at": "2026-04-15T00:00:00Z",
   "created_at": "2026-03-16T10:00:00Z"
@@ -139,7 +154,7 @@ Response (HTTP 201):
 **Requires: admin role**
 
 ```bash
-curl http://localhost:8080/v1/api-keys \
+curl http://localhost:18790/v1/api-keys \
   -H "Authorization: Bearer <admin-token>"
 ```
 
@@ -150,7 +165,7 @@ Response (HTTP 200):
   {
     "id": "01944f3a-1234-7abc-8def-000000000001",
     "name": "ci-pipeline",
-    "prefix": "goclaw_a1b2c3d4",
+    "prefix": "a1b2c3d4",
     "scopes": ["operator.read", "operator.write"],
     "expires_at": "2026-04-15T00:00:00Z",
     "last_used_at": "2026-03-16T09:55:00Z",
@@ -160,7 +175,7 @@ Response (HTTP 200):
 ]
 ```
 
-The `prefix` field (first 8 characters) lets you identify a key without storing the secret. The raw key is never returned after creation.
+The `prefix` field (first 8 hex characters after `goclaw_`) lets you identify a key without storing the secret. The raw key is never returned after creation.
 
 ---
 
@@ -169,7 +184,7 @@ The `prefix` field (first 8 characters) lets you identify a key without storing 
 **Requires: admin role**
 
 ```bash
-curl -X POST http://localhost:8080/v1/api-keys/<id>/revoke \
+curl -X POST http://localhost:18790/v1/api-keys/<id>/revoke \
   -H "Authorization: Bearer <admin-token>"
 ```
 
@@ -244,11 +259,10 @@ When a key is created or revoked, a `cache.invalidate` event is broadcast on the
 
 | Problem | Cause | Fix |
 |---------|-------|-----|
-| `401 Unauthorized` on key management endpoints | Caller is not admin role | Use the gateway token or a key with `operator.admin` scope |
-| `400 invalid scope: X` | Scope string is not recognised | Use only: `operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.pairing` |
+| `403 Forbidden` on key management endpoints | Caller is authenticated but does not have the admin role | Use the gateway token or a key with `operator.admin` scope |
+| `400 invalid scope: X` | Scope string is not recognised | Use only: `operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.pairing`, `operator.provision` |
 | `400 name is required` | `name` field missing or empty | Add `"name": "..."` to the request body |
 | `400 scopes is required` | `scopes` array is empty or missing | Include at least one scope |
-| Key shows `revoked: false` after revocation | Cache TTL (5 min) not yet expired | Wait up to 5 minutes or restart the gateway |
 | Raw key lost after creation | Raw key is only returned once by design | Revoke the key and create a new one |
 | `404` on revoke | Key ID is wrong or already revoked | Double-check the UUID from the list endpoint |
 

@@ -100,9 +100,13 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 {
   "type": "event",
   "event": "agent",
-  "payload": { "type": "chunk", "text": "Hello" },
-  "seq": 42,
-  "stateVersion": { "presence": 1, "health": 2 }
+  "payload": {
+    "type": "chunk",
+    "agentId": "default",
+    "runId": "5f0c2b9e-7f0d-4c55-9d5e-0a3a8a8f6c11",
+    "sessionKey": "agent:default:ws:direct:demo",
+    "payload": { "content": "Hello" }
+  }
 }
 ```
 
@@ -111,8 +115,8 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | `type` | string | 始终为 `"event"` |
 | `event` | string | 事件名称 |
 | `payload` | any | 事件特定数据 |
-| `seq` | integer | 单调递增的排序号 |
-| `stateVersion` | object | 乐观状态同步的版本计数器（`presence`、`health`）|
+| `seq` | integer | 保留字段。当前未设置，因此请勿用于排序或检测事件缺失 |
+| `stateVersion` | object | 保留字段。当前未设置 |
 
 ---
 
@@ -128,7 +132,7 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
   "method": "connect",
   "params": {
     "token": "YOUR_GATEWAY_TOKEN",
-    "protocol": 3
+    "user_id": "user-123"
   }
 }
 
@@ -137,11 +141,22 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
   "type": "res",
   "id": "init",
   "ok": true,
-  "payload": { "version": "v1.2.0", "protocol": 3 }
+  "payload": {
+    "protocol": 3,
+    "role": "admin",
+    "user_id": "user-123",
+    "tenant_id": "0193a5b0-7000-7000-8000-000000000001",
+    "is_owner": false,
+    "is_master_scope": true,
+    "edition": "standard",
+    "server": { "name": "goclaw", "version": "v3.11.0" }
+  }
 }
 ```
 
-协议版本错误或 token 无效时立即返回 `ok: false`。
+能查找到租户时，会包含 `tenant_name` 和 `tenant_slug`。token 无效时立即返回 `ok: false`。gateway 不检查客户端的协议版本；请改为比较响应中的 `protocol` 值。
+
+> 未提供 token 时，响应可能是 `ok: true`，并附带 `status: "pending_pairing"`、`pairing_code` 和 `sender_id`。该连接**尚未通过认证**：在管理员批准配对之前，只能调用 `browser.pairing.status`。
 
 **`user_id` 要求：** `connect` 中的 `user_id` 参数用于按用户范围隔离会话，为必填项。它是不透明的 VARCHAR(255)。多租户部署时，使用复合格式 `tenant.{tenantId}.user.{userId}`——GoClaw 使用身份传播并信任上游服务提供正确的身份。
 
@@ -166,10 +181,10 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 
 | 方法 | 参数 | 说明 |
 |--------|--------|-------------|
-| `chat.send` | `{message, sessionKey?, agentId?}` | 发送消息；响应通过 `agent`/`chat` 事件流式传输 |
+| `chat.send` | `{message, sessionKey?, agentId?, stream?, media?}` | 发送消息；输出通过 `agent` 事件到达。设置 `stream: true` 可接收增量 chunk；默认情况下，每条模型回复作为一个 `chunk` 事件到达 |
 | `chat.history` | `{sessionKey}` | 获取消息历史 |
 | `chat.abort` | `{sessionKey}` | 中止进行中的运行 |
-| `chat.inject` | `{sessionKey, content}` | 注入消息而不触发运行 |
+| `chat.inject` | `{sessionKey, message, label?}` | 注入消息而不触发运行 |
 | `chat.session.status` | `{sessionKey}` | 获取 session 的运行状态和活动阶段 |
 
 ### Agent 管理
@@ -177,13 +192,13 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | 方法 | 参数 | 说明 |
 |--------|--------|-------------|
 | `agents.list` | — | 列出所有 agent |
-| `agent.wait` | `{agentId}` | 等待 agent 完成当前运行 |
+| `agent.wait` | `{agentId}` | 查找 agent。不会等待：立即返回，且始终为 `status: "idle"` |
 | `agents.create` | agent 对象 | 创建 agent |
 | `agents.update` | `{agentId, name?, provider?, model?, model_fallback?, avatar?, status?, workspace?, frontmatter?, context_window?, max_tool_iterations?, is_default?, budget_monthly_cents?, tools_config?, subagents_config?, sandbox_config?, memory_config?, compaction_config?, context_pruning?, other_config?, emoji?, agent_description?, thinking_level?, max_tokens?, self_evolve?, skill_evolve?, skill_nudge_interval?, reasoning_config?, workspace_sharing?, chatgpt_oauth_routing?, shell_deny_groups?, kg_dedup_config?}` | 更新 agent |
-| `agents.delete` | `{id}` | 删除 agent |
+| `agents.delete` | `{agentId, deleteFiles?}` | 按 key 删除 agent。`deleteFiles` 默认为 `true`，会同时删除 agent 的工作区文件；发送 `false` 可保留这些文件 |
 | `agents.files.list` | `{agentId}` | 列出 context 文件 |
-| `agents.files.get` | `{agentId, fileName}` | 获取 context 文件 |
-| `agents.files.set` | `{agentId, fileName, content}` | 创建或更新 context 文件 |
+| `agents.files.get` | `{agentId, name}` | 获取 context 文件。仅接受 agent 的已知 context 文件 |
+| `agents.files.set` | `{agentId, name, content, propagate?}` | 创建或更新 context 文件。`propagate: true` 还会将其推送到已有的用户实例 |
 | `agent.identity.get` | `{agentId}` | 获取 agent persona 信息 |
 
 ### 会话
@@ -191,8 +206,8 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | 方法 | 参数 | 说明 |
 |--------|--------|-------------|
 | `sessions.list` | `{agentId?}` | 列出会话，可按 agent 过滤 |
-| `sessions.preview` | `{sessionKey}` | 获取会话摘要 |
-| `sessions.patch` | `{sessionKey, ...fields}` | 修改会话元数据 |
+| `sessions.preview` | `{key}` | 获取会话消息和摘要 |
+| `sessions.patch` | `{key, label?, model?, metadata?}` | 修改会话元数据 |
 | `sessions.delete` | `{key}` | 删除会话 |
 | `sessions.reset` | `{key}` | 清空会话历史 |
 | `sessions.compact` | `{key, keepLast?}` | 截断历史保留最后 N 条消息（默认 4）；history < 6 时跳过 |
@@ -241,10 +256,10 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 
 | 方法 | 说明 |
 |--------|-------------|
-| `config.get` | 获取当前配置（敏感信息已脱敏）|
-| `config.apply` | 完整替换配置 |
-| `config.patch` | 修改特定配置字段 |
-| `config.schema` | 获取配置的 JSON Schema |
+| `config.get` | 获取当前配置（敏感信息已脱敏；仅 owner）|
+| `config.apply` | 完整替换配置（仅 owner）|
+| `config.patch` | 修改特定配置字段（仅 owner）|
+| `config.schema` | 获取配置的 JSON Schema（仅 owner）|
 | `config.defaults` | 获取编译时内置默认值 + agents.defaults overlay（只读，master scope）|
 | `config.permissions.list` | `{agentId, configType?}` | 列出 agent 的权限 |
 | `config.permissions.check` | `{agentId, scope, configType, userId}` | 不修改数据地评估有效决策（`allow` / `deny`）|
@@ -362,20 +377,20 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 |--------|--------|-------------|
 | `cron.list` | `{includeDisabled?}` | 列出 cron 任务 |
 | `cron.create` | cron 任务对象 | 创建 cron 任务 |
-| `cron.update` | `{jobId, ...fields}` | 更新 cron 任务 |
+| `cron.update` | `{jobId, patch: {...}}` | 更新 cron 任务。更改的字段放在 `patch` 中；顶层字段会被忽略 |
 | `cron.delete` | `{jobId}` | 删除 cron 任务 |
 | `cron.toggle` | `{jobId, enabled}` | 启用或禁用任务 |
 | `cron.run` | `{jobId}` | 立即触发运行 |
 | `cron.runs` | `{jobId}` | 列出运行历史 |
-| `cron.status` | `{jobId}` | 获取任务状态 |
+| `cron.status` | — | 获取调度器状态（而非单个任务的状态）|
 
 ### Skills
 
 | 方法 | 参数 | 说明 |
 |--------|--------|-------------|
 | `skills.list` | — | 列出 skill |
-| `skills.get` | `{id}` | 获取 skill 详情 |
-| `skills.update` | `{id, ...fields}` | 更新 skill 元数据 |
+| `skills.get` | `{name}` | 获取 skill 详情 |
+| `skills.update` | `{id, updates: {...}}` | 更新 skill 元数据。`id` 是 skill UUID；更改的字段放在 `updates` 中 |
 
 ### Hooks
 
@@ -391,7 +406,7 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | `hooks.delete` | `{hookId}` | 删除 hook（builtin hook 返回错误）|
 | `hooks.toggle` | `{hookId, enabled}` | 启用或禁用 hook |
 | `hooks.test` | `{config, sampleEvent?}` | Dry-run hook 配置；不写入 audit 行 |
-| `hooks.history` | — | 列出 `hook_executions` 审计记录 |
+| `hooks.history` | — | 尚不可用：始终返回空的 `executions` 列表和一条 `note` |
 
 **`hooks.list` — 过滤参数：**
 
@@ -407,15 +422,15 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|-------------|
 | `event` | string | 是 | 生命周期事件名称 |
-| `handler_type` | string | 是 | `command`、`http` 或 `prompt` |
+| `handler_type` | string | 是 | `command`、`http`、`prompt` 或 `script` |
 | `scope` | string | 是 | `global`、`tenant` 或 `agent` |
 | `name` | string | 否 | 人类可读标签 |
-| `matcher` | string | 否 | tool name 正则 |
+| `matcher` | string | 否 | tool name 正则。prompt hook 需要 `matcher` 或 `if_expr`；对其他 handler 为可选 |
 | `if_expr` | string | 否 | CEL 表达式（替代 matcher）|
 | `timeout_ms` | int | 否 | 每 hook 超时 ms（默认 5000，最大 10000）|
-| `on_timeout` | string | 否 | `block`（默认）或 `allow` |
+| `on_timeout` | string | 否 | `block` 或 `allow`。阻塞型事件（`user_prompt_submit`、`pre_tool_use`、`subagent_start`）默认为 `block`，其他事件默认为 `allow` |
 | `priority` | int | 否 | 越高越先运行 |
-| `enabled` | bool | 否 | 默认 true |
+| `enabled` | bool | 否 | 发送 `true` 以激活 hook；省略时，创建的 hook 处于禁用状态 |
 | `config` | object | 是 | handler 特定子配置 |
 | `agent_ids` | array | 否 | scope=agent 时的 UUID 列表 |
 
@@ -440,7 +455,7 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 |--------|-------------|
 | `channels.list` | 列出活跃 channel |
 | `channels.status` | 获取 channel 健康状态 |
-| `channels.toggle` | 启用/禁用 channel |
+| `channels.toggle` | 未实现：始终返回 `NOT_FOUND`。请改用带 `enabled` 的 `channels.instances.update` |
 | `channels.instances.list` | 列出数据库中的 channel 实例 |
 | `channels.instances.get` | 获取 channel 实例 |
 | `channels.instances.create` | 创建 channel 实例 |
@@ -451,7 +466,7 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 
 | 方法 | 参数 | 说明 |
 |--------|--------|-------------|
-| `device.pair.request` | `{channel, chatId}` | 请求配对码 |
+| `device.pair.request` | `{senderId, channel, chatId?, accountId?}` | 请求配对码 |
 | `device.pair.approve` | `{code, approvedBy}` | 批准配对请求 |
 | `device.pair.deny` | `{code}` | 拒绝配对请求 |
 | `device.pair.list` | — | 列出待处理和已批准的配对 |
@@ -526,9 +541,9 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 
 | 方法 | 参数 | 说明 |
 |--------|--------|-------------|
-| `api_keys.list` | — | 列出 API key（非管理员仅见自己的）|
-| `api_keys.create` | `{name, scopes, expires_in?, owner_id?, tenant_id?}` | 创建 API key；仅返回一次原始 key |
-| `api_keys.revoke` | `{id}` | 撤销 API key（非管理员只能撤销自己的）|
+| `api_keys.list` | — | 列出 API key（仅管理员）|
+| `api_keys.create` | `{name, scopes, expires_in?, owner_id?, tenant_id?}` | 创建 API key；仅返回一次原始 key（仅管理员）|
+| `api_keys.revoke` | `{id}` | 撤销 API key（仅管理员）|
 
 ### 语音（Voices / TTS）
 
@@ -539,22 +554,22 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 
 ### Workstations
 
-> **仅 Standard 版本。** Lite 版 gateway 不注册这些方法；调用返回 `method_not_found`。每个方法均需 admin 角色。
+> **仅 Standard 版本。** Lite 版 gateway 不注册这些方法；调用返回 `INVALID_REQUEST` 及 "unknown method" 消息。每个方法均需 admin 角色。
 
 | 方法 | 参数 | 说明 |
 |--------|--------|-------------|
 | `workstations.list` | — | 列出当前租户的 workstation |
 | `workstations.get` | `{id}` | 获取 workstation 详情 |
 | `workstations.create` | `{workstationKey, name, backendType, metadata, defaultCwd?, defaultEnv?}` | 创建 workstation（`backendType` 为 `ssh` 或 `docker`）|
-| `workstations.update` | `{id, ...fields}` | 更新 workstation |
+| `workstations.update` | `{id, updates: {...}}` | 更新 workstation。`updates` 中的键使用 snake_case，如 `name`、`default_cwd` 或 `active` |
 | `workstations.delete` | `{id}` | 删除 workstation |
-| `workstations.testConnection` | `{id}` | 探测 backend 连通性，不执行命令 |
+| `workstations.testConnection` | `{id}` | 未实现：始终返回 `NOT_IMPLEMENTED` |
 | `workstations.linkAgent` | `{workstationId, agentId, isDefault?}` | 将 agent 链接到 workstation |
 | `workstations.unlinkAgent` | `{workstationId, agentId}` | 移除链接 |
 | `workstations.permissions.list` | `{workstationId}` | 列出白名单模式 |
-| `workstations.permissions.add` | `{workstationId, pattern, description?, enabled?}` | 追加白名单模式 |
-| `workstations.permissions.remove` | `{workstationId, permissionId}` | 删除某个模式 |
-| `workstations.permissions.toggle` | `{workstationId, permissionId, enabled}` | 启用/禁用某个模式 |
+| `workstations.permissions.add` | `{workstationId, pattern}` | 追加白名单模式（创建后即启用）|
+| `workstations.permissions.remove` | `{id}` | 删除某个模式（`id` 为 permission ID）|
+| `workstations.permissions.toggle` | `{id, enabled}` | 启用/禁用某个模式（`id` 为 permission ID）|
 | `workstations.activity.list` | `{workstationId, limit?, before?, action?}` | 分页活动审计日志；`action` 过滤接受 `exec` 或 `deny` |
 
 ### 租户（Tenants）
@@ -563,7 +578,7 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 |--------|--------|-------------|
 | `tenants.list` | — | 列出所有租户（仅 owner）|
 | `tenants.get` | `{id}` | 按 ID 获取租户 |
-| `tenants.create` | `{name, slug, settings?}` | 创建租户及其工作区 |
+| `tenants.create` | `{name, slug}` | 创建租户及其工作区。之后使用 `tenants.update` 设置 `settings` |
 | `tenants.update` | `{id, name?, status?, settings?}` | 更新租户属性 |
 | `tenants.users.list` | `{tenant_id}` | 列出租户中的用户 |
 | `tenants.users.add` | `{tenant_id, user_id, role?}` | 添加用户（角色：owner/admin/operator/member/viewer）|
@@ -577,8 +592,6 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | `whatsapp.qr.start` | `{instance_id}` | 启动 WhatsApp QR 登录流程 |
 | `zalo.personal.qr.start` | `{instance_id}` | 启动 Zalo Personal QR 登录流程 |
 | `zalo.personal.contacts` | `{instance_id}` | 获取 Zalo 好友和群组 |
-
-> **状态：已规划** — `whatsapp.qr.start`、`zalo.personal.qr.start` 和 `zalo.personal.contacts` 的协议常量已定义，但 gateway 中对应的处理器尚未实现。
 
 ### Bitrix Portals
 
@@ -596,7 +609,7 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `name` | string | 门户 slug — 小写字母、数字、连字符、下划线（2–64 字符） |
-| `domain` | string | 门户主机 — `*.bitrix24.{com,eu,ru,…}` 或 `*.bitrix.info` |
+| `domain` | string | 门户主机 — `*.bitrix24.{com,eu,ru,…}`、`*.bitrix.info`，或自托管主机名（可带端口，按 SSRF 策略校验） |
 | `client_id` | string | Bitrix OAuth client ID |
 | `client_secret` | string | Bitrix OAuth client secret |
 
@@ -608,7 +621,7 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 
 ### Agent 事件（`"agent"`）
 
-在 agent 运行期间发出。检查 `payload.type`：
+在 agent 运行期间发出。检查 `payload.type`；事件数据位于嵌套的 `payload.payload` 中：
 
 | `payload.type` | 说明 |
 |----------------|-------------|
@@ -619,43 +632,27 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | `run.retrying` | 运行正在重试 |
 | `tool.call` | 工具被调用 |
 | `tool.result` | 工具返回结果 |
-| `block.reply` | 回复被输入 guard 拦截 |
+| `block.reply` | 运行期间发送的中间 assistant 消息（进度文本或工具调用通知）|
 | `activity` | Agent 活动更新 |
 
 ### 聊天事件（`"chat"`）
 
+聊天输出没有自己的事件名。这些类型同样作为 `agent` 事件到达，文本位于 `payload.payload.content` 中：
+
 | `payload.type` | 说明 |
 |----------------|-------------|
-| `chunk` | 流式文本 token |
-| `message` | 完整消息（非流式）|
+| `chunk` | 答案文本：设置 `stream: true` 时为增量，否则每条模型回复一个事件（使用工具的 run 可能发送多个）|
 | `thinking` | 扩展思考 / 推理输出 |
 
 ### 系统及其他事件
 
 | 事件 | 说明 |
 |-------|-------------|
-| `health` | 定期 gateway 健康 ping |
-| `tick` | 心跳 tick |
 | `shutdown` | Gateway 正在关闭 |
 | `cron` | Cron 任务状态变更 |
-| `exec.approval.requested` | Shell 命令需要用户审批 |
-| `exec.approval.resolved` | 审批决定已做出 |
 | `device.pair.requested` | 来自 channel 用户的新配对请求 |
 | `device.pair.resolved` | 配对已批准或拒绝 |
-| `presence` | 用户在线状态变更 |
 | `agent.summoning` | Predefined agent persona 生成中 |
-| `delegation.started` | 委派子 agent 开始 |
-| `delegation.completed` | 委派成功完成 |
-| `delegation.failed` | 委派失败 |
-| `delegation.cancelled` | 委派被取消 |
-| `delegation.progress` | 委派的中间结果 |
-| `delegation.announce` | 批量子 agent 结果送达父 agent |
-| `delegation.accumulated` | 累积的委派结果 |
-| `connect.challenge` | 已发出身份验证挑战 |
-| `voicewake.changed` | 语音唤醒词设置已更改 |
-| `talk.mode` | 对话模式状态变更 |
-| `node.pair.requested` | 收到节点配对请求 |
-| `node.pair.resolved` | 节点配对已解决 |
 | `session.updated` | 聊天会话元数据已更新 |
 | `trace.updated` | Agent trace 已更新 |
 | `heartbeat` | 心跳执行事件 |
@@ -687,7 +684,6 @@ GoClaw 在 `/ws` 暴露 WebSocket 端点。客户端与 gateway 之间的所有�
 | `team.deleted` | 团队已删除 |
 | `team.member.added` | 成员已加入团队 |
 | `team.member.removed` | 成员已从团队移除 |
-| `team.message.sent` | 团队内点对点消息 |
 | `team.leader.processing` | 团队 leader 正在处理请求 |
 | `team.task.created` | 任务已创建 |
 | `team.task.completed` | 任务已完成 |
@@ -716,7 +712,7 @@ const ws = new WebSocket("ws://localhost:18790/ws");
 ws.onopen = () => {
   ws.send(JSON.stringify({
     type: "req", id: "1", method: "connect",
-    params: { token: "YOUR_TOKEN", user_id: "user-123", protocol: 3 }
+    params: { token: "YOUR_TOKEN", user_id: "user-123" }
   }));
 };
 
@@ -727,14 +723,14 @@ ws.onmessage = (e) => {
   if (frame.type === "res" && frame.id === "1" && frame.ok) {
     ws.send(JSON.stringify({
       type: "req", id: "2", method: "chat.send",
-      params: { message: "Hello!", sessionKey: "user:demo" }
+      params: { message: "Hello!", sessionKey: "agent:default:ws:direct:demo", stream: true }
     }));
   }
 
   // 流式接收响应 token
-  if (frame.type === "event" && frame.event === "chat") {
+  if (frame.type === "event" && frame.event === "agent") {
     if (frame.payload?.type === "chunk") {
-      process.stdout.write(frame.payload.text ?? "");
+      process.stdout.write(frame.payload.payload?.content ?? "");
     }
   }
 };
