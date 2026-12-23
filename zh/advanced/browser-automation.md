@@ -27,17 +27,16 @@ docker compose \
   up -d --build
 ```
 
-这会启动一个 `zenika/alpine-chrome:124` 容器，在 9222 端口暴露 CDP。GoClaw 通过 `GOCLAW_BROWSER_REMOTE_URL` 环境变量自动连接，compose 文件将其设为 `ws://chrome:9222`。
+这会启动一个 `chromedp/headless-shell:latest` 容器，在 9222 端口暴露 CDP。GoClaw 通过 `GOCLAW_BROWSER_REMOTE_URL` 环境变量自动连接，compose 文件将其设为 `ws://chrome:9222`。
 
 ```yaml
 # docker-compose.browser.yml（节选）
 services:
   chrome:
-    image: zenika/alpine-chrome:124
+    image: chromedp/headless-shell:latest
     command:
       - --no-sandbox
-      - --remote-debugging-address=0.0.0.0
-      - --remote-debugging-port=9222
+      - --headless=new
       - --remote-allow-origins=*
       - --disable-gpu
       - --disable-dev-shm-usage
@@ -45,7 +44,7 @@ services:
       - "${CHROME_CDP_PORT:-9222}:9222"
     shm_size: 2gb
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9222/json/version >/dev/null 2>&1"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9222"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -140,7 +139,7 @@ flowchart LR
 { "action": "screenshot", "targetId": "<open 返回的 id>", "fullPage": true }
 ```
 
-截图保存到临时文件，以 `MEDIA:/tmp/goclaw_screenshot_*.png` 形式返回 — 媒体管道将其作为图片投递（如 Telegram 照片）。
+截图保存在 agent 的工作空间中，以 `MEDIA:<workspace>/screenshots/screenshot_*.png` 形式返回（仅在没有可用工作空间时才使用临时目录） — 媒体管道将其作为图片投递（如 Telegram 照片）。
 
 ### 抓取页面内容
 
@@ -225,13 +224,13 @@ flowchart LR
 | `GET` | `/v1/browser/cookies?agent_id=&domain=&name=&path=` | 列出已同步的 cookie **元数据**（绝不返回值） |
 | `DELETE` | `/v1/browser/cookies?agent_id=&domain=&name=&path=` | 撤销已同步的 cookie |
 
-客户端只能选择 `agent_id`。**tenant 和 user 由认证上下文推导得出**，而非来自请求体 — 客户端无法伪造其他用户的 cookie。当认证上下文没有 user，或未提供 `agent_id` 时，sync 会被拒绝。
+客户端只能选择 `agent_id`。它必须是 agent 的 **UUID**，而不是 agent key 或 `default` — 浏览器按 UUID 查找 cookie，因此以其他值同步的 cookie 永远不会被使用。**tenant 和 user 由认证上下文推导得出**，而非来自请求体 — 客户端无法伪造其他用户的 cookie。当认证上下文没有 user，或未提供 `agent_id` 时，sync 会被拒绝。
 
 **Sync 请求体：**
 
 ```json
 {
-  "agent_id": "default",
+  "agent_id": "3f2a1b4c-0000-0000-0000-000000000000",
   "source": "chrome-selected-cookie-sync",
   "cookies": [
     {
@@ -278,7 +277,7 @@ extension 位于 GoClaw 仓库的 `extensions/chrome-selected-cookie-sync/`。
    - **Gateway URL** — 例如 `http://localhost:18790`
    - **Token** — 一个 operator token（以 `Authorization: Bearer <token>` 发送）
    - **User ID** — 以 `X-GoClaw-User-Id` 请求头发送
-   - **Agent ID** — 例如 `default`
+   - **Agent ID** — agent 的 UUID
 4. 点击 **Grant access** 为当前站点授予 host 权限，然后点击 **Refresh** 列出该站点的 cookie。
 5. 勾选要分享的 cookie（或 **Select all**），然后点击 **Sync**。popup 会确认 `Synced N cookies.`
 
@@ -291,7 +290,7 @@ extension 位于 GoClaw 仓库的 `extensions/chrome-selected-cookie-sync/`。
 - **SSRF 防护**：GoClaw 对工具输入应用 SSRF 过滤 — agent 不能轻易被引导到内网地址。
 - **no-sandbox 标志**：Docker compose 配置传入 `--no-sandbox`，这在容器内是必需的。不要在没有容器隔离的宿主机上使用此标志。
 - **共享内存**：Chrome 非常消耗内存。sidecar 配置了 `shm_size: 2gb` 和 2GB 内存限制，请根据你的工作负载调整。
-- **暴露的 CDP 端口**：默认情况下，9222 端口只在 Docker 网络内可访问。不要公开暴露它 — CDP 允许无需认证的完全浏览器控制。
+- **暴露的 CDP 端口**：`docker-compose.browser.yml` 会在宿主机上发布 9222 端口（可通过 `CHROME_CDP_PORT` 更改）。CDP 允许无需认证的完全浏览器控制，因此在生产环境中请用防火墙封锁该端口，或移除 `ports` 映射。GoClaw 通过 Docker 网络访问 Chrome，不需要宿主机端口。
 
 ---
 
@@ -334,7 +333,7 @@ Agent 调用：
 | `snapshot failed` | 页面未加载完成 | 在 `open` 后添加 `wait` 操作 |
 | 截图为空白 | GPU 渲染问题 | 确保已设置 `--disable-gpu` 标志（compose 中已包含） |
 | 内存占用高 | 打开了过多标签页 | 完成后调用 `close` 关闭标签页 |
-| CDP 端口被公开暴露 | 端口映射配置错误 | 生产环境中从宿主机端口映射中移除 `9222` |
+| CDP 端口被公开暴露 | compose 文件在宿主机上发布了 `9222` | 生产环境中从宿主机端口映射中移除 `9222` |
 
 ---
 

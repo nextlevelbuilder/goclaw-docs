@@ -1,19 +1,19 @@
 # Skills
 
-> Package reusable knowledge into Markdown files and inject them into any agent's context automatically.
+> Package reusable knowledge into Markdown files that agents find and read when a task calls for them.
 
 ## Overview
 
-A skill is a directory containing a `SKILL.md` file. When an agent runs, GoClaw reads the skill files that are in scope and injects their content into the system prompt under an `## Available Skills` section. The agent then uses that knowledge without you having to repeat it in every conversation.
+A skill is a directory containing a `SKILL.md` file. When an agent runs, GoClaw adds an `<available_skills>` list to the system prompt with the name, description (up to 200 characters), and file location of each skill the agent can access. The agent reads the full `SKILL.md` with `read_file` when a skill matches the task, so you do not have to repeat that knowledge in every conversation.
 
-Skills are useful for encoding recurring procedures, tool usage guides, domain knowledge, or coding conventions that the agent should always follow.
+Skills are useful for encoding recurring procedures, tool usage guides, domain knowledge, or coding conventions that the agent should follow for a given kind of task. Write a clear `description`: it is what the agent uses to decide whether to read the skill.
 
 ## SKILL.md Format
 
 Each skill lives in its own directory. The directory name is the skill's **slug** — the unique identifier used for filtering and search.
 
 ```
-~/.goclaw/skills/
+~/.goclaw/data/skills/
 └── code-reviewer/
     └── SKILL.md
 ```
@@ -37,7 +37,7 @@ Use `{baseDir}` to reference files alongside this SKILL.md:
 - Checklist: {baseDir}/review-checklist.md
 ```
 
-The `{baseDir}` placeholder is replaced at load time with the absolute path to the skill directory, so you can reference companion files.
+The `{baseDir}` placeholder stands for the skill directory. It is replaced with the absolute path when a skill is activated with a slash command. When the agent opens `SKILL.md` with `read_file`, it sees the placeholder as written.
 
 > **Multiline blocks**: YAML frontmatter supports multiline strings for `description` using the `|` block scalar. This is useful for longer skill descriptions without hitting YAML line limits.
 
@@ -57,24 +57,28 @@ GoClaw loads skills from six locations in priority order. A skill in a higher-pr
 | 1 (highest) | `<workspace>/skills/` | `workspace` |
 | 2 | `<workspace>/.agents/skills/` | `agents-project` |
 | 3 | `~/.agents/skills/` | `agents-personal` |
-| 4 | `~/.goclaw/skills/` | `global` |
-| 5 | `~/.goclaw/skills-store/` (DB-seeded, versioned) | `managed` |
+| 4 | `~/.goclaw/data/skills/` (or `GOCLAW_SKILLS_DIR`) | `global` |
+| 5 | `~/.goclaw/data/skills-store/` (DB-seeded, versioned) | `managed` |
 | 6 (lowest) | Built-in (bundled with binary) | `builtin` |
 
-Skills uploaded via the Dashboard are stored in `~/.goclaw/skills-store/` using a versioned subdirectory structure (`<slug>/<version>/SKILL.md`). They act at the `managed` level — above builtin but below the four file-system tiers. The loader always serves the highest-numbered version for each slug.
+Both `~/.goclaw/data` paths follow the data directory (`GOCLAW_DATA_DIR`); in the Docker image it is `/app/data`. The Docker image also sets `GOCLAW_SKILLS_DIR`: `/app/data/skills` with the provided `docker-compose.yml`, `/app/skills` otherwise.
 
-**Precedence example:** if you have a `code-reviewer` skill in both `~/.goclaw/skills/` and `<workspace>/skills/`, the workspace version wins.
+Skills uploaded via the Dashboard are stored in `~/.goclaw/data/skills-store/` using a versioned subdirectory structure (`<slug>/<version>/SKILL.md`). They act at the `managed` level — above builtin but below the four file-system tiers. The loader always serves the highest-numbered version for each slug.
+
+**Precedence example:** if you have a `code-reviewer` skill in both `~/.goclaw/data/skills/` and `<workspace>/skills/`, the workspace version wins.
 
 ## Hot Reload
 
 GoClaw watches all skill directories with `fsnotify`. When you create, modify, or delete a `SKILL.md`, changes are picked up within 500 ms — no restart required. The watcher bumps an internal version counter; agents compare their cached version on each request and reload skills if the counter changed.
 
 ```
-# Drop a new skill in place — agents pick it up on the next request
-mkdir ~/.goclaw/skills/my-new-skill
-echo "---\nname: My Skill\ndescription: Does something useful.\n---\n\n## Instructions\n..." \
-  > ~/.goclaw/skills/my-new-skill/SKILL.md
+# Drop a new skill in place — no restart needed
+mkdir -p ~/.goclaw/data/skills/my-new-skill
+printf -- '---\nname: My Skill\ndescription: Does something useful.\n---\n\n## Instructions\n...\n' \
+  > ~/.goclaw/data/skills/my-new-skill/SKILL.md
 ```
+
+> **Skills that exist only on disk are not listed in the system prompt.** The prompt lists only skills registered in the database that the agent can access. An agent can still reach a disk-only skill through `skill_search`, or you can activate it with a slash command. To have a skill listed in the prompt, upload it through the Dashboard and grant it to the agent.
 
 ## Slash Command Activation
 
@@ -143,10 +147,10 @@ skills-bundle.zip
         └── metadata.json
 ```
 
-Uploaded skills are stored in a versioned subdirectory structure under the managed skills directory (`~/.goclaw/skills-store/` by default):
+Uploaded skills are stored in a versioned subdirectory structure under the managed skills directory (`~/.goclaw/data/skills-store/` by default):
 
 ```
-~/.goclaw/skills-store/<slug>/<version>/SKILL.md
+~/.goclaw/data/skills-store/<slug>/<version>/SKILL.md
 ```
 
 Metadata (name, description, visibility, grants) lives in PostgreSQL; file content lives on disk. GoClaw always serves the highest-numbered version. Old versions are kept for rollback.
@@ -155,7 +159,7 @@ Skills uploaded via the Dashboard start with **internal** visibility — immedia
 
 ### Upload Size Limit
 
-Skill ZIP uploads (Dashboard and `POST /v1/skills/import`) are capped by a configurable size limit. The default is **20 MB**, and the effective value is always clamped to the **1–500 MB** range.
+Skill ZIP uploads (Dashboard and `POST /v1/skills/upload`) are capped by a configurable size limit. The default is **20 MB**, and the effective value is always clamped to the **1–500 MB** range.
 
 The limit is resolved in this precedence order (highest first):
 
@@ -177,18 +181,26 @@ max_upload_size_mb: 100
 export GOCLAW_SKILLS_MAX_UPLOAD_SIZE_MB=128
 ```
 
-Uploads exceeding the resolved limit are rejected with an error like `skill ZIP size 42.0 MB exceeds 20 MB limit`.
+Uploads exceeding the resolved limit are rejected with an error like `skill ZIP size 42.0 MB exceeds 20 MB limit`. This limit does not apply to `POST /v1/skills/import`, which has a fixed 500 MB limit.
 
 ## Importing via API
 
-The `POST /v1/skills/import` endpoint accepts the same ZIP format as the Dashboard upload and supports both single and multi-skill archives.
+The `POST /v1/skills/import` endpoint accepts the **`tar.gz`** archive that [skill export](#selective-export--download) produces: one `skills/<slug>/` folder per skill, each with a `metadata.json` and a `SKILL.md`, plus an optional `grants.jsonl`. It does not accept ZIP files.
+
+Import has these limits:
+
+- Only `SKILL.md` is imported. Companion files such as scripts and references are dropped.
+- A skill whose slug already exists is skipped; only its grants are applied.
+- An imported skill is registered in the database, but its file is written outside the versioned folder layout, so agents do not load it.
+
+To move working skills between gateways, export them with `format=zip` and upload the ZIP in the Dashboard instead.
 
 **Standard import (JSON response):**
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/import \
+curl -X POST http://localhost:18790/v1/skills/import \
   -H "Authorization: Bearer $TOKEN" \
-  -F "file=@skills-bundle.zip"
+  -F "file=@skills-export.tar.gz"
 ```
 
 Returns a `SkillsImportSummary` JSON object:
@@ -204,10 +216,10 @@ Returns a `SkillsImportSummary` JSON object:
 **Streaming import with SSE progress (`?stream=true`):**
 
 ```bash
-curl -X POST "http://localhost:8080/v1/skills/import?stream=true" \
+curl -X POST "http://localhost:18790/v1/skills/import?stream=true" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Accept: text/event-stream" \
-  -F "file=@skills-bundle.zip"
+  -F "file=@skills-export.tar.gz"
 ```
 
 With `?stream=true`, the server sends Server-Sent Events (SSE) as each skill is processed:
@@ -229,33 +241,33 @@ data: {"skills_imported":2,"skills_skipped":0,"grants_applied":3}
 
 ## Selective Export & Download
 
-You can export skills as a ZIP archive — either all skills or a hand-picked subset — from the Dashboard or the API.
+You can export skills as a `tar.gz` (the API default) or ZIP archive — either all skills or a hand-picked subset — from the Dashboard or the API.
 
 **Preview before building** — `GET /v1/skills/export/preview` returns the counts that *would* be exported without building the archive, so the UI can show "N skills, M will be included" before you commit:
 
 ```bash
-curl "http://localhost:8080/v1/skills/export/preview" \
+curl "http://localhost:18790/v1/skills/export/preview" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-**Export selected skills** — pass specific skill IDs to export only those, plus an optional `include_system` flag to include bundled/system skills:
+**Export selected skills** — pass specific skill IDs to export only those, plus an optional `include_system` flag to include bundled/system skills and `format` (`tar.gz` or `zip`):
 
 ```bash
 # Export two specific skills, excluding system skills
-curl "http://localhost:8080/v1/skills/export?ids=SKILL_ID_1,SKILL_ID_2&include_system=false" \
+curl "http://localhost:18790/v1/skills/export?ids=SKILL_ID_1,SKILL_ID_2&include_system=false&format=zip" \
   -H "Authorization: Bearer $TOKEN" -o skills-export.zip
 ```
 
-For large exports, the server can build the archive asynchronously and stream Server-Sent Events as it works. On completion it returns a `download_url` pointing at a one-time token endpoint:
+For large exports, add `stream=true` to the export request. The server then builds the archive first and streams Server-Sent Events as it works. On completion it returns a `download_url` pointing at a one-time token endpoint:
 
 ```
 event: complete
-data: {"download_url":"/v1/export/download/TOKEN"}
+data: {"download_url":"/v1/export/download/TOKEN","file_name":"goclaw-skills-export-20260101-1200.zip"}
 ```
 
 ```bash
 # Fetch the built archive with the returned token
-curl "http://localhost:8080/v1/export/download/TOKEN" \
+curl "http://localhost:18790/v1/export/download/TOKEN" \
   -H "Authorization: Bearer $TOKEN" -o skills-export.zip
 ```
 
@@ -263,24 +275,24 @@ curl "http://localhost:8080/v1/export/download/TOKEN" \
 
 ## Access Mode & Effective Access
 
-Beyond visibility levels, each skill has an **access mode** that controls how broadly it is reachable. Admins read and set it via the access endpoints:
+A skill's **access mode** is its [visibility level](#visibility-levels): the same setting, which controls how broadly the skill is reachable. Admins read and set it via the access endpoints:
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/v1/skills/{id}/access` | Show the skill's access mode and grants |
-| `PATCH` | `/v1/skills/{id}/access` | Set access mode (`private`, `internal`, or `public`) |
+| `GET` | `/v1/skills/{id}/access` | Show the skill's visibility and grants |
+| `PATCH` | `/v1/skills/{id}/access` | Set the access mode with `mode` or `visibility` (`private`, `internal`, or `public`) |
 | `GET` | `/v1/skills/{id}/access/effective` | Explain effective access for one skill, given an agent and user |
 | `GET` | `/v1/skills/access/effective` | Explain effective access across all skills for an agent and user |
 
 ```bash
 # Set a skill's access mode to internal
-curl -X PATCH "http://localhost:8080/v1/skills/{id}/access" \
+curl -X PATCH "http://localhost:18790/v1/skills/{id}/access" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"access_mode": "internal"}'
+  -d '{"mode": "internal"}'
 
 # Explain why an agent/user can or cannot reach a skill
-curl "http://localhost:8080/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&user_id=user@example.com" \
+curl "http://localhost:18790/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&user_id=user@example.com" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -297,9 +309,11 @@ In addition to the gateway-wide rescan, you can inspect and manage dependencies 
 
 ## Runtime Environment
 
-Skills that use Python or Node.js run inside a Docker container with pre-installed packages.
+Skills that use Python or Node.js run inside the GoClaw Docker container. The available runtimes and packages depend on the image variant.
 
 ### Pre-installed Packages
+
+The `full` image variant (built with `ENABLE_FULL_SKILLS=true`) includes everything the bundled skills need:
 
 | Category | Packages |
 |---|---|
@@ -307,9 +321,11 @@ Skills that use Python or Node.js run inside a Docker container with pre-install
 | Node.js (global npm) | `docx`, `pptxgenjs` |
 | System tools | `python3`, `nodejs`, `pandoc`, `gh` (GitHub CLI) |
 
+The default `latest` image includes only `python3`, `pip`, and `edge-tts`; it has no Node.js, `pandoc`, or `gh`. The `base` variant has no runtimes. Install what is missing from the Dashboard's **Packages** page, or switch to the `full` variant.
+
 ### Writable Runtime Directories
 
-The container root filesystem is read-only. Agents install additional packages to writable volume-backed directories:
+GoClaw runs as the unprivileged `goclaw` user, so agents cannot write to system paths. Additional packages are installed to writable volume-backed directories:
 
 ```
 /app/data/.runtime/
@@ -324,21 +340,24 @@ Packages installed at runtime persist across tool calls within the same containe
 
 | Constraint | Detail |
 |---|---|
-| `read_only: true` | Container rootfs is immutable; only volumes are writable |
+| Unprivileged user | The gateway process runs as `goclaw` (UID 1000), not root |
 | `/tmp` is `noexec` | Cannot execute binaries from tmpfs |
-| `cap_drop: ALL` | No privilege escalation |
+| `cap_drop: ALL` | Drops all capabilities, then adds back only `SETUID`, `SETGID`, and `CHOWN` for the entrypoint |
+| `no-new-privileges` | No privilege escalation through setuid binaries |
 | Exec deny patterns | Blocks `curl \| sh`, reverse shells, crypto miners |
 | `.goclaw/` denied | Exec tool blocks access to `.goclaw/` except `.goclaw/skills-store/` |
 
 ### What Agents Can/Cannot Do
 
-Agents **can**: run Python/Node scripts, install packages via `pip3 install` or `npm install -g`, access files in `/app/workspace/` — including `.uploads/` for current user uploads and `.media/` for legacy media refs.
+Agents **can**: run Python/Node scripts (when the image includes the runtime), request package installs via `pip3 install` or `npm install -g`, access files in `/app/workspace/` — including `.uploads/` for current user uploads and `.media/` for legacy media refs.
+
+By default, each package install command waits up to 2 minutes for an admin to approve it. See [Tools Overview](/tools-overview) for the `package_install` deny group.
 
 Agents **cannot**: write to system paths, execute binaries from `/tmp`, run blocked shell patterns (network tools, reverse shells).
 
 ## Bundled Skills
 
-GoClaw ships seven core skills bundled inside the Docker image at `/app/bundled-skills/`. They are lowest priority — user-uploaded skills override them by slug.
+GoClaw ships seven core skills bundled inside the Docker image at `/app/bundled-skills/`. They are lowest priority — a skill with the same slug in one of the four file-system tiers overrides them. You cannot upload a skill that uses a bundled skill's slug; the upload is rejected with `409`.
 
 | Skill | Purpose |
 |---|---|
@@ -423,14 +442,14 @@ The skill is stored with `private` visibility and auto-granted to the calling ag
 
 ## Granting Skills to Agents (Managed Mode)
 
-Skills published via `publish_skill` start with **private** visibility. Skills uploaded via the Dashboard start with **internal** visibility. Either way, you must **grant** a skill to an agent before it is injected into that agent's context.
+Skills published via `publish_skill` start with **private** visibility. Skills uploaded via the Dashboard start with **internal** visibility. Either way, you must **grant** a skill to an agent before it appears in that agent's skill list.
 
 ### Via Dashboard
 
 1. Go to **Skills** in the sidebar
 2. Click the skill you want to grant
 3. Under **Agent Grants**, select the agent and click **Grant**
-4. The skill is now injected into that agent's context on the next request
+4. The skill appears in that agent's skill list on the next request
 
 To revoke, toggle off the agent in the grants list.
 
@@ -439,7 +458,7 @@ To revoke, toggle off the agent in the grants list.
 Grant a skill to an agent:
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"agent_id": "AGENT_UUID", "version": 1}'
@@ -448,7 +467,7 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
 To grant with manage rights (see [Agent-Manage Grants](#agent-manage-grants) below), add `"can_manage": true`:
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"agent_id": "AGENT_UUID", "version": 1, "can_manage": true}'
@@ -457,7 +476,7 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
 List all agent grants for a skill:
 
 ```bash
-curl http://localhost:8080/v1/skills/{id}/grants/agent \
+curl http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -481,14 +500,14 @@ Response:
 Revoke an agent grant:
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/skills/{id}/grants/agent/{agent_id} \
+curl -X DELETE http://localhost:18790/v1/skills/{id}/grants/agent/{agent_id} \
   -H "Authorization: Bearer $TOKEN"
 ```
 
 Grant a skill to a specific user (so it appears in their agent sessions):
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/user \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/user \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"user_id": "user@example.com"}'
@@ -497,18 +516,19 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/user \
 Revoke a user grant:
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/skills/{id}/grants/user/{user_id} \
+curl -X DELETE http://localhost:18790/v1/skills/{id}/grants/user/{user_id} \
   -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Agent-Manage Grants
 
-By default, only the skill owner and tenant admins can edit or delete a skill. The `can_manage` flag on `skill_agent_grants` lets you delegate that capability to a specific agent without promoting it to admin.
+The HTTP endpoints that edit or delete a skill (`PUT` and `DELETE /v1/skills/{id}`) require the admin role. Inside conversations, the `skill_manage` tool works on skills owned by the current user. The `can_manage` flag on `skill_agent_grants` lets you extend that to a specific agent, whoever owns the skill.
 
-When `can_manage = true`, the grantee agent can:
-- Update the skill's name, description, tags, and visibility via `PUT /v1/skills/{id}`
-- Delete the skill via `DELETE /v1/skills/{id}`
-- Publish new versions using the `skill_manage` tool inside conversations
+When `can_manage = true`, the grantee agent can use the `skill_manage` tool to:
+- Publish new versions or change the visibility (`patch`)
+- Delete the skill (`delete`)
+
+The flag has no effect on the HTTP endpoints.
 
 **Tenant scope enforcement** — both the skill and the agent must belong to the same tenant. Grant writes that cross tenant boundaries are rejected at the store layer (`verifySkillGrantScope`). A cleanup migration (`000067`) removes any pre-existing cross-tenant rows from earlier versions.
 
@@ -518,7 +538,7 @@ When `can_manage = true`, the grantee agent can:
 
 In multi-tenant deployments, skill grant operations are tenant-scoped:
 
-- `POST /v1/skills/{id}/grants/agent` verifies that the target agent belongs to the same tenant as the skill. Cross-tenant grant attempts return `404` ("agent not found") to avoid leaking tenant topology.
+- `POST /v1/skills/{id}/grants/agent` verifies that the target agent belongs to the same tenant as the skill. Cross-tenant grant attempts fail with `500` and an "agent not found" error, the same error as for an agent that does not exist.
 - System skills (`is_system = true`) bypass tenant filtering — they are accessible to all tenants.
 - `GET /v1/skills/{id}/grants/agent` returns only grants within the requesting tenant's scope.
 
@@ -558,7 +578,7 @@ description: Team conventions for writing PostgreSQL queries in this project.
 ### Global "be concise" reminder
 
 ```
-~/.goclaw/skills/
+~/.goclaw/data/skills/
 └── concise-responses/
     └── SKILL.md
 ```
@@ -577,20 +597,20 @@ Always:
 
 ## Agent Injection Thresholds
 
-GoClaw decides whether to embed skills inline in the system prompt or fall back to `skill_search`:
+GoClaw decides whether to list skills inline in the system prompt or fall back to `skill_search`:
 
 | Condition | Mode |
 |---|---|
-| `≤ 40 skills` AND estimated tokens `≤ 5000` | **Inline** — skills injected as XML in system prompt |
-| `> 40 skills` OR estimated tokens `> 5000` | **Search** — agent uses `skill_search` tool instead |
+| `≤ 60 skills` AND estimated tokens `≤ 3000` | **Inline** — the skill list (name, description, location) is added as XML to the system prompt |
+| `> 60 skills` OR estimated tokens `> 3000` | **Search** — agent uses `skill_search` tool instead |
 
-Token estimate: `(len(name) + len(description) + 10) / 4` per skill (~100–150 tokens each).
+Token estimate: `(len(name) + len(description) + 10) / 4` per skill, where a description counts for at most 200 characters (up to ~60 tokens each).
 
 Disabled skills (`enabled = false`) are excluded from both inline and search injection.
 
 ### Listing Archived Skills
 
-Skills with missing dependencies are set to `status = 'archived'` and are still visible in the Dashboard. You can list them via `GET /v1/skills?status=archived` or the `skills.list` WebSocket RPC method (which returns `enabled`, `status`, and `missing_deps` fields for each skill).
+Skills with missing dependencies are set to `status = 'archived'` and are still visible in the Dashboard. `GET /v1/skills` and the `skills.list` WebSocket RPC method return active and archived skills together, with `enabled`, `status`, and `missing_deps` fields for each skill. There is no server-side status filter; select the entries with `status = "archived"` yourself.
 
 ## Skill Evolution
 
@@ -603,6 +623,7 @@ See [Agent Evolution](agent-evolution.md) for full details on the `skill_manage`
 | Issue | Cause | Fix |
 |---|---|---|
 | Skill not appearing in agent | Wrong directory structure (SKILL.md not inside a subdirectory) | Ensure path is `<skills-dir>/<slug>/SKILL.md` |
+| Skill works with `skill_search` but is not listed in the prompt | The skill exists only on disk | Upload it through the Dashboard and grant it to the agent |
 | Changes not picked up | Watcher not started (non-Docker setups) | Restart GoClaw; verify `skills watcher started` in logs |
 | Lower-priority skill used instead of yours | Name collision — slug exists at a higher tier | Use a unique slug, or place your skill at a higher-priority location |
 | `skill_search` returns no results | Index not built yet (first request) or no description in frontmatter | Add a `description` to frontmatter; index rebuilds on next hot-reload |
@@ -611,7 +632,7 @@ See [Agent Evolution](agent-evolution.md) for full details on the `skill_manage`
 ## What's Next
 
 - [MCP Integration](/mcp-integration) — connect external tool servers
-- [Custom Tools](/custom-tools) — add shell-backed tools to your agents
+- [Custom Tools](/custom-tools) — ways to add your own tools
 - [Scheduling & Cron](/scheduling-cron) — run agents on a schedule
 
 <!-- goclaw-source: fabe86b3 | updated: 2026-06-30 -->

@@ -16,9 +16,8 @@ Knowledge Vault là tính năng **chỉ có trong v3**. Nó nằm giữa agent v
 |-----------|------|
 | **VaultStore** | CRUD tài liệu, quản lý liên kết, tìm kiếm hybrid FTS + vector |
 | **VaultService** | Điều phối tìm kiếm: fan-out sang vault, episodic và KG với điểm số có trọng số |
-| **VaultSyncWorker** | Theo dõi filesystem: phát hiện thay đổi file (tạo/ghi/xóa), đồng bộ content hash |
+| **VaultInterceptor** | Đăng ký tài liệu khi công cụ agent ghi file; làm mới content hash khi agent đọc file |
 | **EnrichWorker** | Xử lý sự kiện upsert tài liệu vault để tạo tóm tắt, embedding và semantic link |
-| **VaultRetriever** | Kết nối tìm kiếm vault vào hệ thống bộ nhớ L0 của agent |
 | **HTTP Handlers** | REST endpoints: list, get, search, links, tree, graph |
 
 ### Luồng Dữ Liệu
@@ -26,7 +25,7 @@ Knowledge Vault là tính năng **chỉ có trong v3**. Nó nằm giữa agent v
 ```
 Agent ghi tài liệu → Workspace FS
                     ↓
-          VaultSyncWorker phát hiện thay đổi
+          VaultInterceptor đăng ký tài liệu
                     ↓
        Cập nhật vault_documents (hash, metadata)
                     ↓
@@ -50,7 +49,7 @@ Tài liệu được phân vùng theo **tenant** (ranh giới cô lập), **agen
 |-------|-------------|
 | `personal` | Tài liệu riêng của agent (context file theo agent, công việc theo người dùng) |
 | `team` | Tài liệu workspace team được chia sẻ với các thành viên |
-| `shared` | Tri thức chia sẻ liên tenant (dự kiến tương lai) |
+| `shared` | Tri thức chia sẻ với tất cả agent trong tenant |
 
 ### Bất Biến Scope & Quyền Sở Hữu Tài Liệu
 
@@ -91,7 +90,7 @@ Registry metadata của tài liệu. Nội dung lưu trên filesystem; registry 
 | `chat_id` | TEXT | Cô lập theo chat trong isolated team; NULL = không scope (team-wide hoặc legacy) |
 | `path` | TEXT | Đường dẫn tương đối trong workspace (vd: `workspace/notes/foo.md`) |
 | `title` | TEXT | Tên hiển thị |
-| `doc_type` | TEXT | `context`, `memory`, `note`, `skill`, `episodic`, `image`, `video`, `audio`, `document` |
+| `doc_type` | TEXT | `context`, `memory`, `note`, `skill`, `episodic`, `media`, `document` |
 | `content_hash` | TEXT | SHA-256 của nội dung file (phát hiện thay đổi) |
 | `embedding` | vector(1536) | pgvector tìm kiếm ngữ nghĩa |
 | `tsv` | tsvector | GIN FTS index trên title + path + summary |
@@ -180,7 +179,7 @@ Khi giải quyết target của wikilink:
 2. Xóa tất cả outgoing link của tài liệu (chiến lược thay thế)
 3. Giải quyết từng target và tạo hàng `vault_link` cho các target đã giải quyết được
 
-Chạy mỗi khi upsert tài liệu và mỗi sự kiện file VaultSyncWorker.
+Chạy khi EnrichWorker xử lý một tài liệu mới hoặc đã thay đổi.
 
 ---
 
@@ -190,7 +189,7 @@ Chạy mỗi khi upsert tài liệu và mỗi sự kiện file VaultSyncWorker.
 
 Tìm kiếm hybrid FTS + vector trên một vault:
 
-- **FTS**: PostgreSQL `plainto_tsquery()` trên `tsv` (từ khóa title + path)
+- **FTS**: PostgreSQL `plainto_tsquery()` trên `tsv` (từ khóa title, path và summary)
 - **Vector**: pgvector cosine similarity trên embedding (ngữ nghĩa)
 - **Tính điểm**: Điểm từ mỗi phương pháp được chuẩn hóa về 0–1, sau đó kết hợp với trọng số lúc truy vấn
 
@@ -214,7 +213,7 @@ Kết quả được chuẩn hóa theo từng nguồn (điểm tối đa = 1.0),
 | `AgentID` | string | — | Giới hạn theo agent |
 | `TenantID` | string | — | Giới hạn theo tenant |
 | `Scope` | string | all | `personal`, `team`, `shared` |
-| `DocTypes` | []string | all | `context`, `memory`, `note`, `skill`, `episodic` |
+| `DocTypes` | []string | all | `context`, `memory`, `note`, `skill`, `episodic`, `media`, `document` |
 | `MaxResults` | int | 10 | Kích thước tập kết quả cuối |
 | `MinScore` | float64 | 0.0 | Lọc điểm tối thiểu |
 
@@ -222,16 +221,15 @@ Kết quả được chuẩn hóa theo từng nguồn (điểm tối đa = 1.0),
 
 ## Đồng Bộ Filesystem
 
-`VaultSyncWorker` theo dõi thư mục workspace sử dụng `fsnotify`:
+GoClaw không theo dõi thay đổi trong workspace. Tài liệu vào vault theo một trong các cách sau:
 
-1. **Debounce**: 500ms — nhiều thay đổi nhanh gộp thành một lô
-2. Cho mỗi file thay đổi:
-   - Tính hash SHA-256
-   - So sánh với `vault_documents.content_hash`
-   - Nếu khác: cập nhật hash trong DB
-   - Nếu file bị xóa: đánh dấu `metadata["deleted"] = true`
+- **Agent ghi** — khi agent tạo file bằng `write_file`, `edit` hoặc công cụ tạo media, tài liệu được đăng ký và content hash được lưu.
+- **HTTP** — `POST /v1/vault/documents` hoặc `POST /v1/vault/upload`.
+- **Rescan** — `POST /v1/vault/rescan` quét workspace của tenant và đăng ký các file mới và file đã thay đổi.
 
-**Lưu ý:** Đồng bộ một chiều — chỉ tài liệu đã đăng ký mới được theo dõi. File mới cần được agent ghi trước. Vault không ghi ngược lại filesystem.
+Khi agent đọc một file đã đăng ký, GoClaw so sánh hash SHA-256 của file với `vault_documents.content_hash` và cập nhật hash đã lưu nếu khác nhau.
+
+**Lưu ý:** File được thêm hoặc thay đổi bên ngoài GoClaw, hoặc bởi lệnh agent chạy bằng `exec`, sẽ không được ghi nhận cho đến khi bạn chạy rescan.
 
 ---
 
@@ -275,7 +273,7 @@ Tiến độ enrichment theo thời gian thực được phát qua WebSocket eve
 
 Từ UI (hoặc REST API), người dùng có thể:
 - **Dừng enrichment** — tạm dừng EnrichWorker cho tenant hiện tại
-- **Kích hoạt rescan** — đưa tất cả tài liệu vault vào hàng đợi để tái enrichment (hữu ích sau khi thay đổi model hoặc cấu hình)
+- **Kích hoạt rescan** — quét workspace, rồi đưa vào hàng đợi các file mới, file đã thay đổi và tài liệu chưa có tóm tắt. Tài liệu không thay đổi và đã có tóm tắt sẽ giữ nguyên tóm tắt đó, nên việc đổi model không tạo lại các tóm tắt hiện có
 
 ---
 
@@ -287,9 +285,7 @@ Vault chấp nhận file binary và media ngoài tài liệu văn bản. Các lo
 
 | `doc_type` | Dùng cho |
 |-----------|---------|
-| `image` | PNG, JPG, GIF, WEBP, SVG, v.v. |
-| `video` | MP4, MOV, AVI, v.v. |
-| `audio` | MP3, WAV, OGG, v.v. |
+| `media` | Hình ảnh (PNG, JPG, GIF, WEBP, SVG, v.v.), video (MP4, MOV, AVI, v.v.) và âm thanh (MP3, WAV, OGG, v.v.) |
 | `document` | PDF, DOCX, XLSX, v.v. |
 
 ### Tóm tắt tổng hợp cho media
@@ -339,8 +335,10 @@ Tất cả endpoint yêu cầu `Authorization: Bearer <token>`.
 | `GET` | `/v1/agents/{agentID}/vault/documents/{docID}` | Lấy một tài liệu |
 | `POST` | `/v1/agents/{agentID}/vault/documents` | Tạo tài liệu (body `content` tùy chọn — xem bên dưới) |
 | `PUT` | `/v1/agents/{agentID}/vault/documents/{docID}` | Cập nhật tài liệu (body `content` tùy chọn — xem bên dưới) |
-| `POST` | `/v1/agents/{agentID}/vault/search` | Tìm kiếm thống nhất |
+| `POST` | `/v1/agents/{agentID}/vault/search` | Tìm kiếm tài liệu vault |
 | `GET` | `/v1/agents/{agentID}/vault/documents/{docID}/links` | Outlink + backlink |
+
+Endpoint tìm kiếm HTTP chỉ tìm trong tài liệu vault. Tìm kiếm thống nhất trên cả episodic memory và Knowledge Graph dành cho agent qua công cụ `vault_search`.
 
 ### Endpoint Liên Agent
 
@@ -382,6 +380,7 @@ Authorization: Bearer <token>
 | Phương thức | Đường dẫn | Mô tả |
 |--------|------|-------------|
 | `POST` | `/v1/vault/enrichment/stop` | Dừng enrichment worker |
+| `POST` | `/v1/vault/rescan` | Quét workspace và đưa vào hàng đợi các tài liệu mới, đã thay đổi và chưa có tóm tắt |
 
 ---
 
@@ -401,7 +400,6 @@ Authorization: Bearer <token>
 - **PostgreSQL** với extension `pgvector` (cho embedding)
 - **Migration** `000038_vault_tables` phải đã chạy thành công
 - **VaultStore** khởi tạo trong quá trình khởi động gateway
-- **VaultSyncWorker** đã khởi động để đồng bộ filesystem
 - **EnrichWorker** đã khởi động để tự động enrichment (tóm tắt, embedding, semantic link)
 
 Không có feature flag. Vault hoạt động nếu migration đã chạy và VaultStore đã khởi tạo.
@@ -411,8 +409,8 @@ Không có feature flag. Vault hoạt động nếu migration đã chạy và Va
 ## Giới Hạn
 
 - Tài liệu vault **không tự inject** vào system prompt của agent — phải truy xuất qua `vault_search`
-- FTS chỉ index title + path; nội dung cần vector embedding để khám phá
-- Đồng bộ **một chiều** (filesystem → vault; vault không ghi ngược lại)
+- FTS index title, path và summary; embedding được tạo từ cùng phần văn bản đó, nên toàn bộ nội dung tài liệu không được tìm kiếm trực tiếp
+- **Không theo dõi file** — thay đổi thực hiện bên ngoài GoClaw hoặc bằng `exec` cần chạy rescan thủ công
 - **Không giải quyết xung đột** — thao tác đồng thời dùng last-write-wins
 - **Lịch sử phiên bản** (bảng `vault_versions`) chuẩn bị cho v3.1; trống trong v3.0
 

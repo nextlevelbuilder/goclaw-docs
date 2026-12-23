@@ -37,7 +37,7 @@ Agent có thể tự cấu hình heartbeat trong cuộc hội thoại:
 
 ## Danh sách kiểm tra HEARTBEAT.md
 
-HEARTBEAT.md là file context của agent xác định những gì agent nên làm trong mỗi lần chạy heartbeat. Nó nằm cùng với các file context khác (BOOTSTRAP.md, SKILLS.md, v.v.).
+HEARTBEAT.md là file context của agent xác định những gì agent nên làm trong mỗi lần chạy heartbeat. Nó nằm cùng với các file context khác (AGENTS.md, SOUL.md, IDENTITY.md, v.v.).
 
 **Cách viết:**
 
@@ -136,21 +136,28 @@ Trường `suppress_count` theo dõi tần suất suppression kích hoạt, cho 
 
 ## Ghi đè Provider và Model
 
-Bạn có thể chạy heartbeat trên model rẻ hơn model mặc định của agent:
+Bạn có thể chạy heartbeat trên model rẻ hơn model mặc định của agent. Đặt trong Dashboard (phần **Model & Context**) hoặc bằng phương thức RPC `heartbeat.set`:
 
 ```json
 {
-  "action": "set",
-  "provider_name": "openai",
-  "model": "gpt-4o-mini"
+  "type": "req",
+  "id": "1",
+  "method": "heartbeat.set",
+  "params": {
+    "agentId": "3f2a1b4c-0000-0000-0000-000000000000",
+    "providerName": "openai",
+    "model": "gpt-4o-mini"
+  }
 }
 ```
 
-Điều này chỉ áp dụng trong lần chạy heartbeat. Cuộc hội thoại thông thường của agent vẫn dùng model đã cấu hình. Ghi đè hữu ích khi tần suất heartbeat cao và bạn muốn kiểm soát chi phí.
+Tool `heartbeat` của chính agent không thể thay đổi provider hoặc model.
+
+Ghi đè chỉ áp dụng trong lần chạy heartbeat. Cuộc hội thoại thông thường của agent vẫn dùng model đã cấu hình. Nó hữu ích khi tần suất heartbeat cao và bạn muốn kiểm soát chi phí.
 
 ## Light Context Mode
 
-Theo mặc định, agent tải tất cả file context (BOOTSTRAP.md, SKILLS.md, INSTRUCTIONS.md, v.v.) trước mỗi lần chạy. Bật `light_context` bỏ qua tất cả và chỉ inject HEARTBEAT.md:
+Theo mặc định, agent tải tất cả file context (AGENTS.md, SOUL.md, IDENTITY.md, USER.md, CAPABILITIES.md, v.v.) trước mỗi lần chạy. Bật `light_context` bỏ qua tất cả và chỉ inject HEARTBEAT.md:
 
 ```json
 { "action": "set", "light_context": true }
@@ -202,7 +209,7 @@ Permission cho action thay đổi (`set`, `toggle`, `set_checklist`) fallback th
 **HeartbeatCard** (Agent Detail → tổng quan) — Tổng quan trạng thái nhanh: toggle enabled, interval, active hours, đích delivery, badge ghi đè model, thời gian chạy cuối, đếm ngược lần chạy tiếp theo, số lần chạy/suppress, và lỗi gần nhất.
 
 **HeartbeatConfigDialog** — Năm phần:
-1. **Basic** — Công tắc bật, slider interval (5–300 phút), prompt tùy chỉnh
+1. **Basic** — Công tắc bật, interval tính bằng phút (tối thiểu 5), prompt tùy chỉnh
 2. **Schedule** — Active hours start/end (HH:MM), bộ chọn timezone
 3. **Delivery** — Dropdown channel, chat ID, nút fetch-targets
 4. **Model & Context** — Bộ chọn provider/model, toggle isolated session, toggle light context, max retries
@@ -218,7 +225,7 @@ Permission cho action thay đổi (`set`, `toggle`, `set_checklist`) fallback th
 | Loại lịch | Chỉ interval cố định | `at`, `every`, `cron` (biểu thức 5 trường) |
 | Interval tối thiểu | 300 giây | Không có tối thiểu |
 | Nguồn checklist | File context HEARTBEAT.md | Trường `message` trong job |
-| Suppression | Token `HEARTBEAT_OK` | Không có |
+| Suppression | Token `HEARTBEAT_OK` | [Token `NO_REPLY`](scheduling-cron.md#triệt-tiêu-no_reply) |
 | Queue-aware | Bỏ qua nếu agent bận (không tăng) | Chạy bất kể |
 | Ghi đè model | Cấu hình per-heartbeat | Không có |
 | Light context | Cấu hình được | Không có |
@@ -240,7 +247,7 @@ Permission cho action thay đổi (`set`, `toggle`, `set_checklist`) fallback th
 ## Tiếp theo
 
 - [Scheduling & Cron](scheduling-cron.md) — tác vụ theo lịch đa năng và biểu thức cron
-- [Custom Tools](custom-tools.md) — cung cấp lệnh shell và API cho agent gọi trong lần chạy heartbeat
+- [Custom Tools](custom-tools.md) — các cách mở rộng những gì agent có thể dùng trong lần chạy heartbeat
 - [Sandbox](sandbox.md) — cô lập thực thi code trong lần chạy agent
 
 <!-- goclaw-source: 050aafc9 | cập nhật: 2026-04-09 -->

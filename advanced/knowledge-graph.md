@@ -81,7 +81,7 @@ Entity search uses PostgreSQL `tsvector` full-text search (migration `000031`). 
 tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', name || ' ' || COALESCE(description, ''))) STORED
 ```
 
-A GIN index on `tsv` makes text queries fast even with large graphs. Queries like `"john"` or `"project alpha"` match partial words across name and description fields.
+A GIN index on `tsv` makes text queries fast even with large graphs. Queries like `"john"` or `"project alpha"` match whole words across name and description fields, not partial words: `"john"` does not match "Johnson". When an embedding provider is configured, text results are combined with vector similarity search.
 
 ---
 
@@ -157,7 +157,7 @@ Marks the pair as not-duplicate — it won't appear in future review queues.
 | `query` | string | Entity name, keyword, or `*` to list all (required) |
 | `entity_type` | string | Filter: `person`, `organization`, `project`, `product`, `technology`, `task`, `event`, `document`, `concept`, `location` |
 | `entity_id` | string | Start point for relationship traversal |
-| `max_depth` | int | Traversal depth (default 2, max 3) |
+| `max_depth` | int | Traversal depth (default 2, max 5) |
 
 ### 3-Tier Search Fallback
 
@@ -307,14 +307,13 @@ GET /v1/agents/{agentID}/kg/graph?user_id=xxx&limit=200
 
 Returns all entities and relations suitable for rendering in a graph UI. Default limit is 200 entities; relations are capped at 3× the entity limit.
 
-The web dashboard renders the graph using **ReactFlow** with **D3 Force Simulation** (`d3-force`) for automatic node positioning:
+The web dashboard renders the graph using **Sigma.js** (WebGL) with a **ForceAtlas2** layout for automatic node positioning:
 
-- **Force layout** — `forceSimulation` computes node positions using link distance, charge repulsion (`forceManyBody`), centering (`forceCenter`), and collision avoidance (`forceCollide`). Forces scale by node count (tighter for small graphs, spread for large).
-- **Node sizing by type** — Each entity type has a different mass (organization=8, project=6, person=4, etc.), so hub entities naturally sit at the center.
-- **Degree centrality** — When entities exceed the display limit (50), the graph keeps the most-connected hub nodes. Nodes with ≥4 connections get a glow highlight.
-- **Interactive selection** — Clicking a node highlights its connected edges with labels, dims unrelated edges, and opens the entity detail dialog.
-- **Theme support** — Dual-theme color palette (dark/light) with per-entity-type colors. Theme changes update colors without re-running the layout.
-- **Performance** — Node components are `memo`-ized, layout runs in `setTimeout(0)` to avoid blocking, and edge updates use `useTransition` for responsive interaction.
+- **Node sizing by connections** — Nodes with more relations are drawn larger.
+- **Node limit** — The view shows up to 2000 entities by default (selectable from 100 to 5000). Above the limit, the graph keeps the most-connected nodes.
+- **Interactive selection** — Clicking a node highlights its neighborhood; double-clicking opens the entity detail dialog.
+- **Search and filters** — Find an entity by name, or hide entity types.
+- **Theme support** — Colors adapt to the dark and light themes, with a color per entity type.
 
 ---
 
@@ -335,9 +334,23 @@ In shared mode, `user_id` is ignored for all KG operations — entities and rela
 
 ## Automatic Extraction on Memory Write
 
-When an agent writes to its memory files (e.g., `MEMORY.md` or files under `memory/`), GoClaw automatically triggers KG extraction on the written content. This happens via the `MemoryInterceptor`, which calls the configured LLM to extract entities and relations from the new memory text.
+When an agent writes to its memory files (e.g., `MEMORY.md` or files under `memory/`), GoClaw can automatically run KG extraction on the written content. This is **off by default**. An admin of the master tenant can turn it on in the `knowledge_graph_search` tool settings, and choose the provider and model that do the extraction:
 
-This means agents continuously build their knowledge graph as they learn — no manual `/kg/extract` calls needed for normal conversations. The extract API is available for bulk imports or external integrations.
+```bash
+PUT /v1/tools/builtin/knowledge_graph_search
+{
+  "settings": {
+    "extract_on_memory_write": true,
+    "extraction_provider": "anthropic",
+    "extraction_model": "claude-sonnet-4-5-20250929",
+    "min_confidence": 0.75
+  }
+}
+```
+
+Extraction happens via the `MemoryInterceptor`, which calls the configured LLM to extract entities and relations from the new memory text.
+
+Separately, GoClaw extracts entities and relations from the episodic summaries it writes after sessions. With memory extraction on, agents continuously build their knowledge graph as they learn — no manual `/kg/extract` calls needed for normal conversations. The extract API is available for bulk imports or external integrations.
 
 ---
 
@@ -383,8 +396,8 @@ The Knowledge Graph and [Knowledge Vault](knowledge-vault.md) are complementary 
 | | Knowledge Graph | Knowledge Vault |
 |--|----------------|-----------------|
 | **What it stores** | Extracted entities and typed relations | Full documents (notes, specs, context files) |
-| **How it's built** | Automatic LLM extraction from conversations | Agent writes files; VaultSyncWorker registers them |
-| **Search** | Entity name / relationship traversal | Hybrid FTS + vector on title, path, content |
+| **How it's built** | Automatic LLM extraction from conversations | Agent writes files; GoClaw registers them on write |
+| **Search** | Entity name / relationship traversal | Hybrid FTS + vector on title, path, summary |
 | **Links** | Typed relation edges (`works_on`, `manages`, …) | Wikilinks `[[target]]` and explicit references |
 | **Scope** | Per-agent, optionally shared across team | personal / team / shared scope per document |
 

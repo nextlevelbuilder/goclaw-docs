@@ -2,20 +2,20 @@
 
 # Skills
 
-> 将可复用知识打包成 Markdown 文件，自动注入到任意 agent 的上下文中。
+> 将可复用知识打包成 Markdown 文件，供 agent 在任务需要时查找和阅读。
 
 ## 概述
 
-Skill 是一个包含 `SKILL.md` 文件的目录。当 agent 运行时，GoClaw 读取该作用域内的 skill 文件，并将其内容以 `## Available Skills` 章节注入到系统提示词中。agent 随即可以使用这些知识，无需在每次对话中重复。
+Skill 是一个包含 `SKILL.md` 文件的目录。当 agent 运行时，GoClaw 会在系统提示词中加入 `<available_skills>` 列表，其中包含该 agent 可访问的每个 skill 的名称、描述（最多 200 个字符）和文件位置。当某个 skill 与任务匹配时，agent 用 `read_file` 读取完整的 `SKILL.md`，因此你无需在每次对话中重复这些知识。
 
-Skill 适合用于编码重复流程、工具使用指南、领域知识或 agent 应始终遵循的编码规范。
+Skill 适合用于编码重复流程、工具使用指南、领域知识或 agent 在特定类型任务中应遵循的编码规范。请编写清晰的 `description`：agent 正是据此决定是否阅读该 skill。
 
 ## SKILL.md 格式
 
 每个 skill 存放在独立目录中，目录名即为 skill 的 **slug** — 用于过滤和搜索的唯一标识符。
 
 ```
-~/.goclaw/skills/
+~/.goclaw/data/skills/
 └── code-reviewer/
     └── SKILL.md
 ```
@@ -39,7 +39,7 @@ Use `{baseDir}` to reference files alongside this SKILL.md:
 - Checklist: {baseDir}/review-checklist.md
 ```
 
-`{baseDir}` 占位符在加载时替换为 skill 目录的绝对路径，方便引用同级文件。
+`{baseDir}` 占位符代表 skill 目录。通过斜杠命令激活 skill 时，它会被替换为绝对路径。当 agent 用 `read_file` 打开 `SKILL.md` 时，看到的是原样的占位符。
 
 > **多行块**：YAML frontmatter 支持使用 `|` 块标量为 `description` 编写多行字符串，适合较长的描述。
 
@@ -59,24 +59,28 @@ GoClaw 按优先级从六个位置加载 skill。高优先级位置的 skill 会
 | 1（最高） | `<workspace>/skills/` | `workspace` |
 | 2 | `<workspace>/.agents/skills/` | `agents-project` |
 | 3 | `~/.agents/skills/` | `agents-personal` |
-| 4 | `~/.goclaw/skills/` | `global` |
-| 5 | `~/.goclaw/skills-store/`（DB 托管，版本化） | `managed` |
+| 4 | `~/.goclaw/data/skills/`（或 `GOCLAW_SKILLS_DIR`） | `global` |
+| 5 | `~/.goclaw/data/skills-store/`（DB 托管，版本化） | `managed` |
 | 6（最低） | 内置（随二进制文件打包） | `builtin` |
 
-通过 Dashboard 上传的 skill 存储在 `~/.goclaw/skills-store/`，使用版本化子目录结构（`<slug>/<version>/SKILL.md`）。它们作用于 `managed` 层级——高于 builtin，但低于四个文件系统层级。Loader 始终为每个 slug 提供编号最高的版本。
+这两个 `~/.goclaw/data` 路径都跟随数据目录（`GOCLAW_DATA_DIR`）；在 Docker 镜像中为 `/app/data`。Docker 镜像还设置了 `GOCLAW_SKILLS_DIR`：使用自带的 `docker-compose.yml` 时为 `/app/data/skills`，否则为 `/app/skills`。
 
-**优先级示例：** 如果 `~/.goclaw/skills/` 和 `<workspace>/skills/` 中都有 `code-reviewer` skill，则 workspace 版本优先。
+通过 Dashboard 上传的 skill 存储在 `~/.goclaw/data/skills-store/`，使用版本化子目录结构（`<slug>/<version>/SKILL.md`）。它们作用于 `managed` 层级——高于 builtin，但低于四个文件系统层级。Loader 始终为每个 slug 提供编号最高的版本。
+
+**优先级示例：** 如果 `~/.goclaw/data/skills/` 和 `<workspace>/skills/` 中都有 `code-reviewer` skill，则 workspace 版本优先。
 
 ## 热重载
 
 GoClaw 使用 `fsnotify` 监听所有 skill 目录。当你创建、修改或删除 `SKILL.md` 时，500 毫秒内生效 — 无需重启。watcher 会递增内部版本计数器；agent 在每次请求时比较缓存的版本，如版本变更则重新加载 skill。
 
 ```
-# 放入新 skill — agent 在下次请求时自动拾取
-mkdir ~/.goclaw/skills/my-new-skill
-echo "---\nname: My Skill\ndescription: Does something useful.\n---\n\n## Instructions\n..." \
-  > ~/.goclaw/skills/my-new-skill/SKILL.md
+# 放入新 skill — 无需重启
+mkdir -p ~/.goclaw/data/skills/my-new-skill
+printf -- '---\nname: My Skill\ndescription: Does something useful.\n---\n\n## Instructions\n...\n' \
+  > ~/.goclaw/data/skills/my-new-skill/SKILL.md
 ```
+
+> **仅存在于磁盘上的 skill 不会列在系统提示词中。** 提示词只列出已在数据库中注册且 agent 可访问的 skill。agent 仍可通过 `skill_search` 找到仅存在于磁盘上的 skill，你也可以用斜杠命令激活它。若要让 skill 列在提示词中，请通过 Dashboard 上传并授权给 agent。
 
 ## 斜杠命令激活
 
@@ -145,10 +149,10 @@ skills-bundle.zip
         └── metadata.json
 ```
 
-上传的 skill 以版本化子目录结构存储在管理目录下（默认 `~/.goclaw/skills-store/`）：
+上传的 skill 以版本化子目录结构存储在管理目录下（默认 `~/.goclaw/data/skills-store/`）：
 
 ```
-~/.goclaw/skills-store/<slug>/<version>/SKILL.md
+~/.goclaw/data/skills-store/<slug>/<version>/SKILL.md
 ```
 
 元数据（名称、描述、可见性、授权）存在 PostgreSQL 中；文件内容存在磁盘上。GoClaw 始终提供编号最高的版本。旧版本保留以备回滚。
@@ -157,7 +161,7 @@ skills-bundle.zip
 
 ### 上传大小限制
 
-Skill ZIP 上传（Dashboard 和 `POST /v1/skills/import`）受可配置的大小限制约束。默认值为 **20 MB**，且生效值始终被钳制在 **1–500 MB** 范围内。
+Skill ZIP 上传（Dashboard 和 `POST /v1/skills/upload`）受可配置的大小限制约束。默认值为 **20 MB**，且生效值始终被钳制在 **1–500 MB** 范围内。
 
 该限制按以下优先级顺序解析（最高优先）：
 
@@ -179,18 +183,26 @@ max_upload_size_mb: 100
 export GOCLAW_SKILLS_MAX_UPLOAD_SIZE_MB=128
 ```
 
-超过已解析限制的上传将被拒绝，错误类似 `skill ZIP size 42.0 MB exceeds 20 MB limit`。
+超过已解析限制的上传将被拒绝，错误类似 `skill ZIP size 42.0 MB exceeds 20 MB limit`。该限制不适用于 `POST /v1/skills/import`，后者有固定的 500 MB 限制。
 
 ## 通过 API 导入
 
-`POST /v1/skills/import` 端点接受与 Dashboard 上传相同的 ZIP 格式，支持单 skill 和多 skill 归档包。
+`POST /v1/skills/import` 端点接受由 [skill 导出](#选择性导出与下载)生成的 **`tar.gz`** 归档：每个 skill 对应一个 `skills/<slug>/` 文件夹，其中包含 `metadata.json` 和 `SKILL.md`，另有可选的 `grants.jsonl`。它不接受 ZIP 文件。
+
+导入有以下限制：
+
+- 仅导入 `SKILL.md`。脚本和参考资料等附带文件会被丢弃。
+- slug 已存在的 skill 会被跳过；仅应用其 grants。
+- 导入的 skill 会在数据库中注册，但其文件写入到版本化文件夹结构之外，因此 agent 不会加载它。
+
+若要在网关之间迁移可用的 skill，请改用 `format=zip` 导出，然后在 Dashboard 中上传该 ZIP。
 
 **标准导入（JSON 响应）：**
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/import \
+curl -X POST http://localhost:18790/v1/skills/import \
   -H "Authorization: Bearer $TOKEN" \
-  -F "file=@skills-bundle.zip"
+  -F "file=@skills-export.tar.gz"
 ```
 
 返回 `SkillsImportSummary` JSON 对象：
@@ -206,10 +218,10 @@ curl -X POST http://localhost:8080/v1/skills/import \
 **SSE 流式进度导入（`?stream=true`）：**
 
 ```bash
-curl -X POST "http://localhost:8080/v1/skills/import?stream=true" \
+curl -X POST "http://localhost:18790/v1/skills/import?stream=true" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Accept: text/event-stream" \
-  -F "file=@skills-bundle.zip"
+  -F "file=@skills-export.tar.gz"
 ```
 
 使用 `?stream=true` 时，服务器在处理每个 skill 时发送 Server-Sent Events（SSE）：
@@ -231,33 +243,33 @@ data: {"skills_imported":2,"skills_skipped":0,"grants_applied":3}
 
 ## 选择性导出与下载
 
-你可以从 Dashboard 或 API 将 skill 导出为 ZIP 归档 —— 既可导出全部 skill，也可导出手动挑选的子集。
+你可以从 Dashboard 或 API 将 skill 导出为 `tar.gz`（API 默认）或 ZIP 归档 —— 既可导出全部 skill，也可导出手动挑选的子集。
 
 **构建前预览** —— `GET /v1/skills/export/preview` 返回*将要*导出的数量而不构建归档，以便 UI 在你确认前显示"N 个 skill，将包含 M 个"：
 
 ```bash
-curl "http://localhost:8080/v1/skills/export/preview" \
+curl "http://localhost:18790/v1/skills/export/preview" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-**导出选定的 skill** —— 传入特定的 skill ID 仅导出那些 skill，并可附带可选的 `include_system` 标志以包含内置/系统 skill：
+**导出选定的 skill** —— 传入特定的 skill ID 仅导出那些 skill，并可附带可选的 `include_system` 标志以包含内置/系统 skill，以及 `format`（`tar.gz` 或 `zip`）：
 
 ```bash
 # 导出两个特定 skill，排除系统 skill
-curl "http://localhost:8080/v1/skills/export?ids=SKILL_ID_1,SKILL_ID_2&include_system=false" \
+curl "http://localhost:18790/v1/skills/export?ids=SKILL_ID_1,SKILL_ID_2&include_system=false&format=zip" \
   -H "Authorization: Bearer $TOKEN" -o skills-export.zip
 ```
 
-对于大型导出，服务器可异步构建归档，并在处理过程中流式推送 Server-Sent Events。完成时返回指向一次性 token 端点的 `download_url`：
+对于大型导出，请在导出请求中添加 `stream=true`。服务器会先构建归档，并在处理过程中流式推送 Server-Sent Events。完成时返回指向一次性 token 端点的 `download_url`：
 
 ```
 event: complete
-data: {"download_url":"/v1/export/download/TOKEN"}
+data: {"download_url":"/v1/export/download/TOKEN","file_name":"goclaw-skills-export-20260101-1200.zip"}
 ```
 
 ```bash
 # 使用返回的 token 获取已构建的归档
-curl "http://localhost:8080/v1/export/download/TOKEN" \
+curl "http://localhost:18790/v1/export/download/TOKEN" \
   -H "Authorization: Bearer $TOKEN" -o skills-export.zip
 ```
 
@@ -265,24 +277,24 @@ curl "http://localhost:8080/v1/export/download/TOKEN" \
 
 ## 访问模式与有效访问
 
-除可见性级别外，每个 skill 还有一个**访问模式（access mode）**，用于控制其可达范围。管理员通过 access 端点读取和设置它：
+Skill 的**访问模式（access mode）**就是它的[可见性级别](#可见性级别)：两者是同一设置，用于控制该 skill 的可达范围。管理员通过 access 端点读取和设置它：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/v1/skills/{id}/access` | 显示该 skill 的访问模式和 grants |
-| `PATCH` | `/v1/skills/{id}/access` | 设置访问模式（`private`、`internal` 或 `public`） |
+| `GET` | `/v1/skills/{id}/access` | 显示该 skill 的可见性和 grants |
+| `PATCH` | `/v1/skills/{id}/access` | 通过 `mode` 或 `visibility` 设置访问模式（`private`、`internal` 或 `public`） |
 | `GET` | `/v1/skills/{id}/access/effective` | 针对给定 agent 和 user，解释单个 skill 的有效访问 |
 | `GET` | `/v1/skills/access/effective` | 针对一个 agent 和 user，解释所有 skill 的有效访问 |
 
 ```bash
 # 将某个 skill 的访问模式设为 internal
-curl -X PATCH "http://localhost:8080/v1/skills/{id}/access" \
+curl -X PATCH "http://localhost:18790/v1/skills/{id}/access" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"access_mode": "internal"}'
+  -d '{"mode": "internal"}'
 
 # 解释某个 agent/user 为何能或不能访问某个 skill
-curl "http://localhost:8080/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&user_id=user@example.com" \
+curl "http://localhost:18790/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&user_id=user@example.com" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -299,9 +311,11 @@ curl "http://localhost:8080/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&
 
 ## 运行时环境
 
-使用 Python 或 Node.js 的 skill 在预装了相应包的 Docker 容器中运行。
+使用 Python 或 Node.js 的 skill 在 GoClaw Docker 容器内运行。可用的运行时和包取决于镜像变体。
 
 ### 预装包
+
+`full` 镜像变体（使用 `ENABLE_FULL_SKILLS=true` 构建）包含内置 skill 所需的一切：
 
 | 类别 | 包 |
 |---|---|
@@ -309,9 +323,11 @@ curl "http://localhost:8080/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&
 | Node.js（全局 npm） | `docx`、`pptxgenjs` |
 | 系统工具 | `python3`、`nodejs`、`pandoc`、`gh`（GitHub CLI） |
 
+默认的 `latest` 镜像仅包含 `python3`、`pip` 和 `edge-tts`，没有 Node.js、`pandoc` 或 `gh`。`base` 变体不含任何运行时。缺少的内容可从 Dashboard 的 **Packages** 页面安装，或切换到 `full` 变体。
+
 ### 可写运行时目录
 
-容器根文件系统为只读。agent 将额外包安装到可写的卷挂载目录：
+GoClaw 以非特权用户 `goclaw` 运行，因此 agent 无法写入系统路径。额外的包会安装到可写的卷挂载目录：
 
 ```
 /app/data/.runtime/
@@ -326,21 +342,24 @@ curl "http://localhost:8080/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&
 
 | 约束 | 详情 |
 |---|---|
-| `read_only: true` | 容器根文件系统不可变；只有卷可写 |
+| 非特权用户 | gateway 进程以 `goclaw`（UID 1000）运行，而非 root |
 | `/tmp` 为 `noexec` | 不能从 tmpfs 执行二进制文件 |
-| `cap_drop: ALL` | 无提权 |
+| `cap_drop: ALL` | 移除所有 capability，然后仅为 entrypoint 加回 `SETUID`、`SETGID` 和 `CHOWN` |
+| `no-new-privileges` | 无法通过 setuid 二进制文件提权 |
 | Exec 拒绝模式 | 阻止 `curl \| sh`、反弹 shell、加密挖矿 |
 | `.goclaw/` 被拒绝 | Exec 工具阻止访问 `.goclaw/`，但允许 `.goclaw/skills-store/` |
 
 ### Agent 可以 / 不可以做什么
 
-Agent **可以**：运行 Python/Node 脚本，通过 `pip3 install` 或 `npm install -g` 安装包，访问 `/app/workspace/` 中的文件 — 包括用于当前用户上传的 `.uploads/` 以及用于旧版媒体引用的 `.media/`。
+Agent **可以**：运行 Python/Node 脚本（前提是镜像包含相应运行时），通过 `pip3 install` 或 `npm install -g` 请求安装包，访问 `/app/workspace/` 中的文件 — 包括用于当前用户上传的 `.uploads/` 以及用于旧版媒体引用的 `.media/`。
+
+默认情况下，每条包安装命令最多等待 2 分钟，由管理员审批。关于 `package_install` 拒绝组，参见[工具概览](/tools-overview)。
 
 Agent **不可以**：写入系统路径，从 `/tmp` 执行二进制文件，运行被拦截的 shell 模式（网络工具、反弹 shell）。
 
 ## 内置 Skill
 
-GoClaw 在 Docker 镜像内的 `/app/bundled-skills/` 中内置了七个核心 skill，优先级最低 — 用户上传的同名 slug skill 可覆盖它们。
+GoClaw 在 Docker 镜像内的 `/app/bundled-skills/` 中内置了七个核心 skill，优先级最低 — 四个文件系统层级中任一层级的同 slug skill 可覆盖它们。你不能上传使用内置 skill slug 的 skill；上传会被拒绝并返回 `409`。
 
 | Skill | 用途 |
 |---|---|
@@ -425,14 +444,14 @@ skill 以 `private` 可见性存储，并自动授权给调用的 agent。管理
 
 ## 向 Agent 授权 Skill（管理模式）
 
-通过 `publish_skill` 发布的 skill 初始可见性为 **private**，通过 Dashboard 上传的为 **internal**。无论哪种方式，都必须将 skill **授权**给 agent，才能将其注入该 agent 的上下文。
+通过 `publish_skill` 发布的 skill 初始可见性为 **private**，通过 Dashboard 上传的为 **internal**。无论哪种方式，都必须将 skill **授权**给 agent，它才会出现在该 agent 的 skill 列表中。
 
 ### 通过 Dashboard
 
 1. 在侧边栏点击 **Skills**
 2. 点击要授权的 skill
 3. 在 **Agent Grants** 下选择 agent 并点击 **Grant**
-4. skill 将在下次请求时注入该 agent 的上下文
+4. skill 将在下次请求时出现在该 agent 的 skill 列表中
 
 要撤销，在授权列表中关闭该 agent 的切换。
 
@@ -441,7 +460,7 @@ skill 以 `private` 可见性存储，并自动授权给调用的 agent。管理
 授权 skill 给 agent：
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"agent_id": "AGENT_UUID", "version": 1}'
@@ -450,7 +469,7 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
 如需同时授予管理权限（参见下方 [Agent-Manage Grants](#agent-manage-grants)），添加 `"can_manage": true`：
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"agent_id": "AGENT_UUID", "version": 1, "can_manage": true}'
@@ -459,7 +478,7 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
 列出某个 skill 的所有 agent grant：
 
 ```bash
-curl http://localhost:8080/v1/skills/{id}/grants/agent \
+curl http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -483,14 +502,14 @@ curl http://localhost:8080/v1/skills/{id}/grants/agent \
 撤销 agent 授权：
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/skills/{id}/grants/agent/{agent_id} \
+curl -X DELETE http://localhost:18790/v1/skills/{id}/grants/agent/{agent_id} \
   -H "Authorization: Bearer $TOKEN"
 ```
 
 授权 skill 给特定用户（使其出现在该用户的 agent 会话中）：
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/user \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/user \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"user_id": "user@example.com"}'
@@ -499,18 +518,19 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/user \
 撤销用户授权：
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/skills/{id}/grants/user/{user_id} \
+curl -X DELETE http://localhost:18790/v1/skills/{id}/grants/user/{user_id} \
   -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Agent-Manage Grants
 
-默认情况下，只有 skill 所有者和租户管理员可以编辑或删除 skill。`skill_agent_grants` 上的 `can_manage` 标志允许将该权限委托给特定 agent，而无需将其提升为管理员。
+编辑或删除 skill 的 HTTP 端点（`PUT` 和 `DELETE /v1/skills/{id}`）需要管理员角色。在对话中，`skill_manage` 工具作用于当前用户拥有的 skill。`skill_agent_grants` 上的 `can_manage` 标志可将该权限扩展给特定 agent，无论 skill 归谁所有。
 
-当 `can_manage = true` 时，被授权的 agent 可以：
-- 通过 `PUT /v1/skills/{id}` 更新 skill 的名称、描述、标签和可见性
-- 通过 `DELETE /v1/skills/{id}` 删除 skill
-- 在对话中使用 `skill_manage` 工具发布新版本
+当 `can_manage = true` 时，被授权的 agent 可以使用 `skill_manage` 工具：
+- 发布新版本或更改可见性（`patch`）
+- 删除 skill（`delete`）
+
+该标志对 HTTP 端点没有作用。
 
 **租户范围强制执行** — skill 和 agent 必须属于同一租户。跨租户边界的 grant 写入在 store 层（`verifySkillGrantScope`）被拒绝。迁移 `000067` 删除旧版本中存在的跨租户行。
 
@@ -520,7 +540,7 @@ curl -X DELETE http://localhost:8080/v1/skills/{id}/grants/user/{user_id} \
 
 在多租户部署中，skill grant 操作受租户范围限制：
 
-- `POST /v1/skills/{id}/grants/agent` 验证目标 agent 与 skill 属于同一租户。跨租户 grant 尝试返回 `404`（"agent not found"），避免泄露租户拓扑。
+- `POST /v1/skills/{id}/grants/agent` 验证目标 agent 与 skill 属于同一租户。跨租户 grant 尝试会以 `500` 和 "agent not found" 错误失败，与 agent 不存在时的错误相同。
 - 系统 skill（`is_system = true`）绕过租户过滤——所有租户均可访问。
 - `GET /v1/skills/{id}/grants/agent` 仅返回请求租户范围内的 grant。
 
@@ -560,7 +580,7 @@ description: Team conventions for writing PostgreSQL queries in this project.
 ### 全局"保持简洁"提醒
 
 ```
-~/.goclaw/skills/
+~/.goclaw/data/skills/
 └── concise-responses/
     └── SKILL.md
 ```
@@ -579,20 +599,20 @@ Always:
 
 ## Agent 注入阈值
 
-GoClaw 决定是将 skill 内联嵌入系统提示词，还是回退到 `skill_search`：
+GoClaw 决定是在系统提示词中内联列出 skill，还是回退到 `skill_search`：
 
 | 条件 | 模式 |
 |---|---|
-| `≤ 40 个 skill` 且估算 token `≤ 5000` | **内联** — skill 以 XML 形式注入系统提示词 |
-| `> 40 个 skill` 或估算 token `> 5000` | **搜索** — agent 使用 `skill_search` 工具 |
+| `≤ 60 个 skill` 且估算 token `≤ 3000` | **内联** — skill 列表（名称、描述、位置）以 XML 形式加入系统提示词 |
+| `> 60 个 skill` 或估算 token `> 3000` | **搜索** — agent 使用 `skill_search` 工具 |
 
-Token 估算：每个 skill 约 `(len(name) + len(description) + 10) / 4`（约 100–150 token）。
+Token 估算：每个 skill 约 `(len(name) + len(description) + 10) / 4`，其中描述最多按 200 个字符计算（每个最多约 60 token）。
 
 已禁用的 skill（`enabled = false`）不参与内联和搜索注入。
 
 ### 列出已归档的 Skill
 
-缺少依赖的 skill 状态设为 `status = 'archived'`，仍可在 Dashboard 中查看。可通过 `GET /v1/skills?status=archived` 或 `skills.list` WebSocket RPC 方法列出（返回每个 skill 的 `enabled`、`status` 和 `missing_deps` 字段）。
+缺少依赖的 skill 状态设为 `status = 'archived'`，仍可在 Dashboard 中查看。`GET /v1/skills` 和 `skills.list` WebSocket RPC 方法会同时返回活跃和已归档的 skill，并附带每个 skill 的 `enabled`、`status` 和 `missing_deps` 字段。服务端没有状态过滤器；请自行筛选 `status = "archived"` 的条目。
 
 ## Skill 进化
 
@@ -605,6 +625,7 @@ Token 估算：每个 skill 约 `(len(name) + len(description) + 10) / 4`（约 
 | 问题 | 原因 | 解决方法 |
 |---|---|---|
 | Skill 未出现在 agent 中 | 目录结构错误（SKILL.md 不在子目录中） | 确保路径为 `<skills-dir>/<slug>/SKILL.md` |
+| Skill 可通过 `skill_search` 使用，但未列在提示词中 | Skill 仅存在于磁盘上 | 通过 Dashboard 上传并授权给 agent |
 | 修改未被拾取 | watcher 未启动（非 Docker 环境） | 重启 GoClaw；验证日志中的 `skills watcher started` |
 | 使用了低优先级 skill | 名称冲突 — slug 在更高层级已存在 | 使用唯一 slug，或将 skill 放在更高优先级位置 |
 | `skill_search` 无结果 | 索引尚未构建（第一次请求）或 frontmatter 无描述 | 在 frontmatter 中添加 `description`；下次热重载时索引重建 |
@@ -613,7 +634,7 @@ Token 估算：每个 skill 约 `(len(name) + len(description) + 10) / 4`（约 
 ## 下一步
 
 - [MCP 集成](/mcp-integration) — 连接外部工具服务器
-- [自定义工具](/custom-tools) — 为 agent 添加基于 shell 的工具
+- [自定义工具](/custom-tools) — 添加自有工具的几种方式
 - [定时任务与 Cron](/scheduling-cron) — 按计划运行 agent
 
 <!-- goclaw-source: fabe86b3 | 更新: 2026-06-30 -->

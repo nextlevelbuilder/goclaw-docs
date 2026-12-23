@@ -38,6 +38,8 @@ GoClaw uses WebSocket RPC. Send a `cron.create` method call:
 
 ```json
 {
+  "type": "req",
+  "id": "1",
   "method": "cron.create",
   "params": {
     "name": "daily-standup-summary",
@@ -48,8 +50,8 @@ GoClaw uses WebSocket RPC. Send a `cron.create` method call:
     },
     "message": "Summarize yesterday's GitHub activity and post a standup update.",
     "deliver": true,
-    "channel": "telegram",
-    "to": "123456789",
+    "deliverChannel": "telegram",
+    "deliverTo": "123456789",
     "agentId": "3f2a1b4c-0000-0000-0000-000000000000"
   }
 }
@@ -94,19 +96,19 @@ goclaw cron delete <jobId>
 
 | Field | Type | Description |
 |---|---|---|
-| `name` | string | Slug label — lowercase letters, numbers, hyphens only (e.g. `daily-report`). Must be unique per agent and tenant — duplicate names are automatically deduplicated |
+| `name` | string | Slug label — lowercase letters, numbers, hyphens only (e.g. `daily-report`). Must be unique per agent and tenant — creating a job with a name already in use fails (jobs created without an `agentId` are not checked) |
 | `agentId` | string | Agent UUID to run the job (omit for default agent) |
 | `enabled` | bool | `true` = active, `false` = paused |
 | `schedule.kind` | string | `at`, `every`, or `cron` |
 | `schedule.atMs` | int64 | Unix timestamp in ms (for `at`) |
 | `schedule.everyMs` | int64 | Interval in ms (for `every`) |
 | `schedule.expr` | string | 5-field cron expression (for `cron`) |
-| `schedule.tz` | string | IANA timezone — applies to **all** schedule kinds (`at`, `every`, `cron`), not just cron expressions. Omit to use the gateway default timezone |
+| `schedule.tz` | string | IANA timezone for `cron` expressions. Omit to use the gateway default timezone. Ignored for `at` (an absolute timestamp) and `every` (an interval) |
 | `message` | string | Text the agent receives as its input |
-| `stateless` | bool | Run without session history — saves tokens for simple scheduled tasks. Default `false` |
-| `deliver` | bool | `true` = deliver result to a channel; `false` = agent processes silently. Auto-defaults to `true` when the job is created from a real channel (Telegram, etc.). Delivery is still suppressed if the output contains the `NO_REPLY` token — see [NO_REPLY suppression](#no_reply-suppression) |
-| `channel` | string | Target channel: `telegram`, `discord`, etc. Auto-filled from context when `deliver` is `true` |
-| `to` | string | Chat ID or recipient identifier. Auto-filled from context when `deliver` is `true` |
+| `stateless` | bool | Run without session history — saves tokens for simple scheduled tasks. Defaults to `true` for jobs created with `cron.create`; jobs created by the agent's `cron` tool keep history (`false`) |
+| `deliver` | bool | `true` = deliver result to a channel; `false` = agent processes silently. When the agent's `cron` tool creates the job from a real channel (Telegram, etc.), this is always set to `true`, even if `false` was passed. Delivery is still suppressed if the output contains the `NO_REPLY` token — see [NO_REPLY suppression](#no_reply-suppression) |
+| `channel` | string | Target channel: `telegram`, `discord`, etc. Field name in the agent's `cron` tool, which fills it from context when `deliver` is `true`. In `cron.create` and `cron.update`, use `deliverChannel` |
+| `to` | string | Chat ID or recipient identifier. Field name in the agent's `cron` tool, which fills it from context when `deliver` is `true`. In `cron.create` and `cron.update`, use `deliverTo` |
 | `deleteAfterRun` | bool | Auto-set to `true` for `at` jobs; can be set manually on any job |
 | `wakeHeartbeat` | bool | When `true`, triggers an immediate [Heartbeat](heartbeat.md) run after the cron job completes. Useful for jobs that should report status via the heartbeat system |
 
@@ -121,7 +123,7 @@ goclaw cron delete <jobId>
 }
 ```
 
-The job is deleted after it fires. If `atMs` is already in the past when the job is created, it will never run.
+The job is deleted after it fires. If `atMs` is already in the past, `cron.create` still creates the job but it never runs; the agent's `cron` tool rejects it with an error.
 
 ### `every` — repeating interval
 
@@ -154,7 +156,7 @@ Common intervals:
 | `0 0 1 * *` | Midnight on the 1st of each month |
 | `*/15 * * * *` | Every 15 minutes |
 
-Expressions are validated at creation time using [gronx](https://github.com/adhocore/gronx). Invalid expressions are rejected with an error.
+Expressions are parsed using [gronx](https://github.com/adhocore/gronx). They are **not** validated when a job is created: an invalid expression is saved as an enabled job with no next run, so it never fires. Check that the created job has a `nextRunAtMs`. `cron.update` validates the schedule and rejects invalid expressions with an error.
 
 ## Managing Jobs
 
@@ -167,7 +169,7 @@ GoClaw exposes cron management via WebSocket RPC methods. The available methods 
 | `cron.update` | Update a job (`jobId` + `patch` object) |
 | `cron.delete` | Delete a job (`jobId`) |
 | `cron.toggle` | Enable or disable a job (`jobId` + `enabled: bool`) |
-| `cron.run` | Trigger a job manually (`jobId` + `mode: "force"` or `"due"`) |
+| `cron.run` | Run a job now (`jobId`), whether or not it is due |
 | `cron.runs` | View run history (`jobId`, `limit`, `offset`) |
 | `cron.status` | Scheduler status (active job count, running flag) |
 
@@ -181,7 +183,7 @@ GoClaw exposes cron management via WebSocket RPC methods. The available methods 
 { "method": "cron.update", "params": { "jobId": "<id>", "patch": { "schedule": { "kind": "cron", "expr": "0 10 * * *" } } } }
 
 // Manual trigger (run regardless of schedule)
-{ "method": "cron.run", "params": { "jobId": "<id>", "mode": "force" } }
+{ "method": "cron.run", "params": { "jobId": "<id>" } }
 
 // View run history (last 20 entries by default)
 { "method": "cron.runs", "params": { "jobId": "<id>", "limit": 20, "offset": 0 } }
@@ -200,7 +202,7 @@ Failed jobs record `lastStatus: "error"` and `lastError` with the message. The j
 
 ## NO_REPLY suppression
 
-Even when a job is configured to deliver (`deliver: true` with a `channel` and `to`), GoClaw will **not** send the result to the channel if the agent's output contains the `NO_REPLY` token.
+Even when a job is configured to deliver (`deliver: true` with a target channel and chat ID), GoClaw will **not** send the result to the channel if the agent's output contains the `NO_REPLY` token.
 
 - The match is **whole-word** and **case-insensitive** (`NO_REPLY`, `no_reply`, etc.), so the token must stand on its own — it won't match when embedded inside a longer word.
 - When suppressed, the run still completes and is logged; only the channel delivery is skipped (an info-level log records that delivery was suppressed).
@@ -213,8 +215,8 @@ This lets a scheduled agent decide at runtime that there is nothing worth sendin
   "schedule": { "kind": "every", "everyMs": 300000 },
   "message": "Check https://api.example.com/health. If it returns 200, reply with exactly NO_REPLY. Otherwise describe what is wrong.",
   "deliver": true,
-  "channel": "telegram",
-  "to": "123456789"
+  "deliverChannel": "telegram",
+  "deliverTo": "123456789"
 }
 ```
 
@@ -230,6 +232,9 @@ When a cron job execution fails, GoClaw automatically retries with exponential b
 | Base delay | 2 seconds |
 | Max delay | 30 seconds |
 | Jitter | ±25% |
+| Time limit per attempt | 10 minutes (`cron.job_timeout` in the config file, e.g. `"30m"`) |
+
+An attempt that exceeds the time limit is stopped and counts as a failure, so a job that always runs too long is started up to 4 times. Raise `cron.job_timeout` for long jobs.
 
 **Formula:** `delay = min(base × 2^attempt, max) ± 25% jitter`
 
@@ -284,6 +289,8 @@ When a session's conversation history exceeds **60% of the context window**, the
 
 ## Examples
 
+These examples are `cron.create` params.
+
 ### Daily news briefing via Telegram
 
 ```json
@@ -292,8 +299,8 @@ When a session's conversation history exceeds **60% of the context window**, the
   "schedule": { "kind": "cron", "expr": "0 7 * * *", "tz": "Asia/Ho_Chi_Minh" },
   "message": "Give me a brief summary of today's tech news headlines.",
   "deliver": true,
-  "channel": "telegram",
-  "to": "123456789"
+  "deliverChannel": "telegram",
+  "deliverTo": "123456789"
 }
 ```
 
@@ -308,6 +315,8 @@ When a session's conversation history exceeds **60% of the context window**, the
 }
 ```
 
+If an agent creates the job from a chat channel with its `cron` tool, `deliver: false` does not keep the job silent. Have the job reply `NO_REPLY` when there is nothing to report (see [NO_REPLY suppression](#no_reply-suppression)), or update the job afterwards.
+
 ### One-time reminder
 
 ```json
@@ -316,8 +325,8 @@ When a session's conversation history exceeds **60% of the context window**, the
   "schedule": { "kind": "at", "atMs": 1741564200000 },
   "message": "Remind me that the quarterly review meeting starts in 15 minutes.",
   "deliver": true,
-  "channel": "telegram",
-  "to": "123456789"
+  "deliverChannel": "telegram",
+  "deliverTo": "123456789"
 }
 ```
 
@@ -325,14 +334,15 @@ When a session's conversation history exceeds **60% of the context window**, the
 
 | Issue | Cause | Fix |
 |---|---|---|
-| Job never runs | `enabled: false` or `atMs` is in the past | Check job state; re-enable or update schedule |
-| `invalid cron expression` on create | Malformed expr (e.g. 6-field Quartz syntax) | Use standard 5-field cron |
+| Job never runs | `enabled: false`, `atMs` is in the past, or the cron expression was invalid at creation | Check that the job is enabled and has a `nextRunAtMs`; re-enable or update schedule |
+| `invalid cron expression` on update | Malformed expr (e.g. 6-field Quartz syntax) | Use standard 5-field cron |
 | `invalid timezone` | Unknown IANA zone string | Use a valid zone from the IANA tz database, e.g. `America/New_York` |
 | Job runs but agent gets no message | `message` field is empty | Set a non-empty `message` |
 | `name` validation error | Name not a valid slug | Use lowercase letters, numbers, and hyphens only (e.g. `daily-report`) |
+| Job runs but nothing is delivered | `cron.create` was called with `channel`/`to`, so the delivery target is empty | Use `deliverChannel` and `deliverTo` |
 | Duplicate job name | Same `name` already exists for this agent and tenant | Job names must be unique per `(agent_id, tenant_id, name)` — each agent/tenant pair enforces this as a unique constraint (migration 047). Use a different name or update the existing job |
 | Duplicate executions | Clock skew between restarts (edge case) | The scheduler clears `next_run_at` in the DB before dispatch; on restart, stale jobs are recomputed automatically |
-| Run log is empty | Job hasn't fired yet | Trigger manually via `cron.run` method with `mode: "force"` |
+| Run log is empty | Job hasn't fired yet | Trigger manually via the `cron.run` method |
 
 ## Evolution Cron (v3 Background Worker)
 
@@ -341,24 +351,24 @@ GoClaw runs an internal background cron for the v3 agent evolution engine. This 
 | Cadence | Action |
 |---------|--------|
 | 1 minute after startup (warm-up) | Initial suggestion analysis for all evolution-enabled agents |
-| Every 24 hours | Re-run suggestion analysis (`SuggestionEngine.Analyze`) for all active agents with `evolution_metrics: true` |
-| Every 7 days | Evaluate applied suggestions; roll back if quality metrics regressed (`EvaluateApplied`) |
+| Daily at 03:00, 09:00, 15:00, and 21:00 (server time) | Re-run suggestion analysis (`SuggestionEngine.Analyze`) for all active agents with both evolution flags on |
+| Sundays at 03:00 (server time) | Evaluate applied suggestions; roll back if quality metrics regressed (`EvaluateApplied`) |
 
 **How it works:**
 
 1. On startup, `runEvolutionCron` starts as a background goroutine in `cmd/gateway_evolution_cron.go`
-2. It lists all active agents and checks the `evolution_metrics` v3 flag on each
+2. It lists all active agents and checks the `self_evolution_metrics` and `self_evolution_suggestions` flags on each
 3. For eligible agents, `SuggestionEngine.Analyze` generates improvement suggestions based on conversation metrics
 4. Weekly, `EvaluateApplied` checks applied suggestions against guardrail thresholds and auto-rolls back regressions
 
-**To enable evolution for an agent**, set `evolution_metrics: true` in the agent's `other_config` via the dashboard. No config.json changes are needed.
+**To enable evolution for an agent**, set both `self_evolution_metrics` and `self_evolution_suggestions` to `true` in the agent's `other_config`, via the dashboard or `PATCH /v1/agents/{id}/v3-flags`. With only `self_evolution_metrics` on, metrics are collected but no suggestions are created. No config.json changes are needed.
 
 > The evolution cron runs with a 5-minute per-cycle timeout. Errors for individual agents are logged at debug level and do not abort the cycle for other agents.
 
 ## What's Next
 
 - [Heartbeat](heartbeat.md) — proactive periodic check-ins with smart suppression
-- [Custom Tools](/custom-tools) — give agents shell commands to run during scheduled turns
+- [Custom Tools](/custom-tools) — ways to extend what agents can do during scheduled turns
 - [Skills](/skills) — inject domain knowledge so scheduled agents are more effective
 - [Sandbox](/sandbox) — isolate code execution during scheduled agent runs
 

@@ -16,9 +16,8 @@ Knowledge Vault 是 **v3 专属**功能。它位于 agent 与 episodic/KG 存储
 |-----------|------|
 | **VaultStore** | 文档 CRUD、链接管理、FTS + 向量混合搜索 |
 | **VaultService** | 搜索协调器：对 vault、episodic 和 KG 存储展开加权并行查询 |
-| **VaultSyncWorker** | 文件系统监控：检测文件变化（创建/写入/删除），同步内容 hash |
+| **VaultInterceptor** | 在 agent 工具写入文件时注册文档；在 agent 读取文件时刷新内容 hash |
 | **EnrichWorker** | 处理 vault 文档 upsert 事件，生成摘要、embedding 和语义链接 |
-| **VaultRetriever** | 将 vault 搜索接入 agent L0 内存系统 |
 | **HTTP Handlers** | REST 端点：list、get、search、links、tree、graph |
 
 ### 数据流
@@ -26,7 +25,7 @@ Knowledge Vault 是 **v3 专属**功能。它位于 agent 与 episodic/KG 存储
 ```
 Agent 写入文档 → Workspace FS
                     ↓
-          VaultSyncWorker 检测到变化
+          VaultInterceptor 注册文档
                     ↓
        更新 vault_documents（hash、metadata）
                     ↓
@@ -50,7 +49,7 @@ Agent 写入文档 → Workspace FS
 |-------|-------------|
 | `personal` | Agent 专属文档（按 agent 的 context 文件、按用户的工作内容） |
 | `team` | 团队工作区文档，供团队成员共享 |
-| `shared` | 跨租户共享知识（未来计划） |
+| `shared` | 与租户内所有 agent 共享的知识 |
 
 ### 文档范围与所有权不变量
 
@@ -91,7 +90,7 @@ CHECK 约束会拒绝任何违反上述 `scope × agent_id × team_id` 关系的
 | `chat_id` | TEXT | 按 chat 隔离，用于 isolated team；NULL = 无 chat 范围（team-wide 或旧数据） |
 | `path` | TEXT | 工作区相对路径（如 `workspace/notes/foo.md`） |
 | `title` | TEXT | 显示名称 |
-| `doc_type` | TEXT | `context`、`memory`、`note`、`skill`、`episodic`、`image`、`video`、`audio`、`document` |
+| `doc_type` | TEXT | `context`、`memory`、`note`、`skill`、`episodic`、`media`、`document` |
 | `content_hash` | TEXT | 文件内容 SHA-256（变更检测） |
 | `embedding` | vector(1536) | pgvector 语义相似度 |
 | `tsv` | tsvector | title + path + summary 的 GIN FTS 索引 |
@@ -180,7 +179,7 @@ Agent 可以用 `[[target]]` 格式创建双向 markdown 链接。
 2. 删除该文档所有现有出链（替换策略）
 3. 解析每个目标，为已解析的目标创建 `vault_link` 记录
 
-在每次文档 upsert 和 VaultSyncWorker 文件事件时执行。
+在 EnrichWorker 处理新增或已变更的文档时执行。
 
 ---
 
@@ -190,7 +189,7 @@ Agent 可以用 `[[target]]` 格式创建双向 markdown 链接。
 
 在单个 vault 上进行 FTS + 向量混合搜索：
 
-- **FTS**：PostgreSQL `plainto_tsquery()` 作用于 `tsv`（title + path 关键词）
+- **FTS**：PostgreSQL `plainto_tsquery()` 作用于 `tsv`（title、path 和 summary 关键词）
 - **向量**：pgvector 余弦相似度作用于 embedding（语义）
 - **评分**：每种方法的分数归一化到 0–1，然后按查询时权重合并
 
@@ -214,7 +213,7 @@ Agent 可以用 `[[target]]` 格式创建双向 markdown 链接。
 | `AgentID` | string | — | 限定到 agent |
 | `TenantID` | string | — | 限定到租户 |
 | `Scope` | string | all | `personal`、`team`、`shared` |
-| `DocTypes` | []string | all | `context`、`memory`、`note`、`skill`、`episodic` |
+| `DocTypes` | []string | all | `context`、`memory`、`note`、`skill`、`episodic`、`media`、`document` |
 | `MaxResults` | int | 10 | 最终结果集大小 |
 | `MinScore` | float64 | 0.0 | 最低分过滤 |
 
@@ -222,16 +221,15 @@ Agent 可以用 `[[target]]` 格式创建双向 markdown 链接。
 
 ## 文件系统同步
 
-`VaultSyncWorker` 使用 `fsnotify` 监控工作区目录：
+GoClaw 不监控工作区的变化。文档通过以下方式之一进入 vault：
 
-1. **防抖**：500ms — 多次快速变化合并为一批
-2. 对每个变更文件：
-   - 计算 SHA-256 hash
-   - 与 `vault_documents.content_hash` 对比
-   - 若不同：更新数据库中的 hash
-   - 若文件已删除：标记 `metadata["deleted"] = true`
+- **Agent 写入** — 当 agent 使用 `write_file`、`edit` 或媒体生成工具创建文件时，文档会被注册并保存其内容 hash。
+- **HTTP** — `POST /v1/vault/documents` 或 `POST /v1/vault/upload`。
+- **重扫描** — `POST /v1/vault/rescan` 扫描租户工作区，注册新增和已变更的文件。
 
-**注意：** 同步是单向的 — 只监控已注册的文档。新文件必须先由 agent 写入注册。vault 不会反向写回文件系统。
+当 agent 读取已注册的文件时，GoClaw 会将其 SHA-256 hash 与 `vault_documents.content_hash` 对比，若不同则更新已存储的 hash。
+
+**注意：** 在 GoClaw 之外添加或修改的文件，或由 agent 通过 `exec` 运行的命令添加或修改的文件，在你执行重扫描之前不会被识别。
 
 ---
 
@@ -275,7 +273,7 @@ Agent 可以用 `[[target]]` 格式创建双向 markdown 链接。
 
 用户可通过 UI（或 REST API）：
 - **停止 enrichment** — 暂停当前租户的 EnrichWorker
-- **触发重扫描** — 将所有 vault 文档重新加入队列进行 enrichment（适用于模型或配置变更后）
+- **触发重扫描** — 扫描工作区，然后将新文件、已变更的文件以及尚无摘要的文档加入队列。未变更且已有摘要的文档会保留其摘要，因此更换模型不会重新生成现有摘要
 
 ---
 
@@ -287,9 +285,7 @@ Agent 可以用 `[[target]]` 格式创建双向 markdown 链接。
 
 | `doc_type` | 适用于 |
 |-----------|--------|
-| `image` | PNG、JPG、GIF、WEBP、SVG 等 |
-| `video` | MP4、MOV、AVI 等 |
-| `audio` | MP3、WAV、OGG 等 |
+| `media` | 图片（PNG、JPG、GIF、WEBP、SVG 等）、视频（MP4、MOV、AVI 等）和音频（MP3、WAV、OGG 等） |
 | `document` | PDF、DOCX、XLSX 等 |
 
 ### 媒体的合成摘要
@@ -339,8 +335,10 @@ Agent 可以用 `[[target]]` 格式创建双向 markdown 链接。
 | `GET` | `/v1/agents/{agentID}/vault/documents/{docID}` | 获取单个文档 |
 | `POST` | `/v1/agents/{agentID}/vault/documents` | 创建文档（可选 `content` 请求体 — 见下文） |
 | `PUT` | `/v1/agents/{agentID}/vault/documents/{docID}` | 更新文档（可选 `content` 请求体 — 见下文） |
-| `POST` | `/v1/agents/{agentID}/vault/search` | 统一搜索 |
+| `POST` | `/v1/agents/{agentID}/vault/search` | 搜索 vault 文档 |
 | `GET` | `/v1/agents/{agentID}/vault/documents/{docID}/links` | 出链 + 反链 |
+
+HTTP 搜索端点仅搜索 vault 文档。跨 episodic memory 和 Knowledge Graph 的统一搜索由 agent 通过 `vault_search` 工具使用。
 
 ### 跨 Agent 端点
 
@@ -382,6 +380,7 @@ Authorization: Bearer <token>
 | 方法 | 路径 | 描述 |
 |--------|------|-------------|
 | `POST` | `/v1/vault/enrichment/stop` | 停止 enrichment worker |
+| `POST` | `/v1/vault/rescan` | 扫描工作区，并将新增、已变更和尚无摘要的文档加入队列 |
 
 ---
 
@@ -401,7 +400,6 @@ Authorization: Bearer <token>
 - **PostgreSQL** 需安装 `pgvector` 扩展（用于 embedding）
 - **迁移** `000038_vault_tables` 必须已成功执行
 - **VaultStore** 在 gateway 启动时初始化
-- **VaultSyncWorker** 已启动以同步文件系统
 - **EnrichWorker** 已启动以自动 enrichment（摘要、embedding、语义链接）
 
 无需 feature flag。只要迁移已运行且 VaultStore 已初始化，vault 即处于激活状态。
@@ -411,8 +409,8 @@ Authorization: Bearer <token>
 ## 限制
 
 - Vault 文档**不会自动注入** agent system prompt — 必须通过 `vault_search` 检索
-- FTS 仅索引 title + path；内容发现需要向量 embedding
-- 同步**单向**（文件系统 → vault；vault 不反向写回）
+- FTS 索引 title、path 和 summary；embedding 由相同文本生成，因此不会直接搜索文档全文
+- **不监控文件** — 在 GoClaw 之外或通过 `exec` 进行的更改需要手动重扫描
 - **无冲突解决** — 并发编辑采用后写覆盖策略
 - **版本历史**（`vault_versions` 表）为 v3.1 准备；v3.0 中为空
 

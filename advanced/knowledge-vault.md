@@ -14,9 +14,8 @@ Knowledge Vault is a **v3-only** feature. It sits between agents and the episodi
 |-----------|------|
 | **VaultStore** | Document CRUD, link management, hybrid FTS + vector search |
 | **VaultService** | Search coordinator: fan-out across vault, episodic, and KG stores with weighted ranking |
-| **VaultSyncWorker** | Filesystem watcher: detects file changes (create/write/delete), syncs content hashes |
+| **VaultInterceptor** | Registers documents when agent tools write files; refreshes content hashes when agents read them |
 | **EnrichWorker** | Processes vault document upsert events to generate summaries, embeddings, and semantic links |
-| **VaultRetriever** | Bridges vault search into the agent L0 memory system |
 | **HTTP Handlers** | REST endpoints: list, get, search, links, tree, graph |
 
 ### Data Flow
@@ -24,7 +23,7 @@ Knowledge Vault is a **v3-only** feature. It sits between agents and the episodi
 ```
 Agent writes document → Workspace FS
                     ↓
-          VaultSyncWorker detects change
+          VaultInterceptor registers it
                     ↓
        Update vault_documents (hash, metadata)
                     ↓
@@ -48,7 +47,7 @@ Documents are scoped by **tenant** (isolation boundary), **agent** (namespace), 
 |-------|-------------|
 | `personal` | Agent-specific documents (per-agent context files, per-user work) |
 | `team` | Team workspace documents shared across team members |
-| `shared` | Cross-tenant shared knowledge (future) |
+| `shared` | Knowledge shared with all agents in the tenant |
 
 ### Document Scope & Ownership Invariant
 
@@ -89,7 +88,7 @@ Registry of document metadata. Content lives on the filesystem; the registry sto
 | `chat_id` | TEXT | Chat-scope isolation for isolated teams; NULL = no chat scope (team-wide or legacy) |
 | `path` | TEXT | Workspace-relative path (e.g., `workspace/notes/foo.md`) |
 | `title` | TEXT | Display name |
-| `doc_type` | TEXT | `context`, `memory`, `note`, `skill`, `episodic`, `image`, `video`, `audio`, `document` |
+| `doc_type` | TEXT | `context`, `memory`, `note`, `skill`, `episodic`, `media`, `document` |
 | `content_hash` | TEXT | SHA-256 of file content (change detection) |
 | `embedding` | vector(1536) | pgvector semantic similarity |
 | `tsv` | tsvector | GIN FTS index on title + path + summary |
@@ -178,7 +177,7 @@ When resolving a wikilink target:
 2. Delete existing outgoing links for the document (replace strategy)
 3. Resolve each target and create `vault_link` rows for resolved targets
 
-This runs on every document upsert and on each VaultSyncWorker file event.
+This runs when EnrichWorker processes a new or changed document.
 
 ---
 
@@ -188,7 +187,7 @@ This runs on every document upsert and on each VaultSyncWorker file event.
 
 Hybrid FTS + vector search on a single vault:
 
-- **FTS**: PostgreSQL `plainto_tsquery()` on `tsv` (title + path keywords)
+- **FTS**: PostgreSQL `plainto_tsquery()` on `tsv` (title, path, and summary keywords)
 - **Vector**: pgvector cosine similarity on embeddings (semantic)
 - **Scoring**: Scores from each method normalized to 0–1, then combined with query-time weights
 
@@ -212,7 +211,7 @@ Results are normalized per source (max score = 1.0), weighted, merged, deduplica
 | `AgentID` | string | — | Scope to agent |
 | `TenantID` | string | — | Scope to tenant |
 | `Scope` | string | all | `personal`, `team`, `shared` |
-| `DocTypes` | []string | all | `context`, `memory`, `note`, `skill`, `episodic` |
+| `DocTypes` | []string | all | `context`, `memory`, `note`, `skill`, `episodic`, `media`, `document` |
 | `MaxResults` | int | 10 | Final result set size |
 | `MinScore` | float64 | 0.0 | Minimum score filter |
 
@@ -220,16 +219,15 @@ Results are normalized per source (max score = 1.0), weighted, merged, deduplica
 
 ## Filesystem Sync
 
-`VaultSyncWorker` watches workspace directories for changes using `fsnotify`:
+GoClaw does not watch the workspace for changes. Documents enter the vault in one of these ways:
 
-1. **Debounce**: 500ms — multiple rapid changes collapse to one batch
-2. For each changed file:
-   - Compute SHA-256 hash
-   - Compare to `vault_documents.content_hash`
-   - If different: update hash in DB
-   - If file deleted: mark `metadata["deleted"] = true`
+- **Agent write** — when an agent creates a file with `write_file`, `edit`, or a media generation tool, the document is registered and its content hash stored.
+- **HTTP** — `POST /v1/vault/documents` or `POST /v1/vault/upload`.
+- **Rescan** — `POST /v1/vault/rescan` scans the tenant workspace and registers new and changed files.
 
-**Note:** Sync is one-way — only registered documents are watched. New files must first be registered by an agent write. The vault does not write back to the filesystem.
+When an agent reads a registered file, GoClaw compares its SHA-256 hash with `vault_documents.content_hash` and updates the stored hash if it differs.
+
+**Note:** Files added or changed outside GoClaw, or by commands the agent runs with `exec`, are not picked up until you run a rescan.
 
 ---
 
@@ -273,7 +271,7 @@ Real-time enrichment progress is broadcast as WebSocket events. The UI shows per
 
 From the UI (or REST API), users can:
 - **Stop enrichment** — halts the EnrichWorker for the current tenant
-- **Trigger rescan** — re-queues all vault documents for re-enrichment (useful after model or config changes)
+- **Trigger rescan** — scans the workspace, then queues new files, changed files, and documents that have no summary yet. Unchanged documents that already have a summary keep it, so changing the model does not regenerate existing summaries
 
 ---
 
@@ -285,9 +283,7 @@ The vault accepts binary and media files in addition to text documents. Supporte
 
 | `doc_type` | Used for |
 |-----------|---------|
-| `image` | PNG, JPG, GIF, WEBP, SVG, etc. |
-| `video` | MP4, MOV, AVI, etc. |
-| `audio` | MP3, WAV, OGG, etc. |
+| `media` | Images (PNG, JPG, GIF, WEBP, SVG, etc.), video (MP4, MOV, AVI, etc.), and audio (MP3, WAV, OGG, etc.) |
 | `document` | PDF, DOCX, XLSX, etc. |
 
 ### Synthetic summaries for media
@@ -337,7 +333,7 @@ All endpoints require `Authorization: Bearer <token>`.
 | `GET` | `/v1/agents/{agentID}/vault/documents/{docID}` | Get single document |
 | `POST` | `/v1/agents/{agentID}/vault/documents` | Create document (optional `content` body — see below) |
 | `PUT` | `/v1/agents/{agentID}/vault/documents/{docID}` | Update document (optional `content` body — see below) |
-| `POST` | `/v1/agents/{agentID}/vault/search` | Unified search |
+| `POST` | `/v1/agents/{agentID}/vault/search` | Search vault documents |
 | `GET` | `/v1/agents/{agentID}/vault/documents/{docID}/links` | Outlinks + backlinks |
 
 ### Cross-Agent Endpoints
@@ -380,8 +376,11 @@ Authorization: Bearer <token>
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/v1/vault/enrichment/stop` | Stop the enrichment worker |
+| `POST` | `/v1/vault/rescan` | Scan the workspace and queue new, changed, and unsummarized documents |
 
-### Example: Unified Search
+### Example: Vault Search
+
+The HTTP endpoint searches vault documents only. Unified search across episodic memory and the Knowledge Graph is available to agents through the `vault_search` tool.
 
 ```bash
 POST /v1/agents/agent-123/vault/search
@@ -406,11 +405,6 @@ Authorization: Bearer <token>
     },
     "score": 0.92,
     "source": "vault"
-  },
-  {
-    "document": {"id": "episodic-789", "title": "Session-2026-04-06"},
-    "score": 0.68,
-    "source": "episodic"
   }
 ]
 ```
@@ -460,7 +454,6 @@ GET /v1/agents/agent-123/vault/documents/doc-456/links
 - **PostgreSQL** with `pgvector` extension (embeddings)
 - **Migration** `000038_vault_tables` must have run successfully
 - **VaultStore** initialized during gateway startup
-- **VaultSyncWorker** started for filesystem sync
 - **EnrichWorker** started for automatic enrichment (summaries, embeddings, semantic links)
 
 No feature flag. Vault is active if the migration ran and VaultStore initialized.
@@ -470,8 +463,8 @@ No feature flag. Vault is active if the migration ran and VaultStore initialized
 ## Limitations
 
 - Vault documents are **not auto-injected** into the agent system prompt — they must be retrieved via `vault_search`
-- FTS indexes title + path only; content requires vector embeddings for discovery
-- Sync is **one-way** (filesystem → vault; vault does not write back)
+- FTS indexes title, path, and summary; embeddings are built from the same text, so full document content is not searched directly
+- **No file watching** — changes made outside GoClaw or with `exec` need a manual rescan
 - **No conflict resolution** — concurrent edits use last-write-wins
 - **Version history** (`vault_versions` table) prepared for v3.1; empty in v3.0
 

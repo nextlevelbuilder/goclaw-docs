@@ -6,28 +6,28 @@
 
 ## 概述
 
-工具是 agent 在生成文本之外与世界交互的方式。Agent 可以搜索网页、读取文件、运行代码、查询记忆、通过 agent 团队协作等。GoClaw 包含 50+ 内置工具（可通过 MCP 和每 agent 的自定义工具扩展），分为 14 个类别。
+工具是 agent 在生成文本之外与世界交互的方式。Agent 可以搜索网页、读取文件、运行代码、查询记忆、通过 agent 团队协作等。GoClaw 包含 50+ 内置工具，可通过 MCP 服务器和 skill 扩展。
 
 ## 工具类别
 
 | 类别 | 工具 | 功能 |
 |------|------|------|
-| **文件系统** (`group:fs`) | read_file, write_file, edit, list_files, search, glob, send_file | 在 agent 工作空间中读、写、编辑和搜索文件；`send_file` 将已存在的文件以附件形式投递 |
-| **运行时** (`group:runtime`) | exec, credentialed_exec | 运行 shell 命令；以注入凭证执行 CLI 工具 |
+| **文件系统** (`group:fs`) | read_file, write_file, edit, list_files | 在 agent 工作空间中读、写、编辑和列出文件 |
+| **运行时** (`group:runtime`) | exec, wait | 运行 shell 命令，包括注入凭证的 CLI 工具；在工具调用之间暂停执行（`wait` —— 详见下文） |
 | **Web** (`group:web`) | web_search, web_fetch | 搜索网页（Exa、Tavily、Brave、DuckDuckGo）并抓取页面 |
-| **记忆** (`group:memory`) | memory_search, memory_get, memory_expand | 查询长期记忆（混合向量 + FTS 搜索）；按 ID 展开完整 episodic 内容（L2 检索） |
-| **知识** (`group:knowledge`) | vault_search, knowledge_graph_search, skill_search | 跨 vault/memory/知识图谱的统一搜索；搜索实体和关系；发现 skills |
+| **记忆** (`group:memory`) | memory_search, memory_get, memory_expand | 查询长期记忆（混合向量 + FTS 搜索）；按 ID 展开完整 episodic 内容（L2 检索）。`memory_expand` 不属于 `group:memory` |
+| **知识**（无组） | knowledge_graph_search | 在知识图谱中搜索实体和关系 |
 | **Vault** (`group:vault`) | vault_search, vault_read | 搜索和读取 vault 文档；适用 `group:vault` 策略组 |
 | **Sessions** (`group:sessions`) | sessions_list, sessions_history, sessions_send, session_status, spawn | 管理对话 session；生成子 agent |
-| **团队** (`group:teams`) | team_tasks, team_message | 通过共享任务板和邮箱与 agent 团队协作 |
-| **自动化** (`group:automation`) | cron, datetime, wait | 调度定期任务；获取当前日期/时间；在工具调用之间暂停执行（`wait` —— 详见下文） |
-| **消息传递** (`group:messaging`) | message, create_forum_topic | 发送消息；创建 Telegram 论坛话题 |
-| **媒体生成** (`group:media_gen`) | create_image, create_image_byteplus, create_audio, create_video, create_video_byteplus, tts, image_generation | 生成图片、音频、视频和文字转语音；`image_generation` 是 Codex/OpenAI-compat 的原生工具（三级开关：provider 能力 + `other_config.allow_image_generation` + header `x-goclaw-no-image-gen`）——参见[媒体生成](/zh/advanced/media-generation) |
-| **浏览器** | browser | 导航网页、截图、与元素交互 |
-| **媒体读取** (`group:media_read`) | read_image, read_audio, read_document, read_video | 分析图片（文件、附件或 URL）、转录音频、提取文档（PDF、DOCX、图片；可选通过 pdftotext/pandoc 的 local-first 提取）、分析视频（文件或 URL）— 参见 [Media Generation](/advanced/media-generation) |
-| **Skills** (`group:skills`) | use_skill, publish_skill | 调用和发布 skills |
-| **工作空间** | workspace_dir | 解析团队/用户上下文的工作空间目录 |
-| **AI** | openai_compat_call | 以自定义请求格式调用 OpenAI 兼容端点 |
+| **团队** (`group:team`) | team_tasks | 通过共享任务板与 agent 团队协作 |
+| **自动化** (`group:automation`) | cron | 调度定期任务 |
+| **委托**（无组） | delegate | 将任务交给通过 agent link 连接的另一个 agent |
+| **消息传递** (`group:messaging`) | message, create_forum_topic, list_group_members | 发送消息；创建 Telegram 论坛话题；列出当前群聊的成员 |
+| **媒体生成**（无组） | create_image, create_audio, create_video, tts, image_generation | 生成图片、音频、视频和文字转语音；`image_generation` 是 Codex/OpenAI-compat 的原生工具（三级开关：provider 能力 + `other_config.allow_image_generation` + header `x-goclaw-no-image-gen`）——参见[媒体生成](/zh/advanced/media-generation) |
+| **浏览器** (`group:ui`) | browser | 导航网页、截图、与元素交互 |
+| **媒体读取**（无组） | read_image, read_audio, read_document, read_video | 分析图片（文件、附件或 URL）、转录音频、提取文档（PDF、DOCX、图片；可选通过 pdftotext/pandoc 的 local-first 提取）、分析视频（文件或 URL）— 参见 [Media Generation](/advanced/media-generation) |
+| **Skills**（无组） | skill_search, use_skill, publish_skill, skill_manage | 发现、调用、发布和管理 skills |
+| **其他**（无组） | datetime, heartbeat, send_file | 获取当前日期/时间；管理 agent 的 heartbeat；将已存在的文件以附件形式投递 |
 
 ### web_search 提供商
 
@@ -35,9 +35,9 @@
 
 | 提供商 | 说明 |
 |--------|------|
-| **Exa** | 需要 `EXA_API_KEY` |
-| **Tavily** | 需要 `TAVILY_API_KEY` |
-| **Brave** | 需要 `BRAVE_API_KEY` |
+| **Exa** | 需要 API key（工具设置中的 `exa.api_key`） |
+| **Tavily** | 需要 API key（工具设置中的 `tavily.api_key`） |
+| **Brave** | 需要 API key（工具设置中的 `brave.api_key`） |
 | **DuckDuckGo** | 免费 fallback — 当其他提供商无 API key 时最后使用 |
 
 > **重大变更（v3.2+）：** `config.json5 tools.web.*` 已移除。配置现在仅限租户级别。现有密钥在首次启动时自动迁移（数据钩子 055）。
@@ -45,14 +45,18 @@
 通过仪表盘（**Config → Tools → Web Search**）或 API 配置 `web_search`：
 
 ```bash
-# 通过 tenant-config API 设置提供商顺序
+# 通过 tenant-config API 设置提供商顺序和 API key
 PUT /v1/tools/builtin/web_search/tenant-config
 {
-  "provider_order": ["exa", "tavily", "brave", "duckduckgo"],
-  "brave": { "enabled": true, "max_results": 5 },
-  "exa": { "enabled": false }
+  "settings": {
+    "provider_order": ["exa", "tavily", "brave", "duckduckgo"],
+    "brave": { "enabled": true, "max_results": 5, "api_key": "your-brave-key" },
+    "exa": { "enabled": false }
+  }
 }
 ```
+
+API key 会从设置中移出，存入配置 secrets 存储，且 API 不会返回它们。GoClaw 不会从环境变量读取搜索 API key。
 
 DuckDuckGo 不需要 API key，始终作为最终 fallback 可用——无法禁用。
 
@@ -71,11 +75,11 @@ DuckDuckGo 不需要 API key，始终作为最终 fallback 可用——无法禁
 
 > `vault_link` 和 `vault_backlinks` 已移除。显式 wikilink 创建和反向链接追踪不再需要 — enrichment pipeline 自动管理文档关系。
 
-**BytePlus 媒体工具**（`create_image_byteplus`、`create_video_byteplus`）在配置 `byteplus` provider 后自动可用。两者均采用异步 job 轮询：通过 Seedream 生成图片会在任务完成后返回 URL；通过 Seedance 生成视频则轮询 `/text-to-video-pro/status/{id}` 获取结果。
+**BytePlus 媒体生成**：`create_image` 和 `create_video` 可使用已配置的 `byteplus` provider。图片生成使用 Seedream；视频生成使用 Seedance，并轮询 `/text-to-video-pro/status/{id}` 直至任务完成。
 
-> 额外工具如 `mcp_tool_search` 和特定 channel 工具是动态注册的。工具组可在允许/拒绝列表中用 `group:` 前缀引用（如 `group:fs`）。
+> 额外工具如 `mcp_tool_search` 和特定 channel 工具是动态注册的。工具组可在允许/拒绝列表中用 `group:` 前缀引用（如 `group:fs`）。未知的组名不会匹配任何工具，因此对于上表中标注"无组"的工具，请直接列出工具名称。`group:goclaw` 涵盖大多数内置工具，但不包括 `send_file`。
 
-> **委托说明**：`delegate` 工具已移除。委托现在完全通过 agent 团队处理：负责人通过共享任务板（`team_tasks`）创建任务，并通过 `spawn` 委托给成员 agent。
+> **委托说明**：`delegate` 工具将任务交给另一个 agent，并要求存在从调用方 agent 到目标 agent 的 agent link。在团队内部，负责人通过在共享任务板（`team_tasks`）上创建指定了负责 agent 的任务来委托。`spawn` 只会克隆调用方 agent，不接受目标 agent。参见 [Agent 团队](../agent-teams/what-are-teams.md)。
 
 ### `wait` —— 在工具调用之间暂停
 
@@ -111,7 +115,7 @@ graph LR
 
 ### 并行与串行调度
 
-当 LLM 在一个回合内发出**多个**工具调用时，GoClaw 决定是否并发运行它们。只有已注册的**只读**工具才有资格进行有界并行原始 I/O。变更类（mutating）、async、MCP 桥接（`mcp_*`）、`exec`/`bash`、`wait`、未知/未注册工具，以及超出工具调用预算的批次均**串行**执行。包含任一不合格调用的混合批次将整体串行执行。`PreToolUse` hook 在任何并行执行之前运行，结果始终按原始 assistant 顺序处理。该资格判定由每个工具的能力（capability）元数据（副作用类别）驱动，因此自定义工具默认串行，除非注册为只读。
+当 LLM 在一个回合内发出**多个**工具调用时，GoClaw 决定是否并发运行它们。只有已注册的**只读**工具才有资格进行有界并行原始 I/O。变更类（mutating）、async、MCP 桥接（`mcp_*`）、`exec`/`bash`、`wait`、未知/未注册工具，以及超出工具调用预算的批次均**串行**执行。包含任一不合格调用的混合批次将整体串行执行。`PreToolUse` hook 在任何并行执行之前运行，结果始终按原始 assistant 顺序处理。该资格判定由每个工具的能力（capability）元数据（副作用类别）驱动，因此除非工具注册为只读，否则都会串行执行。
 
 ### `read_document` Local-First 提取
 
@@ -142,26 +146,24 @@ Profile 控制 agent 可以访问哪些工具：
 | Profile | 可用工具 |
 |---------|----------|
 | `full` | 所有已注册工具（无限制） |
-| `coding` | `group:fs`、`group:runtime`、`group:sessions`、`group:memory`、`group:web`、`group:knowledge`、`group:media_gen`、`group:media_read`、`group:skills` |
-| `messaging` | `group:messaging`、`group:web`、`group:sessions`、`group:media_read`、`skill_search` |
+| `coding` | `group:fs`、`group:runtime`、`group:sessions`、`group:memory`、`group:web`、`group:vault`、`read_image`、`create_image`、`skill_search` |
+| `messaging` | `group:messaging`、`wait`、`group:web`、`group:vault`、`sessions_list`、`sessions_history`、`sessions_send`、`session_status`、`read_image`、`skill_search` |
 | `minimal` | 仅 `session_status` |
 
-在 agent 配置中设置 profile：
+在 `config.json` 中为所有 agent 设置 profile，也可为不同 LLM provider 指定不同的 profile：
 
 ```jsonc
 {
-  "agents": {
-    "defaults": {
-      "tools_profile": "full"
-    },
-    "list": {
-      "readonly-bot": {
-        "tools_profile": "messaging"
-      }
+  "tools": {
+    "profile": "full",
+    "byProvider": {
+      "groq": { "profile": "messaging" }
     }
   }
 }
 ```
+
+Profile 按全局或按 provider 生效，而非按 agent 生效。要限制单个 agent，请使用该 agent 的允许列表和拒绝列表（参见[示例：限制 Agent](#示例限制-agent)）。
 
 ## 工具别名
 
@@ -177,11 +179,11 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 | `WebSearch` | `web_search` |
 | `edit_file` | `edit` |
 
-别名在系统提示词中显示为单行描述。它们不是独立工具——调用别名会调用底层工具。
+别名作为额外的工具定义发送给 LLM provider；它们不会列在系统提示词中。它们不是独立工具——调用别名会调用底层工具。
 
 ### 确定性排序
 
-所有工具名称、别名和 MCP 工具描述在包含到系统提示词之前按字典序排序。这确保了跨请求的相同提示词前缀，最大化 LLM 提示词缓存命中率（Anthropic 和 OpenAI 按精确前缀匹配缓存）。
+所有工具名称、别名和 MCP 工具描述在发送给 provider 之前按字典序排序。这确保了跨请求的相同提示词前缀，最大化 LLM 提示词缓存命中率（Anthropic 和 OpenAI 按精确前缀匹配缓存）。
 
 ## 策略引擎
 
@@ -199,19 +201,19 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 
 ### 示例：限制 Agent
 
-```jsonc
+每个 agent 的工具策略以 `tools_config` 存储在该 agent 上。可在 dashboard 的 agent 设置中或通过 API 设置：
+
+```bash
+PUT /v1/agents/{id}
 {
-  "agents": {
-    "list": {
-      "safe-bot": {
-        "tools_profile": "full",
-        "tools_deny": ["exec", "write_file"],
-        "tools_also_allow": ["read_file"]
-      }
-    }
+  "tools_config": {
+    "deny": ["exec", "write_file"],
+    "alsoAllow": ["read_file"]
   }
 }
 ```
+
+`tools_config` 接受 `allow`、`deny`、`alsoAllow` 和 `byProvider`。
 
 ## 文件系统拦截器
 
@@ -219,19 +221,22 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 
 ### 上下文文件拦截器
 
-当 agent 读/写上下文文件（SOUL.md、IDENTITY.md、AGENTS.md、USER.md、USER_PREDEFINED.md、BOOTSTRAP.md、HEARTBEAT.md）时，操作被路由到 `user_context_files` 表而非文件系统。TOOLS.md 明确排除在路由之外。这实现了每用户自定义和多租户隔离。
+当 agent 读/写上下文文件（SOUL.md、IDENTITY.md、AGENTS.md、USER.md、USER_PREDEFINED.md、BOOTSTRAP.md、HEARTBEAT.md、CAPABILITIES.md）时，操作被路由到数据库而非文件系统。TOOLS.md 明确排除在路由之外。这实现了每用户自定义和多租户隔离。
+
+- **Open agent** — 每个上下文文件都是按用户的，存储在 `user_context_files` 中。
+- **预定义 agent** — USER.md 和 BOOTSTRAP.md 是按用户的；其他文件由所有用户共享，存储在 `agent_context_files` 中。文件工具拒绝读写这些共享文件，但 HEARTBEAT.md 除外，启用 `self_evolve` 时 SOUL.md 和 CAPABILITIES.md 也除外。
 
 ### 记忆拦截器
 
-对 `MEMORY.md`、`memory.md` 或 `memory/*` 的写操作被路由到 `memory_documents` 表，自动分块并生成 embedding 用于搜索。
+对 `MEMORY.md`、`memory.md` 或 `memory/*` 的写操作被路由到 `memory_documents` 表。以 `.md` 结尾的文件会自动分块并生成 embedding 用于搜索。
 
 ## Shell 安全
 
 ### `credentialed_exec` — 安全的 CLI 凭证注入
 
-`credentialed_exec` 工具以凭证直接注入到子进程环境变量的方式运行 CLI 工具（gh、gcloud、aws、kubectl、terraform）——无 shell、无凭证泄露。安全层包括：路径验证（阻止 `./gh` 欺骗）、shell 操作符阻断（`;`、`|`、`&&`）、每二进制拒绝模式（如阻断 `auth\s+`）和输出清除。
+凭证执行内置于 `exec` 工具中，并不是由 agent 调用的独立工具。当命令以已注册安全凭证的 CLI 工具（gh、gcloud、aws、kubectl、terraform）开头时，`exec` 会以凭证自动注入到子进程环境变量的方式运行它——无 shell、无凭证泄露。安全层包括：路径验证（阻止 `./gh` 欺骗）、shell 操作符阻断（`;`、`|`、`&&`）、每二进制拒绝模式（如阻断 `auth\s+`）和输出清除。
 
-已注册的 secure-CLI 二进制即使通过普通的 `exec` 工具调用也会被拦截：如果 agent 没有该二进制的授权（grant），`exec` 会拒绝并返回 `Binary "<name>" requires a secure CLI grant. Ask admin to grant access to this agent.`，而不会以主机环境运行它。该网关还会逐层拆解 shell 包装器（`sh -c`、`bash -c`、`env …`），最深处理 3 层，并在授权查询不可用时 fail-closed（拒绝执行）。
+已注册的 secure-CLI 二进制受网关管控：如果 agent 没有该二进制的授权（grant），`exec` 会拒绝并返回 `Binary "<name>" requires a secure CLI grant. Ask admin to grant access to this agent.`，而不会以主机环境运行它。该网关还会逐层拆解 shell 包装器（`sh -c`、`bash -c`、`env …`），最深处理 3 层，并在授权查询不可用时 fail-closed（拒绝执行）。
 
 **Windows 环境变量继承：** 在 Windows 上，credentialed exec 会继承原生 CLI 所需的系统环境变量 —— `SYSTEMROOT`、`SYSTEMDRIVE`、`WINDIR`、`COMSPEC`、`PATHEXT`、`TEMP`、`TMP`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA` 和 `PROGRAMFILES`。这些是大多数 Win32 程序运行所需的非机密运行时变量。凭证值仍单独注入并从输出中清除。
 
@@ -252,7 +257,7 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 | `crypto_mining` | `xmrig`、`cpuminer`、`stratum+tcp://` |
 | `filter_bypass` | `sed /e`、`sort --compress-program`、`git --upload-pack`、`rg --pre=`、`man --html=` |
 | `network_recon` | `nmap`/`masscan`/`zmap`、`ssh/scp@`、`chisel`/`ngrok`/`cloudflared` 隧道 |
-| `package_install` | `pip install`、`npm install`、`apk add`、`yarn add`、`pnpm add` |
+| `package_install` | `pip install`、`npm install`、`apk add`、`yarn add`、`pnpm add` —— 并非直接阻断：命令最多等待 2 分钟，由管理员审批，获批后运行 |
 | `persistence` | `crontab`、写入 `.bashrc`/`.profile`/`.zshrc` |
 | `process_control` | `kill -9`、`killall`、`pkill` |
 | `env_dump` | `env`、`printenv`、`/proc/*/environ`、`echo $GOCLAW_*` 密钥 |
@@ -276,11 +281,11 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 
 可在仪表盘（**Config → Tools → Built-in Tools → exec**）或通过内置工具设置 API 进行配置。租户级设置会覆盖全局设置。当命令超时，进程组会被终止（先 SIGTERM，3 秒宽限期后再 SIGKILL），工具返回 `command timed out after <duration>`。
 
-> 该设置仅控制主机 `exec` 工具。它与每个自定义工具的 `timeout_seconds` 以及沙箱的 `sandbox_config.timeout_sec` **不同** —— 参见 [自定义工具](/custom-tools)。
+> 该设置仅控制主机 `exec` 工具。它与沙箱的 `sandbox_config.timeout_sec` **不同** —— 参见 [沙箱](/sandbox)。
 
 ### 命令关键词白名单（Command Keyword Allowlist）
 
-当 agent 运行 credentialed CLI（通过 `credentialed_exec` / secure-CLI 网关）时，每二进制的 `deny_args` 模式会扫描参数值中的危险词汇。这可能产生误报：作为参数传入的合法产品或安全内容（例如包含被标记词汇的帖子正文或消息）会被拦截，尽管它只是纯数据而非命令。
+当 agent 运行 credentialed CLI（通过 `exec` 的 secure-CLI 路径）时，每二进制的 `deny_args` 模式会扫描参数值中的危险词汇。这可能产生误报：作为参数传入的合法产品或安全内容（例如包含被标记词汇的帖子正文或消息）会被拦截，尽管它只是纯数据而非命令。
 
 命令关键词白名单在不削弱 `deny_args` 的前提下解决这一问题。通过 `tools.commandKeywordAllowlist` 配置带作用域的规则：
 
@@ -332,7 +337,7 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 }
 ```
 
-该配置通过 `TopicConfigChanged` 总线**运行时自动热重载**——无需重启 gateway。按 agent 覆盖（agent 配置中的 `shell_deny_groups`）在每个 key 上优先于全局配置。
+该配置通过 `TopicConfigChanged` 总线**运行时自动热重载**——无需重启 gateway。按 agent 覆盖（agent 上的 `shell_deny_groups`）在每个 key 上优先于全局配置。
 
 参见：[deployment/security-hardening](/deployment/security-hardening)。
 
@@ -340,17 +345,12 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 
 管理员可按 agent 禁用特定组：
 
-```jsonc
+```bash
+PUT /v1/agents/{id}
 {
-  "agents": {
-    "list": {
-      "dev-bot": {
-        "shell_deny_groups": {
-          "package_install": false,
-          "process_control": false
-        }
-      }
-    }
+  "shell_deny_groups": {
+    "package_install": false,
+    "process_control": false
   }
 }
 ```
@@ -365,7 +365,15 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 
 这可防止 pipe/注释绕过攻击，如 `cat /app/data/skills-store/tool.py | cat /app/data/secret` — 第二个字段匹配拒绝模式但没有豁免，因此整个命令被阻止。
 
-`tools.exec_approval` 设置添加额外的审批层（`full`、`light` 或 `none`）。
+`tools.execApproval` 设置添加额外的审批层：
+
+| 键 | 取值 | 默认值 |
+|-----|--------|---------|
+| `security` | `deny`、`allowlist`、`full` | `full` |
+| `ask` | `off`、`on-miss`、`always` | `off` |
+| `allowlist` | 允许命令的 glob 模式 | — |
+
+参见 [Exec 审批](/exec-approval)。
 
 ## spawn — 子 Agent 编排
 
@@ -376,13 +384,14 @@ GoClaw 注册别名，让 agent 可以用替代名称引用工具。这实现了
 | **WaitAll** | `spawn(action=wait, timeout=N)` 阻塞父 agent 直到所有已 spawn 的子 agent 完成。适用于 fan-out/fan-in 模式。与上文的内置 `wait` 工具不同 —— `wait` 按固定时长暂停，不依赖任何子 agent 状态。 |
 | **Auto-retry** | 可配置的 `MaxRetries`（默认 `2`），LLM 失败时采用线性退避自动重试。瞬时错误自动处理。 |
 | **Token 追踪** | 每个子 agent 累计每次调用的输入/输出 token 数。总量包含在 announce 消息中，方便父 agent 核算成本。 |
-| **SubagentDenyAlways** | 子 agent 不能再 spawn 嵌套子 agent——`team_tasks` 工具在子 agent 上下文中被屏蔽。防止无限委托链。 |
+| **SubagentDenyAlways** | 子 agent 永远不可用的工具：`team_tasks`、`cron`、`memory_search`、`memory_get`、`sessions_send`、`session_status`、`gateway`、`agents_list`、`whatsapp_login`。 |
+| **嵌套限制** | `agents.defaults.subagents.maxSpawnDepth`（默认 `1`，最大 `5`）设定子 agent 可嵌套的深度。达到最大深度时，子 agent 还会失去 `spawn`、`sessions_list` 和 `sessions_history`。 |
 | **生产者-消费者 announce 队列** | 错开的子 agent 结果被排队并合并为父 agent 侧的单次 LLM run 通知，减少不必要的唤醒。 |
 
 ```jsonc
 // 示例：fan-out 然后 wait
-spawn(action=start, prompt="Summarize part A")
-spawn(action=start, prompt="Summarize part B")
+spawn(action=spawn, task="Summarize part A")
+spawn(action=spawn, task="Summarize part B")
 spawn(action=wait, timeout=120)  // 阻塞直到两者都完成
 ```
 
@@ -393,43 +402,45 @@ Session 工具（`sessions_list`、`sessions_history`、`sessions_send`）通过
 - **防止幻影 session**：session 查询使用只读 Get，从不使用 GetOrCreate，防止意外创建 session
 - **所有权验证**：session key 必须匹配调用 agent 的前缀（`agent:{agentID}:*`）
 - **Fail-closed 设计**：缺少 agentID 或所有权无效时立即返回错误——绝不放行
-- **自发送阻断**：`message` 工具阻止 agent 向自己当前的 channel/chat 发送消息，防止重复媒体投递
+- **自发送阻断**：`message` 工具阻止 agent 向自己当前的 channel/chat 发送文本。对于尚未投递的文件，允许向当前 chat 发送 `MEDIA:`，从而防止重复媒体投递
 
 ## 自适应工具计时
 
-GoClaw 追踪每个 session 中每个工具的执行时间。如果工具调用耗时超过其历史最大值的 2 倍（至少有 3 个先前样本），则发出慢工具通知。没有历史记录的工具默认阈值为 120 秒。
+GoClaw 追踪每个 session 中每个工具的执行时间。当工具调用耗时超过其历史最大值的 2 倍（至少有 3 个先前样本）时即视为慢调用，但阈值绝不低于 120 秒。历史记录不足的工具使用 120 秒。仅当团队在其设置中启用 `notifications.slow_tool`（默认关闭）时，才会发送慢工具通知。
 
 ## 自定义工具和 MCP
 
 除内置工具外，你还可以通过以下方式扩展 agent：
 
-- **自定义工具** — 通过 dashboard 或 API 定义工具，包含输入 schema 和处理器
+- **Skills** — 打包指令和脚本，由 agent 使用内置工具运行
 - **MCP 服务器** — 连接 Model Context Protocol 服务器进行动态工具注册
+
+详见 [自定义工具](/custom-tools)、[Skills](/skills) 和 [MCP 集成](/mcp-integration)。
 
 ### 浏览器自动化
 
-`browser` 工具让 agent 控制无头浏览器（Chrome/Chromium）。必须在配置中启用（`tools.browser.enabled: true`）。
+`browser` 工具让 agent 控制无头浏览器（Chrome/Chromium）。它默认以无头模式启用；设置 `tools.browser.enabled: false` 可将其关闭。
 
 **安全机制：**
 
 | 参数 | 默认值 | 配置键 | 说明 |
 |------|--------|--------|------|
 | 操作超时 | 30s | `tools.browser.action_timeout_ms` | 每次浏览器操作的最大时间 |
-| 空闲超时 | 10min | `tools.browser.idle_timeout_ms` | 空闲后自动关闭页面（0 = 禁用，负数 = 禁用） |
+| 空闲超时 | 10min | `tools.browser.idle_timeout_ms` | 空闲后自动关闭页面（0 = 默认值，负数 = 禁用） |
 | 最大页面数 | 5 | `tools.browser.max_pages` | 每租户最大打开页面数 |
 
 ## 常见问题
 
 | 问题 | 解决方案 |
 |------|----------|
-| Agent 无法使用工具 | 检查 tools_profile 和拒绝列表；验证工具是否存在于该 profile |
-| Shell 命令被阻断 | 查看拒绝模式；调整 `exec_approval` 级别 |
-| 工具结果太大 | GoClaw 自动裁剪超过 4,000 字符的结果；考虑使用更具体的查询 |
+| Agent 无法使用工具 | 检查全局 `tools.profile` 和 agent 的 `tools_config` 允许/拒绝列表；验证工具是否存在于该 profile |
+| Shell 命令被阻断 | 查看拒绝模式；调整 `shell_deny_groups` 或 `tools.execApproval` |
+| 工具结果太大 | `exec` 输出上限为 30,000 字符，且旧的大型结果会在[上下文压力](../advanced/context-pruning.md)下被裁剪；考虑使用更具体的查询 |
 
 ## 下一步
 
 - [记忆系统](./memory-system.md) — 长期记忆和搜索的工作原理
 - [多租户](/multi-tenancy) — 每用户工具访问和隔离
-- [自定义工具](/custom-tools) — 构建你自己的工具
+- [自定义工具](/custom-tools) — 添加自有工具的几种方式
 
 <!-- goclaw-source: fabe86b3 | updated: 2026-06-30 -->

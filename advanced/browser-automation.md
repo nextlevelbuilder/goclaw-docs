@@ -25,17 +25,16 @@ docker compose \
   up -d --build
 ```
 
-This starts a `zenika/alpine-chrome:124` container exposing CDP on port 9222. GoClaw connects to it automatically via the `GOCLAW_BROWSER_REMOTE_URL` environment variable, which the compose file sets to `ws://chrome:9222`.
+This starts a `chromedp/headless-shell:latest` container exposing CDP on port 9222. GoClaw connects to it automatically via the `GOCLAW_BROWSER_REMOTE_URL` environment variable, which the compose file sets to `ws://chrome:9222`.
 
 ```yaml
 # docker-compose.browser.yml (excerpt)
 services:
   chrome:
-    image: zenika/alpine-chrome:124
+    image: chromedp/headless-shell:latest
     command:
       - --no-sandbox
-      - --remote-debugging-address=0.0.0.0
-      - --remote-debugging-port=9222
+      - --headless=new
       - --remote-allow-origins=*
       - --disable-gpu
       - --disable-dev-shm-usage
@@ -43,7 +42,7 @@ services:
       - "${CHROME_CDP_PORT:-9222}:9222"
     shm_size: 2gb
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9222/json/version >/dev/null 2>&1"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9222"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -138,7 +137,7 @@ The standard workflow is:
 { "action": "screenshot", "targetId": "<id from open>", "fullPage": true }
 ```
 
-The screenshot is saved to a temp file and returned as `MEDIA:/tmp/goclaw_screenshot_*.png` — the media pipeline delivers it as an image (e.g. Telegram photo).
+The screenshot is saved in the agent's workspace and returned as `MEDIA:<workspace>/screenshots/screenshot_*.png` (a temp directory is used only when no workspace is available) — the media pipeline delivers it as an image (e.g. Telegram photo).
 
 ### Scrape Page Content
 
@@ -223,13 +222,13 @@ All three endpoints require **operator** auth (gateway token, API key, or paired
 | `GET` | `/v1/browser/cookies?agent_id=&domain=&name=&path=` | List synced cookie **metadata** (never values) |
 | `DELETE` | `/v1/browser/cookies?agent_id=&domain=&name=&path=` | Revoke synced cookies |
 
-The client only ever chooses `agent_id`. **Tenant and user are derived from the auth context**, not from the request body — a client cannot spoof another user's cookies. Sync is rejected when the auth context has no user, or when no `agent_id` is supplied.
+The client only ever chooses `agent_id`. It must be the agent's **UUID**, not its key or `default` — the browser looks cookies up by UUID, so cookies synced under any other value are never used. **Tenant and user are derived from the auth context**, not from the request body — a client cannot spoof another user's cookies. Sync is rejected when the auth context has no user, or when no `agent_id` is supplied.
 
 **Sync request body:**
 
 ```json
 {
-  "agent_id": "default",
+  "agent_id": "3f2a1b4c-0000-0000-0000-000000000000",
   "source": "chrome-selected-cookie-sync",
   "cookies": [
     {
@@ -276,7 +275,7 @@ The extension lives in the GoClaw repo at `extensions/chrome-selected-cookie-syn
    - **Gateway URL** — e.g. `http://localhost:18790`
    - **Token** — an operator token (sent as `Authorization: Bearer <token>`)
    - **User ID** — sent as the `X-GoClaw-User-Id` header
-   - **Agent ID** — e.g. `default`
+   - **Agent ID** — the agent's UUID
 4. Click **Grant access** to give the extension host permission for the current site, then **Refresh** to list the site's cookies.
 5. Check the cookies you want to share (or **Select all**), then click **Sync**. The popup confirms `Synced N cookies.`
 
@@ -289,7 +288,7 @@ Settings are saved in `chrome.storage.local`. The extension requests gateway-ori
 - **SSRF protection**: GoClaw applies SSRF filtering to tool inputs — agents cannot be trivially directed to internal network addresses.
 - **No-sandbox flag**: The Docker compose config passes `--no-sandbox` which is required inside containers. Do not use this on the host without container isolation.
 - **Shared memory**: Chrome is memory-intensive. The sidecar is configured with `shm_size: 2gb` and a 2GB memory limit. Tune this for your workload.
-- **Exposed CDP port**: By default, port 9222 is only accessible within the Docker network. Do not expose it publicly — CDP allows full browser control with no authentication.
+- **Exposed CDP port**: `docker-compose.browser.yml` publishes port 9222 on the host (change it with `CHROME_CDP_PORT`). CDP allows full browser control with no authentication, so block the port with a firewall or remove the `ports` mapping in production. GoClaw reaches Chrome over the Docker network and does not need the host port.
 
 ---
 
@@ -332,7 +331,7 @@ Returns:
 | `snapshot failed` | Page not loaded | Add a `wait` action after `open` |
 | Screenshots are blank | GPU rendering issue | Ensure `--disable-gpu` flag is set (already in compose) |
 | High memory usage | Many open tabs | Call `close` on tabs when done |
-| CDP port exposed publicly | Misconfigured ports | Remove `9222` from host port mappings in production |
+| CDP port exposed publicly | The compose file publishes `9222` on the host | Remove `9222` from host port mappings in production |
 
 ---
 

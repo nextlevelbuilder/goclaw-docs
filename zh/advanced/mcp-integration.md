@@ -6,7 +6,7 @@
 
 ## 概述
 
-MCP（Model Context Protocol）是一个开放标准，允许 AI 工具通过统一接口暴露能力。无需为每个外部服务编写自定义工具，只需将 GoClaw 指向一个 MCP 服务器，它就会自动发现并注册该服务器暴露的所有工具。
+MCP（Model Context Protocol）是一个开放标准，允许 AI 工具通过统一接口暴露能力。无需为每个外部服务构建集成，只需将 GoClaw 指向一个 MCP 服务器，它就会自动发现并注册该服务器暴露的所有工具。
 
 GoClaw 支持三种传输方式：
 
@@ -26,7 +26,7 @@ graph LR
     Registry --> Agent
 ```
 
-GoClaw 每 30 秒进行一次健康检查。只有**连续 3 次 ping 失败**后，服务器才会被标记为断开连接 — 短暂的网络抖动不会触发重连。当服务器确实宕机时，GoClaw 以指数退避方式重连（初始延迟 2 秒，最多 10 次，每次最长间隔 60 秒）。
+GoClaw 每 30 秒进行一次健康检查。只有**连续 3 次 ping 失败**后，服务器才会被标记为断开连接 — 短暂的网络抖动不会触发重连。当服务器确实宕机时，GoClaw 以指数退避方式重连（初始延迟 2 秒，每次最长间隔 60 秒）。连续 10 次尝试失败后，它会等待 5 分钟，然后开始新一轮重试。
 
 ## 注册 MCP 服务器
 
@@ -41,14 +41,14 @@ GoClaw 每 30 秒进行一次健康检查。只有**连续 3 次 ping 失败**�
       "vnstock": {
         "transport": "streamable-http",
         "url": "http://vnstock-mcp:8000/mcp",
-        "tool_prefix": "vnstock_",
+        "tool_prefix": "vnstock",
         "timeout_sec": 30
       },
       "filesystem": {
         "transport": "stdio",
         "command": "npx",
         "args": ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
-        "tool_prefix": "fs_",
+        "tool_prefix": "fs",
         "timeout_sec": 60
       }
     }
@@ -65,18 +65,23 @@ GoClaw 每 30 秒进行一次健康检查。只有**连续 3 次 ping 失败**�
 ### 方式三 — HTTP API
 
 ```bash
-curl -X POST http://localhost:8080/v1/mcp/servers \
+curl -X POST http://localhost:18790/v1/mcp/servers \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "vnstock",
     "transport": "streamable-http",
-    "url": "http://vnstock-mcp:8000/mcp",
-    "tool_prefix": "vnstock_",
+    "url": "https://mcp.example.com/mcp",
+    "tool_prefix": "vnstock",
     "timeout_sec": 30,
     "enabled": true
   }'
 ```
+
+通过 Dashboard 或 API 添加的服务器会经过验证：
+
+- **URL**（`sse` / `streamable-http`）— 解析为 loopback 或私有地址的主机会被拒绝。要使用私有网络或 Docker 网络上的服务器，请在配置文件中注册（方式一）。
+- **Command**（`stdio`）— 必须是已知的运行时，例如 `node`、`npx`、`python3`、`uvx`、`uv`、`deno`、`bun`、`go`、`java`、`dotnet`、`ruby` 或 `php`。Shell 元字符以及 `-c`、`-e`、`-r`、`--eval` 等内联代码标志会被拒绝。该检查会在参数的任意位置匹配这些标志，因此 `server-everything` 这样的包名也会被拒绝；请在配置文件中注册该服务器。
 
 ### 服务器配置字段
 
@@ -88,20 +93,22 @@ curl -X POST http://localhost:8080/v1/mcp/servers \
 | `env` | object | 进程环境变量（仅 stdio） |
 | `url` | string | 服务器 URL（仅 sse / streamable-http） |
 | `headers` | object | HTTP 请求头（仅 sse / streamable-http） |
-| `tool_prefix` | string | 该服务器所有工具名称的前缀 |
+| `tool_prefix` | string | 该服务器所有工具名称的前缀（参见[工具前缀](#工具前缀)）。默认值：服务器名称 |
 | `timeout_sec` | int | 每次调用超时（默认 60 秒） |
 | `enabled` | bool | 设为 `false` 可禁用而不删除 |
 
 ## 工具前缀
 
-两个 MCP 服务器可能都暴露了名为 `search` 的工具。GoClaw 通过在每个工具名前添加 `tool_prefix` 来避免冲突：
+两个 MCP 服务器可能都暴露了名为 `search` 的工具。GoClaw 将每个工具注册为 `mcp_<prefix>__<tool>` 来避免冲突：
 
 ```
-vnstock_   → vnstock_search, vnstock_get_price, vnstock_get_financials
-filesystem_ → filesystem_read_file, filesystem_write_file
+vnstock    → mcp_vnstock__search, mcp_vnstock__get_price, mcp_vnstock__get_financials
+filesystem → mcp_filesystem__read_file, mcp_filesystem__write_file
 ```
 
-如果未设置前缀且检测到名称冲突，GoClaw 会记录警告（`mcp.tool.name_collision`）并跳过重复工具。连接不同 provider 的服务器时务必设置前缀。
+除非前缀已以 `mcp_` 开头，否则会自动添加该部分；前缀与工具名之间用两个下划线分隔，因此 `tool_prefix` 不要以下划线结尾。如果未设置前缀，GoClaw 使用服务器名称，并将连字符替换为下划线。
+
+如果两个服务器使用相同前缀且检测到名称冲突，GoClaw 会记录警告（`mcp.tool.name_collision`）并跳过重复工具。
 
 ## 搜索模式（大量工具集）
 
@@ -119,18 +126,17 @@ filesystem_ → filesystem_read_file, filesystem_write_file
 
 ```bash
 # 授权 agent 访问服务器，仅允许特定工具
-curl -X POST http://localhost:8080/v1/mcp/grants \
+curl -X POST "http://localhost:18790/v1/mcp/servers/$SERVER_ID/grants/agent" \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "agent_id": "3f2a1b4c-...",
-    "server_id": "a1b2c3d4-...",
-    "tool_allow": ["vnstock_get_price", "vnstock_get_financials"],
+    "tool_allow": ["get_price", "get_financials"],
     "tool_deny":  []
   }'
 ```
 
-当 `tool_allow` 非空时，只有这些工具对 agent 可见。`tool_deny` 可在其余工具被允许时排除特定工具。
+当 `tool_allow` 非空时，只有这些工具对 agent 可见。`tool_deny` 可在其余工具被允许时排除特定工具。两个列表都使用 MCP 服务器自身定义的工具名称，不含 `mcp_<prefix>__` 部分。
 
 ## 按用户凭据的服务器（延迟加载）
 
@@ -142,13 +148,13 @@ curl -X POST http://localhost:8080/v1/mcp/grants \
 2. 用户会话启动时，调用 `LoadForAgent(userID)`。GoClaw 解析该用户的凭据，仅为该会话建立连接。
 3. 服务器及其工具仅在该用户的请求上下文中可用。
 
-按用户凭据的服务器不会出现在全局状态接口中，但通过用户会话访问时正常显示。
+按用户凭据的服务器在用户会话之外没有任何连接。
 
 ## 可选工具参数自动清理
 
 LLM 经常为可选参数发送空字符串或占位符值（如 `""`、`"null"`、`"none"`、`"__OMIT__"`），而不是直接省略它们。这会导致 MCP 服务器因值无效而拒绝调用（例如 UUID 字段收到空字符串）。
 
-GoClaw 在转发调用前自动移除这些值。必填字段始终原样传递，可选字段中的空值或占位符值会从调用参数中删除。
+GoClaw 在转发调用前自动移除这些值。必填字段始终原样传递，可选字段中的 `null` 或占位符值会从调用参数中删除。空字符串仅在参数类型不是 `string` 时才会被删除；string 类型参数会保留空字符串。
 
 无需配置——对所有 MCP 工具调用始终生效。
 
@@ -158,24 +164,32 @@ GoClaw 在转发调用前自动移除这些值。必填字段始终原样传递�
 
 ## 检查服务器状态
 
+列出已注册服务器的工具，以检查 GoClaw 能否连接到它：
+
 ```bash
-GET /v1/mcp/servers/status
+GET /v1/mcp/servers/{id}/tools
 ```
 
 响应：
 
 ```json
-[
-  {
-    "name": "vnstock",
-    "transport": "streamable-http",
-    "connected": true,
-    "tool_count": 12
-  }
-]
+{
+  "tools": [
+    { "name": "get_price", "description": "Get the latest price for a symbol" }
+  ]
+}
 ```
 
-`error` 字段为空时省略。
+`tools` 列表为空通常表示 GoClaw 无法连接到该服务器；请检查日志中的 `mcp.discover_tools`。如果服务器已连接，名称会包含 `mcp_<prefix>__` 部分。
+
+要测试连接设置，请将 transport 相关字段发送到测试端点：
+
+```bash
+POST /v1/mcp/servers/test
+{ "transport": "streamable-http", "url": "https://mcp.example.com/mcp" }
+```
+
+它返回 `{"success": true, "tool_count": 12}`，或返回 `"success": false` 及 `error`。要断开卡住的连接并在下次使用时重连，请调用 `POST /v1/mcp/servers/{id}/reconnect`。
 
 ## 示例
 
@@ -205,7 +219,7 @@ services:
       "vnstock": {
         "transport": "streamable-http",
         "url": "http://vnstock-mcp:8000/mcp",
-        "tool_prefix": "vnstock_",
+        "tool_prefix": "vnstock",
         "timeout_sec": 30
       }
     }
@@ -219,7 +233,7 @@ services:
 docker compose -f docker-compose.yml -f docker-compose.vnstock-mcp.yml up -d
 ```
 
-你的 agent 现在可以调用 `vnstock_get_price`、`vnstock_get_financials` 等工具了。
+你的 agent 现在可以调用 `mcp_vnstock__get_price`、`mcp_vnstock__get_financials` 等工具了。
 
 ### 本地 stdio 服务器（Python）
 
@@ -232,7 +246,7 @@ docker compose -f docker-compose.yml -f docker-compose.vnstock-mcp.yml up -d
         "command": "python3",
         "args": ["/opt/mcp/my_tools_server.py"],
         "env": { "MY_API_KEY": "secret" },
-        "tool_prefix": "mytools_"
+        "tool_prefix": "mytools"
       }
     }
   }
@@ -277,24 +291,24 @@ MCP 服务器在隔离的租户上下文中运行。Bridge 自动强制执行 te
 
 ```bash
 # 设置调用方本人的凭据
-curl -X PUT "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials" \
+curl -X PUT "http://localhost:18790/v1/mcp/servers/$SERVER_ID/user-credentials" \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"api_key":"user-specific-key"}'
 
 # 检查调用方本人的凭据状态
-curl "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials" \
+curl "http://localhost:18790/v1/mcp/servers/$SERVER_ID/user-credentials" \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 
 # 删除调用方本人的凭据
-curl -X DELETE "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials" \
+curl -X DELETE "http://localhost:18790/v1/mcp/servers/$SERVER_ID/user-credentials" \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
 仅在需要操作其他用户时使用 `?user_id=$TARGET_USER_ID`。系统管理员可以指定任意用户；tenant 管理员或 owner 仅可指定同一 tenant 内的其他用户。
 
 ```bash
-curl -X PUT "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials?user_id=$TARGET_USER_ID" \
+curl -X PUT "http://localhost:18790/v1/mcp/servers/$SERVER_ID/user-credentials?user_id=$TARGET_USER_ID" \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"api_key":"user-specific-key"}'
@@ -308,15 +322,15 @@ curl -X PUT "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials?us
 
 | 问题 | 原因 | 解决方法 |
 |---|---|---|
-| 服务器显示 `connected: false` | 网络不可达或 URL/命令错误 | 检查日志中的 `mcp.server.connect_failed`；验证 URL |
+| 服务器无法连接 | 网络不可达或 URL/命令错误 | 检查日志中的 `mcp.server.connect_failed`；验证 URL |
 | Agent 看不到工具 | 该 agent 没有访问授权 | 通过 Dashboard 或 API 添加授权 |
-| 日志中出现工具名称冲突警告 | 两个服务器暴露了相同工具名但未设置前缀 | 为一个或两个服务器设置 `tool_prefix` |
+| 日志中出现工具名称冲突警告 | 两个服务器使用相同前缀且暴露了相同工具名 | 为每个服务器设置不同的 `tool_prefix` |
 | `unsupported transport` 错误 | transport 字段拼写错误 | 使用精确的 `stdio`、`sse` 或 `streamable-http` |
 | SSE 服务器频繁重连 | 服务器未实现 `ping` | 这是正常的 — GoClaw 将 `method not found` 视为健康状态 |
 
 ## 下一步
 
-- [自定义工具](../advanced/custom-tools.md) — 无需 MCP 服务器即可构建基于 shell 的工具
-- [Skills](../advanced/skills.md) — 将可复用知识注入 agent 系统提示词
+- [自定义工具](../advanced/custom-tools.md) — 添加自有工具的其他方式
+- [Skills](../advanced/skills.md) — 为你的 agent 打包可复用知识
 
 <!-- goclaw-source: cc510d92 | 更新: 2026-08-09 -->

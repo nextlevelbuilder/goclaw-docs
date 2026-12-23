@@ -83,7 +83,7 @@ Authorization: Bearer <token>
 tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', name || ' ' || COALESCE(description, ''))) STORED
 ```
 
-`tsv` 上的 GIN 索引使得即使在大型图谱中文本查询也很快。`"john"` 或 `"project alpha"` 等查询可以跨名称和描述字段进行部分匹配。
+`tsv` 上的 GIN 索引使得即使在大型图谱中文本查询也很快。`"john"` 或 `"project alpha"` 等查询会在名称和描述字段中匹配完整单词，而非部分单词：`"john"` 不会匹配 "Johnson"。配置了 embedding provider 时，文本结果会与向量相似度搜索结合。
 
 ---
 
@@ -159,7 +159,7 @@ Content-Type: application/json
 | `query` | string | 实体名称、关键词或 `*` 列出所有（必填） |
 | `entity_type` | string | 过滤：`person`、`organization`、`project`、`product`、`technology`、`task`、`event`、`document`、`concept`、`location` |
 | `entity_id` | string | 关系遍历的起始点 |
-| `max_depth` | int | 遍历深度（默认 2，最大 3） |
+| `max_depth` | int | 遍历深度（默认 2，最大 5） |
 
 ### 三层搜索回退
 
@@ -309,14 +309,13 @@ GET /v1/agents/{agentID}/kg/graph?user_id=xxx&limit=200
 
 返回所有实体和关系，适用于图谱 UI 渲染。默认限制 200 个实体；关系上限为实体数的 3 倍。
 
-Web 仪表盘使用 **ReactFlow** 配合 **D3 Force Simulation**（`d3-force`）自动计算节点位置：
+Web 仪表盘使用 **Sigma.js**（WebGL）配合 **ForceAtlas2** 布局自动计算节点位置：
 
-- **Force layout** — `forceSimulation` 通过链接距离、电荷斥力（`forceManyBody`）、居中（`forceCenter`）和碰撞避免（`forceCollide`）计算节点位置。力参数根据节点数量自动缩放。
-- **按类型设置质量** — 每种实体类型有不同的质量（organization=8、project=6、person=4 等），枢纽实体自然居于中心。
-- **度中心性** — 当实体超过显示上限（50）时，图谱保留连接最多的枢纽节点。连接数 ≥4 的节点带有发光高亮。
-- **交互选择** — 点击节点高亮其关联边并显示标签，淡化无关边，同时打开实体详情对话框。
-- **主题支持** — 双主题调色板（暗色/亮色），每种实体类型有独立配色。切换主题仅更新颜色，不重新计算布局。
-- **性能优化** — 节点组件使用 `memo`，布局在 `setTimeout(0)` 中运行避免阻塞，边更新使用 `useTransition` 保证交互流畅。
+- **按连接数设置节点大小** — 关系越多的节点绘制得越大。
+- **节点上限** — 视图默认最多显示 2000 个实体（可选 100 到 5000）。超过上限时，图谱保留连接最多的节点。
+- **交互选择** — 点击节点高亮其邻域；双击打开实体详情对话框。
+- **搜索与过滤** — 按名称查找实体，或隐藏某些实体类型。
+- **主题支持** — 颜色适配暗色和亮色主题，每种实体类型有独立配色。
 
 ---
 
@@ -337,9 +336,23 @@ workspace_sharing:
 
 ## 写入 Memory 时自动提取
 
-当 agent 写入其 memory 文件（如 `MEMORY.md` 或 `memory/` 目录下的文件）时，GoClaw 自动触发 KG 提取。这通过 `MemoryInterceptor` 实现，它调用配置的 LLM 从新写入的文本中提取实体和关系。
+当 agent 写入其 memory 文件（如 `MEMORY.md` 或 `memory/` 目录下的文件）时，GoClaw 可以对写入的内容自动运行 KG 提取。该功能**默认关闭**。master tenant 的管理员可以在 `knowledge_graph_search` tool 设置中启用它，并选择执行提取的 provider 和 model：
 
-这意味着 agent 在学习过程中持续构建知识图谱 — 正常对话无需手动调用 `/kg/extract`。Extract API 仍可用于批量导入或外部集成。
+```bash
+PUT /v1/tools/builtin/knowledge_graph_search
+{
+  "settings": {
+    "extract_on_memory_write": true,
+    "extraction_provider": "anthropic",
+    "extraction_model": "claude-sonnet-4-5-20250929",
+    "min_confidence": 0.75
+  }
+}
+```
+
+提取通过 `MemoryInterceptor` 实现，它调用配置的 LLM 从新写入的 memory 文本中提取实体和关系。
+
+此外，GoClaw 还会从会话结束后写入的情节摘要中提取实体和关系。启用 memory 提取后，agent 在学习过程中持续构建知识图谱 — 正常对话无需手动调用 `/kg/extract`。Extract API 仍可用于批量导入或外部集成。
 
 ---
 
@@ -387,8 +400,8 @@ Agent 随后可以回答"谁在负责 Project Alpha？"这类问题，只需遍�
 | | 知识图谱 | 知识库 |
 |--|----------------|-----------------|
 | **存储内容** | 提取的实体和类型化关系 | 完整文档（笔记、规格说明、context 文件） |
-| **构建方式** | LLM 从对话中自动提取 | Agent 写入文件；VaultSyncWorker 注册 |
-| **搜索** | 实体名称 / 关系遍历 | title、path、内容的 FTS + 向量混合搜索 |
+| **构建方式** | LLM 从对话中自动提取 | Agent 写入文件；GoClaw 在写入时注册 |
+| **搜索** | 实体名称 / 关系遍历 | title、path、summary 的 FTS + 向量混合搜索 |
 | **链接** | 类型化关系边（`works_on`、`manages` 等） | Wikilink `[[target]]` 和显式引用 |
 | **范围** | 按 agent，可选在团队内共享 | 每个文档独立的 personal / team / shared 范围 |
 

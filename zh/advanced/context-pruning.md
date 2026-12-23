@@ -29,12 +29,14 @@
 
 每次 LLM 调用前，GoClaw：
 
-1. 使用 tiktoken BPE tokenizer 统计所有消息的 token 数（tiktoken 不可用时回退到 `chars / 4` 启发式方法）。
-2. 计算比率：`totalTokens / contextWindowTokens`。
-3. 如果比率低于 `softTrimRatio` — 上下文足够小，无需裁剪。
-4. **Pass 0（单结果保护）** — 任何单个工具结果超过上下文窗口 30% 时，在主裁剪阶段开始之前强制裁剪。
+1. 计算历史预算：上下文窗口减去额外开销（system prompt 和 tool schema）、输出 token 以及预留量。
+2. 使用 tiktoken BPE tokenizer 统计历史的 token 数（tiktoken 不可用时回退到 `chars / 4` 启发式方法）。
+3. 如果历史占用不超过预算的 70% — 不裁剪，无论下面的比率如何设置。
+4. 计算比率：`totalTokens / historyBudget`。
 5. 如果比率达到或超过 `softTrimRatio` — 对符合条件的工具结果进行软裁剪（Pass 1）。
 6. 软裁剪后如果比率仍达到或超过 `hardClearRatio`，且可裁剪字符数超过 `minPrunableToolChars` — 对剩余工具结果进行硬清除（Pass 2）。
+
+**缓存 TTL 门控：** 如果你显式设置了 `mode: "cache-ttl"`，且 provider 支持缓存控制（Anthropic），那么当该会话上一次裁剪距今未超过 `ttl`（默认 `5m`）时，GoClaw 会跳过裁剪。这样可以保持已缓存的 prompt 前缀不变。如果在此期间历史超出全部预算，GoClaw 会直接进行压缩。
 
 **受保护的消息：** 最后 `keepLastAssistants` 条助手消息及其后的所有工具结果永远不会被裁剪。第一条用户消息之前的消息也受保护。
 
@@ -98,8 +100,9 @@ Agent 保留足够的上下文来理解工具返回的内容，而不消耗完�
 {
   "contextPruning": {
     "mode": "cache-ttl",
+    "ttl": "5m",
     "keepLastAssistants": 3,
-    "softTrimRatio": 0.25,
+    "softTrimRatio": 0.3,
     "hardClearRatio": 0.5,
     "minPrunableToolChars": 50000,
     "softTrim": {
@@ -118,9 +121,10 @@ Agent 保留足够的上下文来理解工具返回的内容，而不消耗完�
 | 字段 | 默认值 | 描述 |
 |------|--------|------|
 | `mode` | `"cache-ttl"` *（默认启用）* | 设为 `"off"` 禁用裁剪。不设置或留空则保持默认的 `cache-ttl` 模式。 |
+| `ttl` | `"5m"` | 上次裁剪后跳过裁剪的时长，使用 Go duration 格式（`"30s"`、`"5m"`）。仅当 `mode` 显式设置为 `"cache-ttl"` 且 provider 支持缓存控制时生效。 |
 | `keepLastAssistants` | `3` | 受保护不被裁剪的最近助手轮次数。 |
-| `softTrimRatio` | `0.25` | 当上下文填满上下文窗口此比例时触发软裁剪。 |
-| `hardClearRatio` | `0.5` | 软裁剪后上下文填满此比例时触发硬清除。 |
+| `softTrimRatio` | `0.3` | 当历史占历史预算的比例达到此值时触发软裁剪。占用不超过预算的 70% 时绝不会开始裁剪，因此只有大于 `0.7` 的值才有效果。 |
+| `hardClearRatio` | `0.5` | 软裁剪后历史占预算的比例仍达到此值时触发硬清除。 |
 | `minPrunableToolChars` | `50000` | 硬清除运行前可裁剪工具结果的最小总字符数。防止在小上下文上过度清除。 |
 | `softTrim.maxChars` | `6000` | 超过此长度的工具结果符合软裁剪条件。 |
 | `softTrim.headChars` | `3000` | 裁剪后工具结果开头保留的字符数。 |
@@ -146,14 +150,14 @@ Agent 保留足够的上下文来理解工具返回的内容，而不消耗完�
 
 ### 激进模式 — 适合长时间重工具工作流
 
-提前触发并为每个工具结果保留更少上下文：
+为每个工具结果保留更少上下文，并更早清除旧结果：
 
 ```json
 {
   "contextPruning": {
     "mode": "cache-ttl",
-    "softTrimRatio": 0.2,
     "hardClearRatio": 0.4,
+    "minPrunableToolChars": 20000,
     "softTrim": {
       "maxChars": 2000,
       "headChars": 800,
@@ -219,7 +223,7 @@ session.completed 时： episodic_worker 总结 → L1 episodic 记忆
 - **最近上下文始终受保护。** 最后 `keepLastAssistants` 轮助手对话及其关联的工具结果不会被触碰。
 - **软裁剪结果仍提供信号。** Agent 看到长输出的开头和结尾，这通常包含最相关的信息（标题、摘要、最后几行）。
 - **硬清除结果可能导致重复工具调用。** 如果 agent 无法再看到工具结果，它可能重新运行工具来恢复信息。这是预期行为。
-- **上下文窗口大小很重要。** 裁剪阈值是实际模型上下文窗口的比率。配置了较大上下文窗口的 agent 裁剪会较不激进。
+- **上下文窗口大小很重要。** 裁剪阈值是历史预算的比率，而历史预算由实际模型上下文窗口推导得出。配置了较大上下文窗口的 agent 裁剪会较不激进。
 
 ---
 
@@ -227,11 +231,11 @@ session.completed 时： episodic_worker 总结 → L1 episodic 记忆
 
 **裁剪从不触发**
 
-裁剪默认启用。若其未生效，请确认 agent 配置中 `mode` 未被显式设置为 `"off"`。同时确认 agent 上已设置 `contextWindow` — 裁剪需要 token 数量来计算比率。另外，验证上下文比率是否实际达到了 `softTrimRatio`（默认 0.25）。
+裁剪默认启用。若其未生效，请确认 agent 配置中 `mode` 未被显式设置为 `"off"`。同时确认 agent 上已设置 `contextWindow` — 裁剪需要 token 数量来计算比率。最后，验证历史是否确实超过了历史预算的 70%；低于该值时裁剪不会执行任何操作。
 
 **Agent 意外地重新运行工具**
 
-硬清除完全删除工具结果内容。如果 agent 需要该内容，它会再次调用工具。降低 `hardClearRatio` 或增大 `minPrunableToolChars` 以延迟硬清除，或用 `hardClear.enabled: false` 禁用它。
+硬清除完全删除工具结果内容。如果 agent 需要该内容，它会再次调用工具。提高 `hardClearRatio` 或增大 `minPrunableToolChars` 以延迟硬清除，或用 `hardClear.enabled: false` 禁用它。
 
 **裁剪结果截断了重要内容**
 
@@ -248,10 +252,6 @@ session.completed 时： episodic_worker 总结 → L1 episodic 记忆
 ### Tiktoken BPE Token 计数
 
 GoClaw 现在使用 tiktoken BPE tokenizer 进行精确 token 计数，取代旧版 `chars / 4` 启发式方法。这对 CJK 内容（越南语和中文字符）尤为重要——启发式方法会显著低估 token 使用量。启用 tiktoken 后，所有裁剪比率都基于实际 token 数而非字符估算。
-
-### Pass 0 — 单结果保护
-
-主裁剪阶段开始前，任何超过**上下文窗口 30%** 的单个工具结果会被强制裁剪。这可处理异常大的输出（如读取大文件或超大 API 响应），即使整体上下文比率仍低于 `softTrimRatio`。裁剪结果保留 70/30 的头/尾比例。
 
 ### 媒体工具保护
 
@@ -288,7 +288,10 @@ max_tokens = clamp(input_tokens / 25, 1024, 8192)
 
 ### 压缩溢出恢复
 
-当上下文在一次压缩后仍超出预算（例如 system prompt 和 tool schema 已接近填满上下文窗口）时，GoClaw 会在返回错误之前执行一次辅助恢复扫描。此溢出恢复路径（PR #958）最多重试一次，仅在第二次扫描仍失败时才返回 `context overflow after compaction` 错误。实践中，这可防止拥有大型 tool schema 或 system prompt 的 agent 出现硬性上下文溢出失败。
+GoClaw 根据检测到溢出的时机采取不同的处理方式：
+
+- **请求之前** — 如果裁剪和压缩后历史仍超出预算（例如仅 system prompt 和 tool schema 就已接近填满上下文窗口），GoClaw 会停止本次运行。不会进行第二次压缩扫描。
+- **请求之后** — 如果 provider 报告上下文溢出，或因达到长度限制而返回空响应，GoClaw 会执行一次紧急压缩并重试。如果 provider 再次报告溢出，本次运行将以 `context overflow after compaction` 错误失败。
 
 ### 待处理消息保留（Pending-Message Preservation）
 

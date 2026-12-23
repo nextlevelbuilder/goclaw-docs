@@ -35,7 +35,7 @@ Changes happen incrementally. The agent is guided to update only when it notices
 |---|---|---|
 | `self_evolve` | Agent Settings → General tab → Self-Evolution toggle | `false` |
 
-Only shown for predefined agents. The setting is stored as `self_evolve` in `agents.other_config`.
+Only shown for predefined agents. The setting is stored in the `self_evolve` column of the `agents` table.
 
 ### What the agent can and cannot change
 
@@ -66,11 +66,10 @@ Make changes incrementally based on clear user feedback patterns.
 
 ### What it does
 
-When `skill_evolve` is enabled, GoClaw encourages agents to capture complex multi-step processes as reusable skills. The loop has three touch points:
+When `skill_evolve` is enabled, GoClaw encourages agents to capture complex multi-step processes as reusable skills. The loop has two touch points:
 
-1. **System prompt guidance** — injected at the start of every request with SHOULD/SHOULD NOT criteria
-2. **Budget nudges** — ephemeral reminders injected mid-loop at 70% and 90% of the iteration budget
-3. **Postscript suggestion** — appended to the agent's final response when enough tool calls happened; requires explicit user consent
+1. **System prompt guidance** — a short Skill Creation section injected at the start of every request
+2. **Postscript suggestion** — appended to the agent's final response when enough tool calls happened; requires explicit user consent
 
 No skill is ever created without the user replying "save as skill". Replying "skip" does nothing.
 
@@ -81,7 +80,7 @@ No skill is ever created without the user replying "save as skill". Replying "sk
 | `skill_evolve` | Agent Settings → Config tab → Skill Learning toggle | `false` |
 | `skill_nudge_interval` | Config tab → interval input | `15` |
 
-`skill_nudge_interval` is the minimum number of tool calls in a run before the postscript fires. Set to `0` to disable postscripts entirely while keeping budget nudges.
+`skill_nudge_interval` is the minimum number of tool calls in a run before the postscript fires. A value of `0` or below falls back to the default of `15`; to make postscripts rarer, set a higher number.
 
 Open agents always get `skill_evolve=false` regardless of the database setting — enforcement happens at the resolver level.
 
@@ -93,9 +92,6 @@ Admin enables skill_evolve
 System prompt includes Skill Creation guidance (every request)
         ↓
 Agent processes request (think → act → observe)
-        ↓
-  ≥70% iteration budget? → ephemeral nudge (soft suggestion)
-  ≥90% iteration budget? → ephemeral nudge (moderate urgency)
         ↓
 Agent completes task
         ↓
@@ -113,49 +109,28 @@ Agent completes task
 
 ### System prompt guidance
 
-When `skill_evolve=true` and the `skill_manage` tool is registered, GoClaw injects this block (~135 tokens per request):
+When `skill_evolve=true` and the `skill_manage` tool is registered, GoClaw injects a short section like this (~70 tokens per request):
 
 ```
-### Skill Creation (recommended after complex tasks)
+### Skill Creation
 
-After completing a complex task (5+ tool calls), consider:
-"Would this process be useful again in the future?"
-
-SHOULD create skill when:
-- Process is repeatable with different inputs
-- Multiple steps that are easy to forget
-- Domain-specific workflow others could benefit from
-
-SHOULD NOT create skill when:
-- One-time task specific to this user/context
-- Debugging or troubleshooting (too context-dependent)
-- Simple tasks (< 5 tool calls)
-- User explicitly said "skip" or declined
-
-Creating: skill_manage(action="create", content="---\nname: ...\n...")
-Improving: skill_manage(action="patch", slug="...", find="...", replace="...")
-Removing: skill_manage(action="delete", slug="...")
-
-Constraints:
-- You can only manage skills you created (not system or other users' skills)
-- Quality over quantity — one excellent skill beats five mediocre ones
-- Ask user before creating if unsure
+After complex tasks (5+ tool calls), create skills for repeatable multi-step processes.
+Skip for one-time tasks, debugging, or simple tasks. Ask user before creating.
+Use: `skill_manage(action="create|patch|delete", ...)`. Only manage your own skills.
 ```
 
 ### Budget nudges
 
-These are ephemeral user messages injected into the agent loop. They are **not** persisted to session history and fire at most once per run each.
+Budget nudges are general wrap-up notices, not part of skill learning. GoClaw sends them to **every** agent, whether or not `skill_evolve` is on. Each one is added to the conversation as a user message, is saved to session history, and fires at most once per run.
 
-**At 70% of iteration budget (~31 tokens):**
+**At 70% of iteration budget:**
 ```
-[System] You are at 70% of your iteration budget. Consider whether any
-patterns from this session would make a good skill.
+[System] You have used 70% of your iteration budget. Start wrapping up your work.
 ```
 
-**At 90% of iteration budget (~48 tokens):**
+**At 90% of iteration budget:**
 ```
-[System] You are at 90% of your iteration budget. If this session involved
-reusable patterns, consider saving them as a skill before completing.
+[System] URGENT: You are at 90% of your iteration budget. Wrap up immediately — deliver final results now.
 ```
 
 ### Postscript suggestion
@@ -238,7 +213,7 @@ skill_manage(
 
 ### publish_skill tool
 
-`publish_skill` is an alternative path that registers an entire local directory as a skill. It is always available as a built-in tool toggle (not gated by `skill_evolve`).
+`publish_skill` is an alternative path that registers an entire local directory as a skill. It is a built-in tool toggle and is not gated by `skill_evolve`. Neither `publish_skill` nor `skill_manage` is available in the Lite edition.
 
 ```
 publish_skill(path="./skills/my-skill")
@@ -252,7 +227,7 @@ The directory must contain a `SKILL.md` with a `name` in frontmatter. The skill 
 |---|---|---|
 | Input | Content string | Directory path |
 | Files | SKILL.md plus direct text companion files (`files=...`); patch copies existing companions forward | Entire directory (scripts, assets, etc.) |
-| Gated by | `skill_evolve` config | Built-in tool toggle (always available) |
+| Gated by | `skill_evolve` config | Built-in tool toggle (Standard edition) |
 | Guidance | Injected via skill_evolve prompt | Uses `skill-creator` core skill |
 | Auto-grant | Yes | Yes |
 
@@ -283,11 +258,11 @@ Three-layer ownership check across all mutation paths:
 
 | Layer | Check |
 |---|---|
-| `skill_manage` tool | `GetSkillOwnerIDBySlug(slug)` before patch/delete |
-| HTTP API | `GetSkillOwnerID(uuid)` + admin role bypass |
+| `skill_manage` tool | `GetSkillOwnerIDBySlug(slug)` or the agent's `can_manage` grant before patch/delete |
+| HTTP API | Admin role required for every skill write |
 | WebSocket gateway | `skillOwnerGetter` interface + admin role bypass |
 
-Agents can only modify skills they created. Admins can bypass ownership checks. System skills (`is_system=true`) cannot be modified through any path.
+Skills are owned by the user they were created for, not by the agent. An agent can patch or delete a skill when it runs for the owner or when it has a `can_manage` grant on that skill. Creating or publishing a skill gives the calling agent a `can_manage` grant automatically. Admins can bypass ownership checks. System skills (`is_system=true`) cannot be modified through any path.
 
 ### Layer 3 — System Skill Guard
 
@@ -297,7 +272,7 @@ System skills are always read-only. Any attempt to patch or delete a skill with 
 
 | Protection | Detail |
 |---|---|
-| Symlink detection | `filepath.WalkDir` checks for symlinks — rejects any |
+| Symlink handling | Symlinks are skipped when skill files are copied |
 | Path traversal | Rejects paths containing `..` segments |
 | SKILL.md size limit | 100 KB max |
 | Companion files size limit | 20 MB max total (scripts, assets) |
@@ -329,13 +304,13 @@ Concurrent version creation for the same skill is serialized via `pg_advisory_xa
 | Component | When active | Approx tokens | Persisted? |
 |---|---|---|---|
 | Self-evolve section | `self_evolve=true` | ~95 | Every request |
-| Skill creation guidance | `skill_evolve=true` | ~135 | Every request |
+| Skill creation guidance | `skill_evolve=true` | ~70 | Every request |
 | `skill_manage` tool definition | `skill_evolve=true` | ~290 | Every request |
-| Budget nudge 70% | iter ≥ 70% of max | ~31 | No (ephemeral) |
-| Budget nudge 90% | iter ≥ 90% of max | ~48 | No (ephemeral) |
+| Budget nudge 70% | iter ≥ 70% of max (all agents) | ~20 | Yes |
+| Budget nudge 90% | iter ≥ 90% of max (all agents) | ~25 | Yes |
 | Postscript | toolCalls ≥ interval | ~35 | Yes |
 
-Maximum overhead per run with both features enabled: ~305 tokens for skill learning (~1.5% of a 128K context). When both are disabled (the default), zero token overhead.
+With both features enabled, the overhead is about 455 tokens per request plus the postscript. When both are disabled (the default), neither feature adds any tokens.
 
 ---
 
@@ -348,67 +323,74 @@ v3 adds automated, metrics-driven evolution for predefined agents. This operates
 ```
 Metrics collected during agent runs (7-day rolling window)
     ↓
-SuggestionEngine.Analyze() — runs daily via cron
-    ├─ LowRetrievalUsageRule  (avg recall < threshold)
-    ├─ ToolFailureRule         (single tool failure rate > 20%)
-    └─ RepeatedToolRule        (tool called 5+ consecutive times)
+SuggestionEngine.Analyze() — runs four times a day
+    ├─ LowRetrievalUsageRule  (usage rate < 0.2 over 50+ queries)
+    ├─ ToolFailureRule         (success rate < 10% over 20+ calls)
+    └─ RepeatedToolRule        (100+ calls in 7 days, success rate > 50%)
     ↓
 Suggestion created with status "pending"
     ↓
-Admin reviews → approve / reject / rollback
+Admin reviews → approve / reject
 ```
 
 ### Metric Types
 
 | Type | What is tracked | Examples |
 |------|----------------|---------|
-| `tool` | Per-tool performance | invocation_count, success_rate, failure_count, avg_duration_ms |
-| `retrieval` | Knowledge retrieval quality | recall_rate, precision, relevance_score |
-| `feedback` | User satisfaction signals | rating, sentiment, effectiveness_score |
+| `tool` | Per-tool performance | call_count, success_rate, avg_duration_ms |
+| `retrieval` | Knowledge retrieval quality | query_count, usage_rate, avg_score |
 
-Metrics aggregate over 7-day rolling windows. At least 100 data points are required before a suggestion can be auto-applied (configurable via `min_data_points` guardrail).
+Metrics aggregate over 7-day rolling windows. At least 100 retrieval data points are required before a `threshold` suggestion can be applied.
 
 ### Suggestion Types
 
 | Type | Trigger | Recommendation |
 |------|---------|----------------|
-| `low_retrieval_usage` | Avg recall below threshold for 7 days | Lower `retrieval_threshold` by ≤ 0.1 |
-| `tool_failure` | Single tool failure rate > 20% | Review tool config or add fallback |
-| `repeated_tool` | Same tool called 5+ consecutive times | Extract workflow as a skill |
+| `threshold` | Less than 20% of retrieved results are used in replies, over at least 50 queries | Raise `retrieval_threshold` by 0.1 |
+| `tool_order` | A tool succeeds in fewer than 10% of at least 20 calls | Disable or fix the tool |
+| `skill_add` | A tool is called more than 100 times in 7 days with a success rate above 50% | Extract the workflow as a skill |
 
-Only one pending suggestion of each type per agent exists at a time (duplicate prevention).
+Only one pending suggestion of each type exists per agent and tool (or retrieval source) at a time (duplicate prevention).
+
+What approving a suggestion does depends on its type:
+
+- **`threshold`** — writes the new `retrieval_threshold` to the agent's `other_config`. Retrieval does not read this value yet, so search results do not change.
+- **`tool_order`** — disables the tool for the **whole tenant**, not just for this agent.
+- **`skill_add`** — creates a skill from the suggested draft.
 
 ### Auto-Adapt Guardrails
 
-Suggestions can be auto-applied when approved. Guardrails prevent runaway parameter changes:
+A `threshold` suggestion is applied when you approve it. Built-in guardrails prevent runaway parameter changes. They always use these values and cannot be configured:
 
 | Guardrail | Default | Purpose |
 |-----------|---------|---------|
 | `max_delta_per_cycle` | 0.1 | Max parameter change per apply cycle |
 | `min_data_points` | 100 | Minimum metrics required before applying |
-| `rollback_on_drop_pct` | 20.0 | Auto-rollback if quality drops >20% after apply |
+| `rollback_on_drop_pct` | 20.0 | Auto-rollback if the usage rate drops >20% after apply (checked weekly, Sundays at 03:00) |
 | `locked_params` | `[]` | Parameters that cannot be auto-changed |
 
 Baseline parameter values are stored in the suggestion's `parameters._baseline` field for rollback.
 
 ### Evolution Cron
 
-Analysis runs on a configurable schedule (default: daily at 02:00). Set via `evolution_cron_schedule` in agent config:
+Analysis runs 1 minute after the gateway starts, then every day at 03:00, 09:00, 15:00, and 21:00 server time. The schedule is not configurable.
 
-```json
-{
-  "evolution_enabled": true,
-  "evolution_cron_schedule": "every day at 02:00",
-  "evolution_guardrails": {
-    "max_delta_per_cycle": 0.1,
-    "min_data_points": 100,
-    "rollback_on_drop_pct": 20.0,
-    "locked_params": []
-  }
-}
+Two per-agent flags control it. Both are off by default, and both must be on for suggestions to appear:
+
+| Flag | What it does |
+|------|--------------|
+| `self_evolution_metrics` | Collect tool and retrieval metrics |
+| `self_evolution_suggestions` | Analyze the metrics and create suggestions |
+
+```bash
+# AGENT_ID is the agent's UUID
+curl -X PATCH "http://localhost:18790/v1/agents/$AGENT_ID/v3-flags" \
+  -H "Authorization: Bearer $GOCLAW_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"self_evolution_metrics": true, "self_evolution_suggestions": true}'
 ```
 
-Set `evolution_enabled: false` to disable all metrics collection for an agent.
+Set `self_evolution_metrics` to `false` to stop metrics collection for an agent.
 
 ### HTTP API
 
@@ -416,9 +398,9 @@ Set `evolution_enabled: false` to disable all metrics collection for an agent.
 |--------|------|-------------|
 | `GET` | `/v1/agents/{id}/evolution/metrics` | Query/aggregate metrics |
 | `GET` | `/v1/agents/{id}/evolution/suggestions` | List suggestions |
-| `PATCH` | `/v1/agents/{id}/evolution/suggestions/{sid}` | Approve / reject / rollback |
+| `PATCH` | `/v1/agents/{id}/evolution/suggestions/{sid}` | Set `status` to `approved`, `rejected`, or `rolled_back` |
 
-WebSocket equivalents: `agent.evolution.metrics`, `agent.evolution.suggestions`, `agent.evolution.apply`, `agent.evolution.rollback`.
+Setting `rolled_back` only changes the suggestion's status; it does not restore the previous values. To undo an applied change, edit the agent or tool setting yourself. There are no WebSocket equivalents.
 
 ---
 
@@ -447,7 +429,7 @@ Usage is recorded automatically as agents use skills — there is **no public us
 
 | Field | Values | Notes |
 |---|---|---|
-| Settings `mode` | `suggest_only` (default), `auto_analyze` | No automatic *patching* happens in v1 — `auto_analyze` only generates suggestions automatically |
+| Settings `mode` | `suggest_only` (default), `auto_analyze` | The mode is stored but does not change behavior yet: `auto_analyze` generates no suggestions, and nothing is patched automatically |
 | Usage `status` | `started`, `succeeded`, `failed`, `abandoned` | Recorded per skill invocation |
 | Suggestion `status` | `pending`, `approved`, `rejected`, `applied` | Lifecycle of an improvement suggestion |
 
@@ -491,7 +473,7 @@ The matching CLI commands are `goclaw skills evolve`, `goclaw skills metrics`, `
 | Self-Evolution toggle not visible | Agent is not predefined type | Self-evolution is only for predefined agents |
 | Skill not saved after postscript | User did not reply "save as skill" | Postscript requires explicit consent — reply with exact phrase |
 | `skill_manage` not available to agent | `skill_evolve=false` or agent is open type | Enable `skill_evolve` in Config tab; verify agent is predefined |
-| Patch fails with "not owner" | Agent trying to patch another agent's skill | Each agent can only modify skills it created |
+| Patch fails with "not owner" | The skill belongs to another user and the agent has no `can_manage` grant | Grant the agent `can_manage` on the skill, or patch it as the owner |
 | Patch fails with "system skill" | Attempting to modify a built-in system skill | System skills are always read-only |
 | Skill content rejected | Content matched a security rule in guard.go | Remove the flagged pattern; see Layer 1 categories above |
 | Companion file rejected by `skill_manage` | Path uses `..`, an absolute/Windows path, a dotfile, or a system artifact; or the file exceeds 2 MB | Use a clean relative path under the skill root and keep each text file under 2 MB |

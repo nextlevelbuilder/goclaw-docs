@@ -2,20 +2,20 @@
 
 # Skills
 
-> Đóng gói kiến thức tái sử dụng vào file Markdown và tự động inject vào context của bất kỳ agent nào.
+> Đóng gói kiến thức tái sử dụng vào file Markdown để agent tự tìm và đọc khi tác vụ cần đến.
 
 ## Tổng quan
 
-Một skill là một thư mục chứa file `SKILL.md`. Khi agent chạy, GoClaw đọc các file skill trong phạm vi và inject nội dung vào system prompt dưới phần `## Available Skills`. Agent sau đó sử dụng kiến thức đó mà không cần bạn lặp lại trong mỗi cuộc hội thoại.
+Một skill là một thư mục chứa file `SKILL.md`. Khi agent chạy, GoClaw thêm danh sách `<available_skills>` vào system prompt với tên, mô tả (tối đa 200 ký tự) và vị trí file của mỗi skill mà agent có quyền truy cập. Agent đọc toàn bộ `SKILL.md` bằng `read_file` khi một skill khớp với tác vụ, nên bạn không cần lặp lại kiến thức đó trong mỗi cuộc hội thoại.
 
-Skills hữu ích để mã hóa các quy trình lặp lại, hướng dẫn sử dụng tool, kiến thức domain, hoặc quy ước code mà agent nên luôn tuân theo.
+Skills hữu ích để mã hóa các quy trình lặp lại, hướng dẫn sử dụng tool, kiến thức domain, hoặc quy ước code mà agent nên tuân theo cho một loại tác vụ nhất định. Hãy viết `description` rõ ràng: đó là căn cứ để agent quyết định có đọc skill hay không.
 
 ## Định dạng SKILL.md
 
 Mỗi skill nằm trong thư mục riêng. Tên thư mục là **slug** của skill — định danh duy nhất dùng cho lọc và tìm kiếm.
 
 ```
-~/.goclaw/skills/
+~/.goclaw/data/skills/
 └── code-reviewer/
     └── SKILL.md
 ```
@@ -39,7 +39,7 @@ Use `{baseDir}` to reference files alongside this SKILL.md:
 - Checklist: {baseDir}/review-checklist.md
 ```
 
-Placeholder `{baseDir}` được thay thế lúc tải bằng đường dẫn tuyệt đối đến thư mục skill, để bạn có thể tham chiếu các file đi kèm.
+Placeholder `{baseDir}` đại diện cho thư mục skill. Nó được thay bằng đường dẫn tuyệt đối khi skill được kích hoạt bằng slash command. Khi agent mở `SKILL.md` bằng `read_file`, agent thấy placeholder đúng như đã viết.
 
 > **Multiline block**: YAML frontmatter hỗ trợ chuỗi nhiều dòng cho `description` bằng ký hiệu `|`. Hữu ích khi mô tả skill dài mà không bị giới hạn dòng YAML.
 
@@ -59,24 +59,28 @@ GoClaw tải skill từ sáu vị trí theo thứ tự ưu tiên. Skill ở vị
 | 1 (cao nhất) | `<workspace>/skills/` | `workspace` |
 | 2 | `<workspace>/.agents/skills/` | `agents-project` |
 | 3 | `~/.agents/skills/` | `agents-personal` |
-| 4 | `~/.goclaw/skills/` | `global` |
-| 5 | `~/.goclaw/skills-store/` (DB-seeded, versioned) | `managed` |
+| 4 | `~/.goclaw/data/skills/` (hoặc `GOCLAW_SKILLS_DIR`) | `global` |
+| 5 | `~/.goclaw/data/skills-store/` (DB-seeded, versioned) | `managed` |
 | 6 (thấp nhất) | Tích hợp sẵn (đóng gói với binary) | `builtin` |
 
-Skills upload qua Dashboard được lưu trong `~/.goclaw/skills-store/` theo cấu trúc thư mục có phiên bản (`<slug>/<version>/SKILL.md`). Chúng hoạt động ở mức `managed` — cao hơn builtin nhưng thấp hơn bốn tầng file-system. Loader luôn phục vụ phiên bản có số cao nhất cho mỗi slug.
+Cả hai đường dẫn `~/.goclaw/data` đều theo thư mục dữ liệu (`GOCLAW_DATA_DIR`); trong Docker image, thư mục này là `/app/data`. Docker image cũng đặt `GOCLAW_SKILLS_DIR`: `/app/data/skills` với `docker-compose.yml` đi kèm, ngược lại là `/app/skills`.
 
-**Ví dụ về precedence:** nếu bạn có skill `code-reviewer` cả trong `~/.goclaw/skills/` và `<workspace>/skills/`, phiên bản workspace sẽ thắng.
+Skills upload qua Dashboard được lưu trong `~/.goclaw/data/skills-store/` theo cấu trúc thư mục có phiên bản (`<slug>/<version>/SKILL.md`). Chúng hoạt động ở mức `managed` — cao hơn builtin nhưng thấp hơn bốn tầng file-system. Loader luôn phục vụ phiên bản có số cao nhất cho mỗi slug.
+
+**Ví dụ về precedence:** nếu bạn có skill `code-reviewer` cả trong `~/.goclaw/data/skills/` và `<workspace>/skills/`, phiên bản workspace sẽ thắng.
 
 ## Hot Reload
 
 GoClaw theo dõi tất cả thư mục skill bằng `fsnotify`. Khi bạn tạo, sửa, hoặc xóa `SKILL.md`, thay đổi được áp dụng trong vòng 500ms — không cần khởi động lại. Watcher tăng bộ đếm version nội bộ; agent so sánh version cache của mình trên mỗi request và reload skill nếu bộ đếm thay đổi.
 
 ```
-# Đặt skill mới vào — agent tự nhận trên request tiếp theo
-mkdir ~/.goclaw/skills/my-new-skill
-echo "---\nname: My Skill\ndescription: Does something useful.\n---\n\n## Instructions\n..." \
-  > ~/.goclaw/skills/my-new-skill/SKILL.md
+# Đặt skill mới vào — không cần khởi động lại
+mkdir -p ~/.goclaw/data/skills/my-new-skill
+printf -- '---\nname: My Skill\ndescription: Does something useful.\n---\n\n## Instructions\n...\n' \
+  > ~/.goclaw/data/skills/my-new-skill/SKILL.md
 ```
+
+> **Skill chỉ tồn tại trên đĩa không được liệt kê trong system prompt.** Prompt chỉ liệt kê các skill đã đăng ký trong database mà agent có quyền truy cập. Agent vẫn có thể tìm tới skill chỉ có trên đĩa qua `skill_search`, hoặc bạn có thể kích hoạt nó bằng slash command. Để skill được liệt kê trong prompt, hãy upload qua Dashboard và cấp quyền cho agent.
 
 ## Kích hoạt bằng Slash Command
 
@@ -145,10 +149,10 @@ skills-bundle.zip
         └── metadata.json
 ```
 
-Skills được upload lưu trong cấu trúc thư mục có version dưới thư mục skills được quản lý (`~/.goclaw/skills-store/` theo mặc định):
+Skills được upload lưu trong cấu trúc thư mục có version dưới thư mục skills được quản lý (`~/.goclaw/data/skills-store/` theo mặc định):
 
 ```
-~/.goclaw/skills-store/<slug>/<version>/SKILL.md
+~/.goclaw/data/skills-store/<slug>/<version>/SKILL.md
 ```
 
 Metadata (tên, mô tả, visibility, grants) lưu trong PostgreSQL; nội dung file lưu trên đĩa. GoClaw luôn phục vụ version có số cao nhất. Các version cũ được giữ để rollback.
@@ -157,7 +161,7 @@ Skills được upload qua Dashboard mặc định có visibility **internal** �
 
 ### Giới hạn Kích thước Upload
 
-Việc upload ZIP skill (qua Dashboard và `POST /v1/skills/import`) bị giới hạn bởi một mức kích thước cấu hình được. Mặc định là **20 MB**, và giá trị hiệu lực luôn được kẹp trong khoảng **1–500 MB**.
+Việc upload ZIP skill (qua Dashboard và `POST /v1/skills/upload`) bị giới hạn bởi một mức kích thước cấu hình được. Mặc định là **20 MB**, và giá trị hiệu lực luôn được kẹp trong khoảng **1–500 MB**.
 
 Giới hạn được giải quyết theo thứ tự ưu tiên sau (cao nhất trước):
 
@@ -179,18 +183,26 @@ max_upload_size_mb: 100
 export GOCLAW_SKILLS_MAX_UPLOAD_SIZE_MB=128
 ```
 
-Các upload vượt quá giới hạn đã giải quyết sẽ bị từ chối với lỗi kiểu `skill ZIP size 42.0 MB exceeds 20 MB limit`.
+Các upload vượt quá giới hạn đã giải quyết sẽ bị từ chối với lỗi kiểu `skill ZIP size 42.0 MB exceeds 20 MB limit`. Giới hạn này không áp dụng cho `POST /v1/skills/import`, endpoint này có giới hạn cố định 500 MB.
 
 ## Import qua API
 
-Endpoint `POST /v1/skills/import` chấp nhận cùng định dạng ZIP như upload trên Dashboard và hỗ trợ cả archive một skill lẫn nhiều skill.
+Endpoint `POST /v1/skills/import` chấp nhận archive **`tar.gz`** do [export skill](#export--tải-xuống-có-chọn-lọc) tạo ra: mỗi skill một thư mục `skills/<slug>/`, mỗi thư mục có `metadata.json` và `SKILL.md`, cùng `grants.jsonl` tùy chọn. Endpoint không chấp nhận file ZIP.
+
+Import có các giới hạn sau:
+
+- Chỉ `SKILL.md` được import. Các file đi kèm như script và tài liệu tham khảo bị bỏ.
+- Skill có slug đã tồn tại sẽ bị bỏ qua; chỉ các grant của nó được áp dụng.
+- Skill được import sẽ được đăng ký trong database, nhưng file của nó được ghi bên ngoài cấu trúc thư mục có version, nên agent không tải được.
+
+Để chuyển skill hoạt động được giữa các gateway, hãy export với `format=zip` rồi upload file ZIP trong Dashboard.
 
 **Import thông thường (JSON response):**
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/import \
+curl -X POST http://localhost:18790/v1/skills/import \
   -H "Authorization: Bearer $TOKEN" \
-  -F "file=@skills-bundle.zip"
+  -F "file=@skills-export.tar.gz"
 ```
 
 Trả về JSON `SkillsImportSummary`:
@@ -206,10 +218,10 @@ Trả về JSON `SkillsImportSummary`:
 **Import streaming với SSE progress (`?stream=true`):**
 
 ```bash
-curl -X POST "http://localhost:8080/v1/skills/import?stream=true" \
+curl -X POST "http://localhost:18790/v1/skills/import?stream=true" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Accept: text/event-stream" \
-  -F "file=@skills-bundle.zip"
+  -F "file=@skills-export.tar.gz"
 ```
 
 Với `?stream=true`, server gửi Server-Sent Events (SSE) khi xử lý từng skill:
@@ -231,33 +243,33 @@ data: {"skills_imported":2,"skills_skipped":0,"grants_applied":3}
 
 ## Export & Tải Xuống Có Chọn Lọc
 
-Bạn có thể export skill thành archive ZIP — toàn bộ skill hoặc một tập con tự chọn — từ Dashboard hoặc API.
+Bạn có thể export skill thành archive `tar.gz` (mặc định của API) hoặc ZIP — toàn bộ skill hoặc một tập con tự chọn — từ Dashboard hoặc API.
 
 **Xem trước trước khi build** — `GET /v1/skills/export/preview` trả về số lượng *sẽ* được export mà không build archive, để UI hiển thị "N skill, M sẽ được bao gồm" trước khi bạn xác nhận:
 
 ```bash
-curl "http://localhost:8080/v1/skills/export/preview" \
+curl "http://localhost:18790/v1/skills/export/preview" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-**Export skill đã chọn** — truyền các skill ID cụ thể để chỉ export những skill đó, cùng cờ tùy chọn `include_system` để bao gồm skill bundled/system:
+**Export skill đã chọn** — truyền các skill ID cụ thể để chỉ export những skill đó, cùng cờ tùy chọn `include_system` để bao gồm skill bundled/system và `format` (`tar.gz` hoặc `zip`):
 
 ```bash
 # Export hai skill cụ thể, loại trừ system skill
-curl "http://localhost:8080/v1/skills/export?ids=SKILL_ID_1,SKILL_ID_2&include_system=false" \
+curl "http://localhost:18790/v1/skills/export?ids=SKILL_ID_1,SKILL_ID_2&include_system=false&format=zip" \
   -H "Authorization: Bearer $TOKEN" -o skills-export.zip
 ```
 
-Với export lớn, server có thể build archive bất đồng bộ và stream Server-Sent Events trong quá trình. Khi hoàn tất, server trả về `download_url` trỏ tới endpoint token dùng một lần:
+Với export lớn, thêm `stream=true` vào request export. Khi đó server build archive trước và stream Server-Sent Events trong quá trình. Khi hoàn tất, server trả về `download_url` trỏ tới endpoint token dùng một lần:
 
 ```
 event: complete
-data: {"download_url":"/v1/export/download/TOKEN"}
+data: {"download_url":"/v1/export/download/TOKEN","file_name":"goclaw-skills-export-20260101-1200.zip"}
 ```
 
 ```bash
 # Tải archive đã build bằng token trả về
-curl "http://localhost:8080/v1/export/download/TOKEN" \
+curl "http://localhost:18790/v1/export/download/TOKEN" \
   -H "Authorization: Bearer $TOKEN" -o skills-export.zip
 ```
 
@@ -265,24 +277,24 @@ curl "http://localhost:8080/v1/export/download/TOKEN" \
 
 ## Access Mode & Effective Access
 
-Ngoài các mức visibility, mỗi skill còn có **access mode** kiểm soát mức độ tiếp cận rộng rãi. Admin đọc và thiết lập qua các endpoint access:
+**Access mode** của skill chính là [mức visibility](#các-mức-visibility) của nó: cùng một cài đặt, kiểm soát mức độ tiếp cận rộng rãi của skill. Admin đọc và thiết lập qua các endpoint access:
 
 | Method | Path | Mô tả |
 |---|---|---|
-| `GET` | `/v1/skills/{id}/access` | Hiển thị access mode và grants của skill |
-| `PATCH` | `/v1/skills/{id}/access` | Thiết lập access mode (`private`, `internal`, hoặc `public`) |
+| `GET` | `/v1/skills/{id}/access` | Hiển thị visibility và grants của skill |
+| `PATCH` | `/v1/skills/{id}/access` | Thiết lập access mode bằng `mode` hoặc `visibility` (`private`, `internal`, hoặc `public`) |
 | `GET` | `/v1/skills/{id}/access/effective` | Giải thích access hiệu lực cho một skill, theo agent và user |
 | `GET` | `/v1/skills/access/effective` | Giải thích access hiệu lực trên tất cả skill cho một agent và user |
 
 ```bash
 # Đặt access mode của skill thành internal
-curl -X PATCH "http://localhost:8080/v1/skills/{id}/access" \
+curl -X PATCH "http://localhost:18790/v1/skills/{id}/access" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"access_mode": "internal"}'
+  -d '{"mode": "internal"}'
 
 # Giải thích vì sao một agent/user tiếp cận được hoặc không tiếp cận được skill
-curl "http://localhost:8080/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&user_id=user@example.com" \
+curl "http://localhost:18790/v1/skills/{id}/access/effective?agent_id=AGENT_UUID&user_id=user@example.com" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -299,9 +311,11 @@ Ngoài rescan toàn gateway, bạn có thể kiểm tra và quản lý dependenc
 
 ## Môi trường Runtime
 
-Các skill dùng Python hoặc Node.js chạy trong Docker container với các package được cài sẵn.
+Các skill dùng Python hoặc Node.js chạy bên trong Docker container của GoClaw. Runtime và package có sẵn tùy thuộc vào biến thể image.
 
 ### Package Được Cài Sẵn
+
+Biến thể image `full` (build với `ENABLE_FULL_SKILLS=true`) có mọi thứ mà các bundled skill cần:
 
 | Loại | Package |
 |---|---|
@@ -309,9 +323,11 @@ Các skill dùng Python hoặc Node.js chạy trong Docker container với các 
 | Node.js (global npm) | `docx`, `pptxgenjs` |
 | System tools | `python3`, `nodejs`, `pandoc`, `gh` (GitHub CLI) |
 
+Image mặc định `latest` chỉ có `python3`, `pip` và `edge-tts`; không có Node.js, `pandoc` hay `gh`. Biến thể `base` không có runtime nào. Cài những gì còn thiếu từ trang **Packages** của Dashboard, hoặc chuyển sang biến thể `full`.
+
 ### Thư mục Runtime Có Thể Ghi
 
-Container root filesystem là read-only. Agent cài thêm package vào các thư mục được backed bởi volume:
+GoClaw chạy bằng user không đặc quyền `goclaw`, nên agent không thể ghi vào đường dẫn hệ thống. Các package bổ sung được cài vào các thư mục ghi được, backed bởi volume:
 
 ```
 /app/data/.runtime/
@@ -326,21 +342,24 @@ Package cài lúc runtime tồn tại qua các tool call trong cùng vòng đờ
 
 | Ràng buộc | Chi tiết |
 |---|---|
-| `read_only: true` | Rootfs container bất biến; chỉ volume mới có thể ghi |
+| User không đặc quyền | Tiến trình gateway chạy bằng `goclaw` (UID 1000), không phải root |
 | `/tmp` là `noexec` | Không thể thực thi binary từ tmpfs |
-| `cap_drop: ALL` | Không leo thang đặc quyền |
+| `cap_drop: ALL` | Bỏ tất cả capability, rồi chỉ thêm lại `SETUID`, `SETGID` và `CHOWN` cho entrypoint |
+| `no-new-privileges` | Không leo thang đặc quyền qua binary setuid |
 | Exec deny patterns | Chặn `curl \| sh`, reverse shell, crypto miner |
 | `.goclaw/` bị chặn | Exec tool chặn truy cập `.goclaw/` trừ `.goclaw/skills-store/` |
 
 ### Agent Có thể / Không thể Làm Gì
 
-Agent **có thể**: chạy script Python/Node, cài package qua `pip3 install` hoặc `npm install -g`, truy cập file trong `/app/workspace/` — bao gồm `.uploads/` cho các file mà user hiện tại upload và `.media/` cho các tham chiếu media cũ.
+Agent **có thể**: chạy script Python/Node (khi image có runtime), yêu cầu cài package qua `pip3 install` hoặc `npm install -g`, truy cập file trong `/app/workspace/` — bao gồm `.uploads/` cho các file mà user hiện tại upload và `.media/` cho các tham chiếu media cũ.
+
+Mặc định, mỗi lệnh cài package chờ tối đa 2 phút để admin phê duyệt. Xem [Tools Overview](/tools-overview) về deny group `package_install`.
 
 Agent **không thể**: ghi vào system path, thực thi binary từ `/tmp`, chạy shell pattern bị chặn.
 
 ## Skills Tích hợp Sẵn (Bundled Skills)
 
-GoClaw đóng gói bảy core skill bên trong Docker image tại `/app/bundled-skills/`. Chúng có ưu tiên thấp nhất — skill do user upload sẽ ghi đè bằng slug.
+GoClaw đóng gói bảy core skill bên trong Docker image tại `/app/bundled-skills/`. Chúng có ưu tiên thấp nhất — skill có cùng slug ở một trong bốn tầng file-system sẽ ghi đè chúng. Bạn không thể upload skill dùng slug của bundled skill; upload bị từ chối với `409`.
 
 | Skill | Mục đích |
 |---|---|
@@ -425,14 +444,14 @@ Skill được lưu với visibility `private` và tự động cấp quyền ch
 
 ## Cấp quyền Skill cho Agent (Managed Mode)
 
-Skill được publish qua `publish_skill` mặc định có visibility **private**. Skill được upload qua Dashboard mặc định có visibility **internal**. Dù cách nào, bạn phải **grant** (cấp quyền) skill cho agent trước khi nó được inject vào context của agent đó.
+Skill được publish qua `publish_skill` mặc định có visibility **private**. Skill được upload qua Dashboard mặc định có visibility **internal**. Dù cách nào, bạn phải **grant** (cấp quyền) skill cho agent trước khi nó xuất hiện trong danh sách skill của agent đó.
 
 ### Qua Dashboard
 
 1. Vào **Skills** ở sidebar
 2. Click vào skill bạn muốn cấp quyền
 3. Trong phần **Agent Grants**, chọn agent và click **Grant**
-4. Skill sẽ được inject vào context của agent đó từ request tiếp theo
+4. Skill sẽ xuất hiện trong danh sách skill của agent đó từ request tiếp theo
 
 Để thu hồi quyền, tắt toggle của agent trong danh sách grants.
 
@@ -441,7 +460,7 @@ Skill được publish qua `publish_skill` mặc định có visibility **privat
 Cấp quyền skill cho agent:
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"agent_id": "AGENT_UUID", "version": 1}'
@@ -450,7 +469,7 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
 Để cấp kèm quyền quản lý (xem [Agent-Manage Grants](#agent-manage-grants) bên dưới), thêm `"can_manage": true`:
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"agent_id": "AGENT_UUID", "version": 1, "can_manage": true}'
@@ -459,7 +478,7 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/agent \
 Liệt kê tất cả agent grant cho một skill:
 
 ```bash
-curl http://localhost:8080/v1/skills/{id}/grants/agent \
+curl http://localhost:18790/v1/skills/{id}/grants/agent \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -483,14 +502,14 @@ Response:
 Thu hồi quyền agent:
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/skills/{id}/grants/agent/{agent_id} \
+curl -X DELETE http://localhost:18790/v1/skills/{id}/grants/agent/{agent_id} \
   -H "Authorization: Bearer $TOKEN"
 ```
 
 Cấp quyền skill cho user cụ thể (để skill xuất hiện trong session của user đó):
 
 ```bash
-curl -X POST http://localhost:8080/v1/skills/{id}/grants/user \
+curl -X POST http://localhost:18790/v1/skills/{id}/grants/user \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"user_id": "user@example.com"}'
@@ -499,18 +518,19 @@ curl -X POST http://localhost:8080/v1/skills/{id}/grants/user \
 Thu hồi quyền user:
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/skills/{id}/grants/user/{user_id} \
+curl -X DELETE http://localhost:18790/v1/skills/{id}/grants/user/{user_id} \
   -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Agent-Manage Grants
 
-Mặc định, chỉ chủ sở hữu skill và tenant admin mới có thể chỉnh sửa hoặc xóa skill. Cờ `can_manage` trên `skill_agent_grants` cho phép ủy quyền đó cho một agent cụ thể mà không cần nâng cấp lên admin.
+Các endpoint HTTP chỉnh sửa hoặc xóa skill (`PUT` và `DELETE /v1/skills/{id}`) yêu cầu vai trò admin. Trong cuộc hội thoại, tool `skill_manage` hoạt động trên các skill thuộc sở hữu của user hiện tại. Cờ `can_manage` trên `skill_agent_grants` cho phép mở rộng quyền đó cho một agent cụ thể, bất kể ai sở hữu skill.
 
-Khi `can_manage = true`, agent được cấp quyền có thể:
-- Cập nhật tên, mô tả, tags và visibility của skill qua `PUT /v1/skills/{id}`
-- Xóa skill qua `DELETE /v1/skills/{id}`
-- Publish phiên bản mới bằng tool `skill_manage` trong cuộc hội thoại
+Khi `can_manage = true`, agent được cấp quyền có thể dùng tool `skill_manage` để:
+- Publish phiên bản mới hoặc thay đổi visibility (`patch`)
+- Xóa skill (`delete`)
+
+Cờ này không có tác dụng với các endpoint HTTP.
 
 **Tenant scope enforcement** — cả skill và agent đều phải thuộc cùng tenant. Các lần ghi grant vượt ranh giới tenant bị từ chối ở tầng store (`verifySkillGrantScope`). Migration `000067` xóa các hàng cross-tenant tồn tại từ phiên bản cũ hơn.
 
@@ -520,7 +540,7 @@ Khi `can_manage = true`, agent được cấp quyền có thể:
 
 Trong các deployment multi-tenant, thao tác skill grant được giới hạn trong phạm vi tenant:
 
-- `POST /v1/skills/{id}/grants/agent` xác minh agent đích thuộc cùng tenant với skill. Các lần thử grant cross-tenant trả về `404` ("agent not found") để tránh rò rỉ topology tenant.
+- `POST /v1/skills/{id}/grants/agent` xác minh agent đích thuộc cùng tenant với skill. Các lần thử grant cross-tenant thất bại với `500` và lỗi "agent not found", giống hệt lỗi khi agent không tồn tại.
 - System skill (`is_system = true`) bỏ qua lọc tenant — chúng truy cập được từ tất cả tenant.
 - `GET /v1/skills/{id}/grants/agent` chỉ trả về grant trong phạm vi tenant của request.
 
@@ -560,7 +580,7 @@ description: Team conventions for writing PostgreSQL queries in this project.
 ### Nhắc nhở "trả lời ngắn gọn" toàn cục
 
 ```
-~/.goclaw/skills/
+~/.goclaw/data/skills/
 └── concise-responses/
     └── SKILL.md
 ```
@@ -579,20 +599,20 @@ Always:
 
 ## Ngưỡng Inject vào Agent
 
-GoClaw quyết định nhúng skill trực tiếp vào system prompt (inline) hay để agent dùng `skill_search`:
+GoClaw quyết định liệt kê skill trực tiếp vào system prompt (inline) hay để agent dùng `skill_search`:
 
 | Điều kiện | Chế độ |
 |---|---|
-| `≤ 40 skills` VÀ token ước tính `≤ 5000` | **Inline** — skill được inject dạng XML vào system prompt |
-| `> 40 skills` HOẶC token ước tính `> 5000` | **Search** — agent dùng tool `skill_search` thay thế |
+| `≤ 60 skills` VÀ token ước tính `≤ 3000` | **Inline** — danh sách skill (tên, mô tả, vị trí) được thêm dạng XML vào system prompt |
+| `> 60 skills` HOẶC token ước tính `> 3000` | **Search** — agent dùng tool `skill_search` thay thế |
 
-Ước tính token: `(len(name) + len(description) + 10) / 4` mỗi skill (~100–150 token mỗi cái).
+Ước tính token: `(len(name) + len(description) + 10) / 4` mỗi skill, trong đó mô tả được tính tối đa 200 ký tự (tối đa ~60 token mỗi cái).
 
 Skill bị tắt (`enabled = false`) bị loại khỏi cả inline và search injection.
 
 ### Xem Danh sách Skill Archived
 
-Skill thiếu dependency được set về `status = 'archived'` và vẫn hiển thị trên Dashboard. Bạn có thể xem qua `GET /v1/skills?status=archived` hoặc WebSocket RPC `skills.list` (trả về `enabled`, `status`, và `missing_deps` cho mỗi skill).
+Skill thiếu dependency được set về `status = 'archived'` và vẫn hiển thị trên Dashboard. `GET /v1/skills` và WebSocket RPC `skills.list` trả về cả skill active lẫn archived, kèm các trường `enabled`, `status`, và `missing_deps` cho mỗi skill. Không có bộ lọc status phía server; hãy tự chọn các mục có `status = "archived"`.
 
 ## Tiến hóa Skill (Skill Evolution)
 
@@ -605,6 +625,7 @@ Xem [Agent Evolution](agent-evolution.md) để biết chi tiết về tool `ski
 | Vấn đề | Nguyên nhân | Giải pháp |
 |---|---|---|
 | Skill không xuất hiện trong agent | Cấu trúc thư mục sai (SKILL.md không nằm trong thư mục con) | Đảm bảo đường dẫn là `<skills-dir>/<slug>/SKILL.md` |
+| Skill dùng được với `skill_search` nhưng không có trong prompt | Skill chỉ tồn tại trên đĩa | Upload qua Dashboard và cấp quyền cho agent |
 | Thay đổi không được nhận | Watcher chưa khởi động (các thiết lập không dùng Docker) | Khởi động lại GoClaw; xác minh `skills watcher started` trong log |
 | Skill ưu tiên thấp hơn được dùng thay cho skill của bạn | Xung đột tên — slug tồn tại ở tầng ưu tiên cao hơn | Dùng slug duy nhất, hoặc đặt skill của bạn ở vị trí ưu tiên cao hơn |
 | `skill_search` không trả về kết quả | Chỉ mục chưa được xây dựng (request đầu tiên) hoặc không có description trong frontmatter | Thêm `description` vào frontmatter; chỉ mục rebuild trên hot-reload tiếp theo |
@@ -613,7 +634,7 @@ Xem [Agent Evolution](agent-evolution.md) để biết chi tiết về tool `ski
 ## Tiếp theo
 
 - [MCP Integration](../advanced/mcp-integration.md) — kết nối server tool bên ngoài
-- [Custom Tools](../advanced/custom-tools.md) — thêm tool shell-backed cho agent
+- [Custom Tools](../advanced/custom-tools.md) — các cách thêm tool của riêng bạn
 - [Scheduling & Cron](../advanced/scheduling-cron.md) — chạy agent theo lịch
 
 <!-- goclaw-source: fabe86b3 | cập nhật: 2026-06-30 -->

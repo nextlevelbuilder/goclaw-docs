@@ -37,7 +37,7 @@ Agent 可以在对话中自行配置 heartbeat：
 
 ## HEARTBEAT.md 检查清单
 
-HEARTBEAT.md 是一个 agent 上下文文件，定义了 agent 在每次 heartbeat 运行时应做的事情。它与其他上下文文件（BOOTSTRAP.md、SKILLS.md 等）放在一起。
+HEARTBEAT.md 是一个 agent 上下文文件，定义了 agent 在每次 heartbeat 运行时应做的事情。它与其他上下文文件（AGENTS.md、SOUL.md、IDENTITY.md 等）放在一起。
 
 **编写建议：**
 
@@ -136,21 +136,28 @@ flowchart TD
 
 ## Provider 与模型覆盖
 
-你可以在比 agent 默认模型更便宜的模型上运行 heartbeat：
+你可以在比 agent 默认模型更便宜的模型上运行 heartbeat。可在 Dashboard（**Model & Context** 部分）中设置，或使用 `heartbeat.set` RPC 方法：
 
 ```json
 {
-  "action": "set",
-  "provider_name": "openai",
-  "model": "gpt-4o-mini"
+  "type": "req",
+  "id": "1",
+  "method": "heartbeat.set",
+  "params": {
+    "agentId": "3f2a1b4c-0000-0000-0000-000000000000",
+    "providerName": "openai",
+    "model": "gpt-4o-mini"
+  }
 }
 ```
 
-这仅在 heartbeat 运行期间应用。agent 的常规对话继续使用其配置的模型。当 heartbeat 频率较高时，此覆盖有助于控制成本。
+agent 自身的 `heartbeat` tool 无法更改 provider 或模型。
+
+此覆盖仅在 heartbeat 运行期间应用。agent 的常规对话继续使用其配置的模型。当 heartbeat 频率较高时，它有助于控制成本。
 
 ## 轻量上下文模式
 
-默认情况下，agent 在每次运行前加载所有上下文文件（BOOTSTRAP.md、SKILLS.md、INSTRUCTIONS.md 等）。启用 `light_context` 会跳过所有上下文文件，仅注入 HEARTBEAT.md：
+默认情况下，agent 在每次运行前加载所有上下文文件（AGENTS.md、SOUL.md、IDENTITY.md、USER.md、CAPABILITIES.md 等）。启用 `light_context` 会跳过所有上下文文件，仅注入 HEARTBEAT.md：
 
 ```json
 { "action": "set", "light_context": true }
@@ -202,7 +209,7 @@ Heartbeat 将结果投递到你配置的 `channel` + `chat_id` 组合。GoClaw �
 **HeartbeatCard**（Agent Detail → 概览）— 快速状态概览：启用切换、间隔、活跃时间、投递目标、模型覆盖徽章、上次运行时间、下次运行倒计时、运行/抑制计数和上次错误。
 
 **HeartbeatConfigDialog** — 五个部分：
-1. **Basic** — 启用开关、间隔滑块（5–300 分钟）、自定义提示词
+1. **Basic** — 启用开关、间隔分钟数（最小 5）、自定义提示词
 2. **Schedule** — 活跃时间开始/结束（HH:MM）、时区选择器
 3. **Delivery** — Channel 下拉、聊天 ID、获取目标按钮
 4. **Model & Context** — Provider/模型选择器、独立会话切换、轻量上下文切换、最大重试次数
@@ -218,7 +225,7 @@ Heartbeat 将结果投递到你配置的 `channel` + `chat_id` 组合。GoClaw �
 | 调度类型 | 仅固定间隔 | `at`、`every`、`cron`（5 字段表达式） |
 | 最小间隔 | 300 秒 | 无限制 |
 | 检查清单来源 | HEARTBEAT.md 上下文文件 | 任务中的 `message` 字段 |
-| 抑制 | `HEARTBEAT_OK` 令牌 | 无 |
+| 抑制 | `HEARTBEAT_OK` 令牌 | [`NO_REPLY` 令牌](scheduling-cron.md#no_reply-抑制) |
 | 队列感知 | agent 繁忙时跳过（不推进） | 无论如何运行 |
 | 模型覆盖 | 可按 heartbeat 配置 | 不可用 |
 | 轻量上下文 | 可配置 | 不可用 |
@@ -240,7 +247,7 @@ Heartbeat 将结果投递到你配置的 `channel` + `chat_id` 组合。GoClaw �
 ## 下一步
 
 - [定时任务与 Cron](scheduling-cron.md) — 通用定时任务和 cron 表达式
-- [自定义工具](custom-tools.md) — 为 agent 提供在 heartbeat 运行期间调用的 shell 命令和 API
+- [自定义工具](custom-tools.md) — 扩展 agent 在 heartbeat 运行期间可用能力的几种方式
 - [Sandbox](sandbox.md) — 在 agent 运行期间隔离代码执行
 
 <!-- goclaw-source: 050aafc9 | 更新: 2026-04-09 -->

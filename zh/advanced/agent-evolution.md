@@ -37,7 +37,7 @@ GoClaw 包含三个子系统，允许预定义 agent 在对话中不断进化其
 |---|---|---|
 | `self_evolve` | Agent 设置 → General 标签页 → Self-Evolution 开关 | `false` |
 
-仅对预定义 agent 显示。该设置以 `self_evolve` 存储在 `agents.other_config` 中。
+仅对预定义 agent 显示。该设置存储在 `agents` 表的 `self_evolve` 列中。
 
 ### Agent 可以和不可以修改的内容
 
@@ -68,11 +68,10 @@ Make changes incrementally based on clear user feedback patterns.
 
 ### 作用
 
-启用 `skill_evolve` 后，GoClaw 鼓励 agent 将复杂的多步骤流程捕获为可复用 skill。循环有三个触发点：
+启用 `skill_evolve` 后，GoClaw 鼓励 agent 将复杂的多步骤流程捕获为可复用 skill。循环有两个触发点：
 
-1. **系统提示词引导** — 在每次请求开始时注入，包含 SHOULD/SHOULD NOT 标准
-2. **预算提示** — 在迭代预算达到 70% 和 90% 时注入的临时提醒
-3. **后记建议** — 当发生足够多工具调用时追加到 agent 最终响应；需要用户明确同意
+1. **系统提示词引导** — 在每次请求开始时注入一段简短的 Skill Creation 内容
+2. **后记建议** — 当发生足够多工具调用时追加到 agent 最终响应；需要用户明确同意
 
 没有用户回复"save as skill"，skill 永远不会被创建。回复"skip"不做任何操作。
 
@@ -83,7 +82,7 @@ Make changes incrementally based on clear user feedback patterns.
 | `skill_evolve` | Agent 设置 → Config 标签页 → Skill Learning 开关 | `false` |
 | `skill_nudge_interval` | Config 标签页 → 间隔输入框 | `15` |
 
-`skill_nudge_interval` 是触发后记所需的最少工具调用次数。设为 `0` 可在保留预算提示的同时完全禁用后记。
+`skill_nudge_interval` 是触发后记所需的最少工具调用次数。设为 `0` 或更小的值会回退到默认值 `15`；若要减少后记出现的频率，请设置更大的数值。
 
 Open agent 无论数据库中如何设置，`skill_evolve` 始终为 `false` — 强制执行在 resolver 层完成。
 
@@ -95,9 +94,6 @@ Open agent 无论数据库中如何设置，`skill_evolve` 始终为 `false` —
 系统提示词包含 Skill Creation 引导（每次请求）
         ↓
 Agent 处理请求（思考 → 行动 → 观察）
-        ↓
-  迭代预算 ≥ 70%? → 临时提示（温和建议）
-  迭代预算 ≥ 90%? → 临时提示（中等紧迫度）
         ↓
 Agent 完成任务
         ↓
@@ -115,49 +111,28 @@ Agent 完成任务
 
 ### 系统提示词引导
 
-`skill_evolve=true` 且 `skill_manage` tool 已注册时，GoClaw 注入以下块（每次请求约 ~135 tokens）：
+`skill_evolve=true` 且 `skill_manage` tool 已注册时，GoClaw 注入类似下面的一小段内容（每次请求约 ~70 tokens）：
 
 ```
-### Skill Creation (recommended after complex tasks)
+### Skill Creation
 
-After completing a complex task (5+ tool calls), consider:
-"Would this process be useful again in the future?"
-
-SHOULD create skill when:
-- Process is repeatable with different inputs
-- Multiple steps that are easy to forget
-- Domain-specific workflow others could benefit from
-
-SHOULD NOT create skill when:
-- One-time task specific to this user/context
-- Debugging or troubleshooting (too context-dependent)
-- Simple tasks (< 5 tool calls)
-- User explicitly said "skip" or declined
-
-Creating: skill_manage(action="create", content="---\nname: ...\n...")
-Improving: skill_manage(action="patch", slug="...", find="...", replace="...")
-Removing: skill_manage(action="delete", slug="...")
-
-Constraints:
-- You can only manage skills you created (not system or other users' skills)
-- Quality over quantity — one excellent skill beats five mediocre ones
-- Ask user before creating if unsure
+After complex tasks (5+ tool calls), create skills for repeatable multi-step processes.
+Skip for one-time tasks, debugging, or simple tasks. Ask user before creating.
+Use: `skill_manage(action="create|patch|delete", ...)`. Only manage your own skills.
 ```
 
 ### 预算提示
 
-这些是注入到 agent 循环中的临时用户消息。它们**不会**持久化到会话历史，每次运行最多触发一次。
+预算提示是通用的收尾通知，不属于 skill 学习。无论 `skill_evolve` 是否启用，GoClaw 都会向**所有** agent 发送。每条提示都作为用户消息加入对话，并保存到会话历史，每次运行最多触发一次。
 
-**迭代预算 70% 时（约 ~31 tokens）：**
+**迭代预算 70% 时：**
 ```
-[System] You are at 70% of your iteration budget. Consider whether any
-patterns from this session would make a good skill.
+[System] You have used 70% of your iteration budget. Start wrapping up your work.
 ```
 
-**迭代预算 90% 时（约 ~48 tokens）：**
+**迭代预算 90% 时：**
 ```
-[System] You are at 90% of your iteration budget. If this session involved
-reusable patterns, consider saving them as a skill before completing.
+[System] URGENT: You are at 90% of your iteration budget. Wrap up immediately — deliver final results now.
 ```
 
 ### 后记建议
@@ -240,7 +215,7 @@ skill_manage(
 
 ### publish_skill tool
 
-`publish_skill` 是将整个本地目录注册为 skill 的替代路径。它始终作为内置 tool 开关可用（不受 `skill_evolve` 门控）。
+`publish_skill` 是将整个本地目录注册为 skill 的替代路径。它是一个内置 tool 开关，不受 `skill_evolve` 门控。`publish_skill` 和 `skill_manage` 在 Lite 版中均不可用。
 
 ```
 publish_skill(path="./skills/my-skill")
@@ -254,7 +229,7 @@ publish_skill(path="./skills/my-skill")
 |---|---|---|
 | 输入 | 内容字符串 | 目录路径 |
 | 文件 | SKILL.md 加上直接伴生文本文件（`files=...`）；修补时将现有伴生文件复制到新版本 | 整个目录（脚本、资源等） |
-| 门控方式 | `skill_evolve` 配置 | 内置 tool 开关（始终可用） |
+| 门控方式 | `skill_evolve` 配置 | 内置 tool 开关（Standard 版） |
 | 引导 | 通过 skill_evolve 提示注入 | 使用 `skill-creator` 核心 skill |
 | 自动授权 | 是 | 是 |
 
@@ -285,11 +260,11 @@ publish_skill(path="./skills/my-skill")
 
 | 层级 | 检查 |
 |---|---|
-| `skill_manage` tool | patch/delete 前执行 `GetSkillOwnerIDBySlug(slug)` |
-| HTTP API | `GetSkillOwnerID(uuid)` + 管理员角色绕过 |
+| `skill_manage` tool | patch/delete 前检查 `GetSkillOwnerIDBySlug(slug)` 或 agent 的 `can_manage` 授权 |
+| HTTP API | 所有 skill 写操作都需要管理员角色 |
 | WebSocket gateway | `skillOwnerGetter` 接口 + 管理员角色绕过 |
 
-Agent 只能修改自己创建的 skill。管理员可以绕过所有权检查。系统 skill（`is_system=true`）无法通过任何路径修改。
+Skill 归其创建时所服务的用户所有，而不归 agent 所有。当 agent 为所有者运行，或对该 skill 拥有 `can_manage` 授权时，可以修补或删除它。创建或发布 skill 会自动授予调用 agent `can_manage` 权限。管理员可以绕过所有权检查。系统 skill（`is_system=true`）无法通过任何路径修改。
 
 ### 第三层 — 系统 Skill 守卫
 
@@ -299,7 +274,7 @@ Agent 只能修改自己创建的 skill。管理员可以绕过所有权检查�
 
 | 保护措施 | 详情 |
 |---|---|
-| 符号链接检测 | `filepath.WalkDir` 检查符号链接 — 发现即拒绝 |
+| 符号链接处理 | 复制 skill 文件时跳过符号链接 |
 | 路径穿越 | 拒绝包含 `..` 段的路径 |
 | SKILL.md 大小限制 | 最大 100 KB |
 | 伴生文件大小限制 | 最大总计 20 MB（脚本、资源等） |
@@ -331,13 +306,13 @@ skills-store/
 | 组件 | 激活条件 | 约计 tokens | 是否持久化 |
 |---|---|---|---|
 | Self-evolve 块 | `self_evolve=true` | ~95 | 每次请求 |
-| Skill 创建引导 | `skill_evolve=true` | ~135 | 每次请求 |
+| Skill 创建引导 | `skill_evolve=true` | ~70 | 每次请求 |
 | `skill_manage` tool 定义 | `skill_evolve=true` | ~290 | 每次请求 |
-| 预算提示 70% | 迭代 ≥ 最大值的 70% | ~31 | 否（临时） |
-| 预算提示 90% | 迭代 ≥ 最大值的 90% | ~48 | 否（临时） |
+| 预算提示 70% | 迭代 ≥ 最大值的 70%（所有 agent） | ~20 | 是 |
+| 预算提示 90% | 迭代 ≥ 最大值的 90%（所有 agent） | ~25 | 是 |
 | 后记 | toolCalls ≥ 间隔 | ~35 | 是 |
 
-两个功能均启用时每次运行的最大额外开销：skill 学习约 ~305 tokens（约为 128K 上下文的 1.5%）。两者均禁用时（默认），token 额外开销为零。
+两个功能均启用时，每次请求的额外开销约为 455 tokens，另加后记。两者均禁用时（默认），两个功能都不会增加任何 token。
 
 ---
 
@@ -350,55 +325,72 @@ v3 为预定义 agent 新增自动化、基于指标的进化。该系统独立�
 ```
 运行期间收集指标（7 天滚动窗口）
     ↓
-SuggestionEngine.Analyze() — 每日通过 cron 运行
-    ├─ LowRetrievalUsageRule  (avg recall < 阈值)
-    ├─ ToolFailureRule         (单个 tool 失败率 > 20%)
-    └─ RepeatedToolRule        (tool 连续调用 5+ 次)
+SuggestionEngine.Analyze() — 每天运行四次
+    ├─ LowRetrievalUsageRule  (50+ 次查询中使用率 < 0.2)
+    ├─ ToolFailureRule         (20+ 次调用中成功率 < 10%)
+    └─ RepeatedToolRule        (7 天内 100+ 次调用，成功率 > 50%)
     ↓
 创建状态为"pending"的建议
     ↓
-管理员审核 → approve / reject / rollback
+管理员审核 → approve / reject
 ```
 
 ### 指标类型
 
 | 类型 | 跟踪内容 | 示例 |
 |------|---------|------|
-| `tool` | 每个 tool 的性能 | invocation_count, success_rate, failure_count |
-| `retrieval` | 知识检索质量 | recall_rate, precision, relevance_score |
-| `feedback` | 用户满意度信号 | rating, sentiment, effectiveness_score |
+| `tool` | 每个 tool 的性能 | call_count, success_rate, avg_duration_ms |
+| `retrieval` | 知识检索质量 | query_count, usage_rate, avg_score |
+
+指标按 7 天滚动窗口聚合。至少需要 100 个检索数据点，才能应用 `threshold` 建议。
 
 ### 建议类型
 
 | 类型 | 触发条件 | 建议 |
 |------|---------|------|
-| `low_retrieval_usage` | 7 天内 avg recall 低于阈值 | 降低 `retrieval_threshold` ≤ 0.1 |
-| `tool_failure` | 单个 tool 失败率 > 20% | 检查 tool 配置或添加 fallback |
-| `repeated_tool` | 同一 tool 连续调用 5+ 次 | 将工作流提取为 skill |
+| `threshold` | 至少 50 次查询中，回复所用的检索结果不到 20% | 将 `retrieval_threshold` 提高 0.1 |
+| `tool_order` | 至少 20 次调用中，tool 的成功率低于 10% | 禁用或修复该 tool |
+| `skill_add` | 7 天内 tool 被调用超过 100 次，且成功率高于 50% | 将工作流提取为 skill |
+
+对于每个 agent 和 tool（或检索来源），每种类型同一时间只存在一条待处理建议（防止重复）。
+
+批准建议后的效果取决于其类型：
+
+- **`threshold`** — 将新的 `retrieval_threshold` 写入 agent 的 `other_config`。检索目前尚不读取该值，因此搜索结果不会改变。
+- **`tool_order`** — 为**整个租户**禁用该 tool，而不仅仅是当前 agent。
+- **`skill_add`** — 根据建议的草稿创建 skill。
 
 ### 自动适应护栏
+
+`threshold` 建议在你批准时即被应用。内置护栏可防止参数变化失控。它们始终使用以下数值，且不可配置：
 
 | 护栏 | 默认值 | 用途 |
 |------|-------|------|
 | `max_delta_per_cycle` | 0.1 | 每个应用周期的最大参数变化 |
 | `min_data_points` | 100 | 应用前所需的最少指标数 |
-| `rollback_on_drop_pct` | 20.0 | 应用后质量下降 >20% 则自动回滚 |
+| `rollback_on_drop_pct` | 20.0 | 应用后使用率下降 >20% 则自动回滚（每周日 03:00 检查） |
 | `locked_params` | `[]` | 不可自动更改的参数 |
 
 ### 进化 Cron 配置
 
-```json
-{
-  "evolution_enabled": true,
-  "evolution_cron_schedule": "every day at 02:00",
-  "evolution_guardrails": {
-    "max_delta_per_cycle": 0.1,
-    "min_data_points": 100,
-    "rollback_on_drop_pct": 20.0,
-    "locked_params": []
-  }
-}
+分析在 gateway 启动 1 分钟后运行一次，之后每天在服务器时间 03:00、09:00、15:00 和 21:00 运行。该计划不可配置。
+
+由两个按 agent 设置的标志控制。两者默认关闭，必须同时开启才会出现建议：
+
+| 标志 | 作用 |
+|------|--------------|
+| `self_evolution_metrics` | 收集 tool 和检索指标 |
+| `self_evolution_suggestions` | 分析指标并创建建议 |
+
+```bash
+# AGENT_ID 是 agent 的 UUID
+curl -X PATCH "http://localhost:18790/v1/agents/$AGENT_ID/v3-flags" \
+  -H "Authorization: Bearer $GOCLAW_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"self_evolution_metrics": true, "self_evolution_suggestions": true}'
 ```
+
+将 `self_evolution_metrics` 设为 `false` 可停止为某个 agent 收集指标。
 
 ### HTTP API
 
@@ -406,7 +398,9 @@ SuggestionEngine.Analyze() — 每日通过 cron 运行
 |------|------|------|
 | `GET` | `/v1/agents/{id}/evolution/metrics` | 查询指标 |
 | `GET` | `/v1/agents/{id}/evolution/suggestions` | 列出建议 |
-| `PATCH` | `/v1/agents/{id}/evolution/suggestions/{sid}` | Approve / reject / rollback |
+| `PATCH` | `/v1/agents/{id}/evolution/suggestions/{sid}` | 将 `status` 设为 `approved`、`rejected` 或 `rolled_back` |
+
+设置 `rolled_back` 只会改变建议的状态，不会恢复之前的值。要撤销已应用的变更，请自行修改 agent 或 tool 设置。没有对应的 WebSocket 方法。
 
 ---
 
@@ -435,7 +429,7 @@ usage 会在 agent 使用 skill 时自动记录 —— **没有公开的 usage �
 
 | 字段 | 取值 | 备注 |
 |---|---|---|
-| 设置 `mode` | `suggest_only`（默认）、`auto_analyze` | v1 不会自动 *修补* —— `auto_analyze` 仅自动生成建议 |
+| 设置 `mode` | `suggest_only`（默认）、`auto_analyze` | 该模式会被存储，但目前不改变行为：`auto_analyze` 不会生成任何建议，也不会自动修补任何内容 |
 | usage `status` | `started`、`succeeded`、`failed`、`abandoned` | 按每次 skill 调用记录 |
 | 建议 `status` | `pending`、`approved`、`rejected`、`applied` | 改进建议的生命周期 |
 
@@ -479,7 +473,7 @@ usage 会在 agent 使用 skill 时自动记录 —— **没有公开的 usage �
 | Self-Evolution 开关不可见 | Agent 不是预定义类型 | 自我进化仅适用于预定义 agent |
 | 后记后 skill 未保存 | 用户未回复"save as skill" | 后记需要明确同意 — 回复精确短语 |
 | Agent 无法使用 `skill_manage` | `skill_evolve=false` 或 agent 是 open 类型 | 在 Config 标签页启用 `skill_evolve`；验证 agent 是预定义类型 |
-| 修补失败提示"not owner" | Agent 尝试修补其他 agent 的 skill | 每个 agent 只能修改自己创建的 skill |
+| 修补失败提示"not owner" | 该 skill 属于其他用户，且 agent 没有 `can_manage` 授权 | 在该 skill 上授予 agent `can_manage`，或以所有者身份修补 |
 | 修补失败提示"system skill" | 尝试修改内置系统 skill | 系统 skill 始终为只读 |
 | Skill 内容被拒绝 | 内容匹配 guard.go 中的安全规则 | 移除标记的模式；参见上方第一层类别 |
 | 伴生文件被 `skill_manage` 拒绝 | 路径使用了 `..`、绝对路径/Windows 路径、dotfile 或系统工件；或文件超过 2 MB | 在 skill 根目录下使用干净的相对路径，并将每个文本文件保持在 2 MB 以下 |
