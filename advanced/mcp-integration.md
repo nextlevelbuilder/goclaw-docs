@@ -4,7 +4,7 @@
 
 ## Overview
 
-MCP (Model Context Protocol) is an open standard that lets AI tools expose capabilities over a well-defined interface. Instead of writing a custom tool for every external service, you point GoClaw at an MCP server and it automatically discovers and registers all the tools that server exposes.
+MCP (Model Context Protocol) is an open standard that lets AI tools expose capabilities over a well-defined interface. Instead of building an integration for every external service, you point GoClaw at an MCP server and it automatically discovers and registers all the tools that server exposes.
 
 GoClaw supports three transports:
 
@@ -24,7 +24,7 @@ graph LR
     Registry --> Agent
 ```
 
-GoClaw runs a health-check loop every 30 seconds. A server is only marked disconnected after **3 consecutive ping failures** — transient network blips do not trigger a reconnect. When a server does go down, GoClaw reconnects with exponential backoff (initial delay 2 s, up to 10 attempts, capped at 60 s between retries).
+GoClaw runs a health-check loop every 30 seconds. A server is only marked disconnected after **3 consecutive ping failures** — transient network blips do not trigger a reconnect. When a server does go down, GoClaw reconnects with exponential backoff (initial delay 2 s, capped at 60 s between retries). After 10 failed attempts it waits 5 minutes, then starts a new round of retries.
 
 ## Registering an MCP Server
 
@@ -39,14 +39,14 @@ Add an `mcp_servers` block under the `tools` key in your `config.json`:
       "vnstock": {
         "transport": "streamable-http",
         "url": "http://vnstock-mcp:8000/mcp",
-        "tool_prefix": "vnstock_",
+        "tool_prefix": "vnstock",
         "timeout_sec": 30
       },
       "filesystem": {
         "transport": "stdio",
         "command": "npx",
         "args": ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
-        "tool_prefix": "fs_",
+        "tool_prefix": "fs",
         "timeout_sec": 60
       }
     }
@@ -63,18 +63,23 @@ Go to **Settings → MCP Servers → Add Server** and fill in the transport, URL
 ### Option 3 — HTTP API
 
 ```bash
-curl -X POST http://localhost:8080/v1/mcp/servers \
+curl -X POST http://localhost:18790/v1/mcp/servers \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "vnstock",
     "transport": "streamable-http",
-    "url": "http://vnstock-mcp:8000/mcp",
-    "tool_prefix": "vnstock_",
+    "url": "https://mcp.example.com/mcp",
+    "tool_prefix": "vnstock",
     "timeout_sec": 30,
     "enabled": true
   }'
 ```
+
+Servers added through the Dashboard or the API are validated:
+
+- **URL** (`sse` / `streamable-http`) — hosts that resolve to loopback or private addresses are rejected. To use a server on a private or Docker network, register it in the config file (Option 1).
+- **Command** (`stdio`) — must be a known runtime such as `node`, `npx`, `python3`, `uvx`, `uv`, `deno`, `bun`, `go`, `java`, `dotnet`, `ruby`, or `php`. Shell metacharacters and inline-code flags such as `-c`, `-e`, `-r`, and `--eval` are rejected. The check matches these flags anywhere in an argument, so a package name such as `server-everything` is also rejected; register that server in the config file.
 
 ### Server config fields
 
@@ -86,20 +91,22 @@ curl -X POST http://localhost:8080/v1/mcp/servers \
 | `env` | object | Environment variables for the process (stdio only) |
 | `url` | string | Server URL (sse / streamable-http only) |
 | `headers` | object | HTTP headers (sse / streamable-http only) |
-| `tool_prefix` | string | Prefix prepended to all tool names from this server |
+| `tool_prefix` | string | Prefix for all tool names from this server (see [Tool Prefixes](#tool-prefixes)). Default: the server name |
 | `timeout_sec` | int | Per-call timeout (default 60 s) |
 | `enabled` | bool | Set to `false` to disable without removing |
 
 ## Tool Prefixes
 
-Two MCP servers might both expose a tool called `search`. GoClaw prevents collisions by prepending the `tool_prefix` to every tool name from that server:
+Two MCP servers might both expose a tool called `search`. GoClaw prevents collisions by registering every tool as `mcp_<prefix>__<tool>`:
 
 ```
-vnstock_   → vnstock_search, vnstock_get_price, vnstock_get_financials
-filesystem_ → filesystem_read_file, filesystem_write_file
+vnstock    → mcp_vnstock__search, mcp_vnstock__get_price, mcp_vnstock__get_financials
+filesystem → mcp_filesystem__read_file, mcp_filesystem__write_file
 ```
 
-If no prefix is set and a name collision is detected, GoClaw logs a warning (`mcp.tool.name_collision`) and skips the duplicate tool. Always set a prefix when connecting servers from different providers.
+The `mcp_` part is added unless the prefix already starts with it, and two underscores separate the prefix from the tool name, so do not end `tool_prefix` with an underscore. If no prefix is set, GoClaw uses the server name with hyphens replaced by underscores.
+
+If two servers use the same prefix and a name collision is detected, GoClaw logs a warning (`mcp.tool.name_collision`) and skips the duplicate tool.
 
 ## Search Mode (large tool sets)
 
@@ -117,18 +124,17 @@ DB-backed servers (added via Dashboard or API) support per-agent and per-user ac
 
 ```bash
 # Grant agent access to a server, allow only specific tools
-curl -X POST http://localhost:8080/v1/mcp/grants \
+curl -X POST "http://localhost:18790/v1/mcp/servers/$SERVER_ID/grants/agent" \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "agent_id": "3f2a1b4c-...",
-    "server_id": "a1b2c3d4-...",
-    "tool_allow": ["vnstock_get_price", "vnstock_get_financials"],
+    "tool_allow": ["get_price", "get_financials"],
     "tool_deny":  []
   }'
 ```
 
-When `tool_allow` is non-empty, only those tools are visible to the agent. `tool_deny` removes specific tools even when the rest are allowed.
+When `tool_allow` is non-empty, only those tools are visible to the agent. `tool_deny` removes specific tools even when the rest are allowed. Both lists use the tool names as the MCP server defines them, without the `mcp_<prefix>__` part.
 
 ## Per-User Credential Servers (Deferred Loading)
 
@@ -140,13 +146,13 @@ Some MCP servers require per-user credentials (OAuth tokens, personal API keys).
 2. When a user session starts, `LoadForAgent(userID)` is called. GoClaw resolves credentials for that specific user and connects the server for that session only.
 3. The server and its tools are available only within that user's request context.
 
-This means per-user credential servers are invisible in the global status endpoint but appear normally when accessed through a user session.
+This means per-user credential servers have no connection outside a user session.
 
 ## Optional Tool Argument Stripping
 
 LLMs often send empty strings or placeholder values (e.g. `""`, `"null"`, `"none"`, `"__OMIT__"`) for optional tool arguments instead of omitting them. This causes MCP servers to reject calls with invalid values (e.g. an empty string where a UUID is expected).
 
-GoClaw automatically strips these values before forwarding the call. Required fields are always forwarded as-is. Optional fields with empty or placeholder values are removed from the call arguments.
+GoClaw automatically strips these values before forwarding the call. Required fields are always forwarded as-is. Optional fields with `null` or placeholder values are removed from the call arguments. An empty string is removed only when the parameter is not of type `string`; string parameters keep it.
 
 No configuration required — stripping is always active for all MCP tool calls.
 
@@ -156,24 +162,32 @@ Users can request access to an MCP server through the self-service portal. Reque
 
 ## Checking Server Status
 
+List the tools of a registered server to check that GoClaw can reach it:
+
 ```bash
-GET /v1/mcp/servers/status
+GET /v1/mcp/servers/{id}/tools
 ```
 
 Response:
 
 ```json
-[
-  {
-    "name": "vnstock",
-    "transport": "streamable-http",
-    "connected": true,
-    "tool_count": 12
-  }
-]
+{
+  "tools": [
+    { "name": "get_price", "description": "Get the latest price for a symbol" }
+  ]
+}
 ```
 
-The `error` field is omitted when empty.
+An empty `tools` list usually means that GoClaw could not connect to the server; check the logs for `mcp.discover_tools`. If the server is already connected, the names include the `mcp_<prefix>__` part.
+
+To test connection settings, send the transport fields to the test endpoint:
+
+```bash
+POST /v1/mcp/servers/test
+{ "transport": "streamable-http", "url": "https://mcp.example.com/mcp" }
+```
+
+It returns `{"success": true, "tool_count": 12}`, or `"success": false` with an `error`. To drop a stuck connection and reconnect on next use, call `POST /v1/mcp/servers/{id}/reconnect`.
 
 ## Examples
 
@@ -203,7 +217,7 @@ Then register it in `config.json`:
       "vnstock": {
         "transport": "streamable-http",
         "url": "http://vnstock-mcp:8000/mcp",
-        "tool_prefix": "vnstock_",
+        "tool_prefix": "vnstock",
         "timeout_sec": 30
       }
     }
@@ -217,7 +231,7 @@ Start the stack:
 docker compose -f docker-compose.yml -f docker-compose.vnstock-mcp.yml up -d
 ```
 
-Your agents can now call `vnstock_get_price`, `vnstock_get_financials`, etc.
+Your agents can now call `mcp_vnstock__get_price`, `mcp_vnstock__get_financials`, etc.
 
 ### Local stdio server (Python)
 
@@ -230,7 +244,7 @@ Your agents can now call `vnstock_get_price`, `vnstock_get_financials`, etc.
         "command": "python3",
         "args": ["/opt/mcp/my_tools_server.py"],
         "env": { "MY_API_KEY": "secret" },
-        "tool_prefix": "mytools_"
+        "tool_prefix": "mytools"
       }
     }
   }
@@ -275,24 +289,24 @@ Use the live `/v1/mcp/servers/{id}/user-credentials` route to manage credentials
 
 ```bash
 # Set the caller's credentials
-curl -X PUT "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials" \
+curl -X PUT "http://localhost:18790/v1/mcp/servers/$SERVER_ID/user-credentials" \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"api_key":"user-specific-key"}'
 
 # Check the caller's credential status
-curl "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials" \
+curl "http://localhost:18790/v1/mcp/servers/$SERVER_ID/user-credentials" \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 
 # Delete the caller's credentials
-curl -X DELETE "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials" \
+curl -X DELETE "http://localhost:18790/v1/mcp/servers/$SERVER_ID/user-credentials" \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
 Use `?user_id=$TARGET_USER_ID` only to target another user. A system admin may target any user; a tenant admin or owner may target another user only when that user belongs to the same tenant.
 
 ```bash
-curl -X PUT "http://localhost:8080/v1/mcp/servers/$SERVER_ID/user-credentials?user_id=$TARGET_USER_ID" \
+curl -X PUT "http://localhost:18790/v1/mcp/servers/$SERVER_ID/user-credentials?user_id=$TARGET_USER_ID" \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"api_key":"user-specific-key"}'
@@ -306,15 +320,15 @@ After a successful `PUT` or `DELETE`, GoClaw evicts only that user's pooled conn
 
 | Issue | Cause | Fix |
 |---|---|---|
-| Server shows `connected: false` | Network unreachable or wrong URL/command | Check logs for `mcp.server.connect_failed`; verify URL |
+| Server does not connect | Network unreachable or wrong URL/command | Check logs for `mcp.server.connect_failed`; verify URL |
 | Tools not visible to agent | No access grant for that agent | Add a grant via Dashboard or API |
-| Tool name collision warning in logs | Two servers expose same tool name without prefix | Set `tool_prefix` on one or both servers |
+| Tool name collision warning in logs | Two servers use the same prefix and expose the same tool name | Set a different `tool_prefix` on each server |
 | `unsupported transport` error | Typo in transport field | Use exactly `stdio`, `sse`, or `streamable-http` |
 | SSE server reconnects repeatedly | Server does not implement `ping` | This is normal — GoClaw treats `method not found` as healthy |
 
 ## What's Next
 
-- [Custom Tools](../advanced/custom-tools.md) — build shell-backed tools without an MCP server
-- [Skills](../advanced/skills.md) — inject reusable knowledge into agent system prompts
+- [Custom Tools](../advanced/custom-tools.md) — other ways to add your own tools
+- [Skills](../advanced/skills.md) — package reusable knowledge for your agents
 
 <!-- goclaw-source: cc510d92 | updated: 2026-08-09 -->

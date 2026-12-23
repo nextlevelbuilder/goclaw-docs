@@ -4,9 +4,9 @@
 
 ## Overview
 
-GoClaw's hook system attaches lifecycle handlers to agent sessions. Each hook targets a specific **event**, runs a **handler** (shell command, HTTP webhook, or LLM evaluator), and returns an **allow/block** decision for blocking events.
+GoClaw's hook system attaches lifecycle handlers to agent sessions. Each hook targets a specific **event**, runs a **handler** (shell command, HTTP webhook, LLM evaluator, or sandboxed script), and returns an **allow/block** decision for blocking events.
 
-Hooks are stored in the `agent_hooks` DB table (migration `000052`) and managed via the `hooks.*` WebSocket methods or the **Hooks** panel in the Web UI.
+Hooks are stored in the `hooks` DB table and managed via the `hooks.*` WebSocket methods or the **Hooks** panel in the Web UI.
 
 ---
 
@@ -18,7 +18,7 @@ Seven lifecycle events fire during an agent session:
 
 | Event | Blocking | When it fires |
 |---|---|---|
-| `session_start` | no | A new session is established |
+| `session_start` | no | At the start of every agent run, that is, for each incoming message |
 | `user_prompt_submit` | **yes** | Before the user's message enters the pipeline |
 | `pre_tool_use` | **yes** | Before any tool call executes |
 | `post_tool_use` | no | After a tool call completes |
@@ -35,12 +35,15 @@ Seven lifecycle events fire during an agent session:
 | `command` | Lite only | Local shell command; exit 2 → block, exit 0 → allow |
 | `http` | Lite + Standard | POST to endpoint; JSON body → decision. SSRF-protected |
 | `prompt` | Lite + Standard | LLM-based evaluation with structured tool-call output. Budget-bounded, requires `matcher` or `if_expr` |
+| `script` | Lite + Standard | Sandboxed ES5.1 JavaScript that runs inside the gateway |
 
 ### Scopes
 
 - **global** — applies to all tenants. Master scope required to create.
 - **tenant** — applies to one tenant (any agent).
 - **agent** — applies to a specific agent within a tenant.
+
+`tenant` and `agent` hooks are rejected in the master tenant, which is the tenant a single-tenant install uses. Use `global` there.
 
 Hooks resolve in priority order (highest first). A single `block` decision short-circuits the chain.
 
@@ -53,13 +56,13 @@ flowchart TD
     EVENT["Lifecycle event fires\ne.g. pre_tool_use"] --> RESOLVE["Dispatcher resolves hooks\nby scope + event + priority"]
     RESOLVE --> MATCH{"Matcher / if_expr\ncheck"}
     MATCH -->|no match| SKIP["Skip hook"]
-    MATCH -->|matches| HANDLER["Run handler\n(command / http / prompt)"]
+    MATCH -->|matches| HANDLER["Run handler\n(command / http / prompt / script)"]
     HANDLER -->|allow| NEXT["Continue chain"]
     HANDLER -->|block| BLOCKED["Block operation\nFail-closed"]
     HANDLER -->|timeout| TIMEOUT_DECISION{"OnTimeout\npolicy"}
     TIMEOUT_DECISION -->|block| BLOCKED
     TIMEOUT_DECISION -->|allow| NEXT
-    NEXT --> AUDIT["Write hook_executions row\n+ emit trace span"]
+    NEXT --> AUDIT["Write hook_executions row"]
 ```
 
 ---
@@ -75,8 +78,7 @@ flowchart TD
   "scope": "tenant",
   "config": {
     "command": "bash /path/to/script.sh",
-    "allowed_env_vars": ["MY_VAR"],
-    "cwd": "/workspace"
+    "allowed_env_vars": ["MY_VAR"]
   }
 }
 ```
@@ -103,11 +105,12 @@ flowchart TD
 
 - Method: POST, body = event JSON.
 - Authorization header values stored AES-256-GCM encrypted; decrypted at dispatch.
-- 1 MiB response cap. Retries once on 5xx with 1 s backoff; 4xx fail-closed.
+- 1 MiB response cap. Any failure (network error, 4xx, or 5xx) is retried once after 1 s; if the retry also fails, blocking events fail closed.
 - Expected response body:
   ```json
-  { "decision": "allow", "additionalContext": "...", "updatedInput": {}, "continue": true }
+  { "decision": "allow", "continue": true }
   ```
+- `decision: "block"` blocks. Without a `decision`, `continue: false` blocks. Other fields are ignored, so an HTTP hook cannot change the input.
 - Non-JSON 2xx → allow.
 
 ### prompt
@@ -128,8 +131,28 @@ flowchart TD
 
 - `prompt_template` — system-level instruction the evaluator receives.
 - `matcher` or `if_expr` — required; prevents firing the LLM on every event.
-- Evaluator MUST call a `decide(decision, reason, injection_detected, updated_input)` tool. Free-text responses fail-closed.
+- Evaluator MUST call a `decide(decision, reason, injection_detected, updated_input)` tool. Free-text responses fail-closed. `updated_input` is not applied: a prompt hook cannot change the input.
 - Only `tool_input` reaches the evaluator (anti-injection sandboxing); raw user message is never included.
+
+### script
+
+```json
+{
+  "handler_type": "script",
+  "event": "pre_tool_use",
+  "scope": "tenant",
+  "matcher": "^exec$",
+  "config": {
+    "source": "function handle(event) { if (/rm -rf/.test(event.toolInput.command || '')) { return { decision: 'block', reason: 'destructive command' }; } return { decision: 'allow' }; }"
+  }
+}
+```
+
+- `source` must define a `handle(event)` function that returns an object with a `decision`.
+- Write ES5.1 JavaScript; newer syntax may not work. Modules, timers, network, and file access are not available.
+- Only built-in script hooks can change the input. An `updatedInput` returned by your own script is dropped.
+
+GoClaw ships one built-in script hook, `pii-redactor`, which masks email addresses and phone numbers in user messages and common tool inputs. It is disabled by default; turn it on from the **Hooks** panel.
 
 ---
 
@@ -138,9 +161,9 @@ flowchart TD
 | Field | Description |
 |---|---|
 | `matcher` | POSIX-ish regex applied to `tool_name`. Example: `^(exec|shell|write_file)$` |
-| `if_expr` | [cel-go](https://github.com/google/cel-go) expression over `{tool_name, tool_input, depth}`. Example: `tool_name == "exec" && size(tool_input.cmd) > 80` |
+| `if_expr` | [cel-go](https://github.com/google/cel-go) expression over `{tool_name, tool_input, depth}`. Example: `tool_name == "exec" && size(tool_input.command) > 80` |
 
-Both optional for `command`/`http`. At least one required for `prompt`.
+Both optional for `command`/`http`/`script`. At least one required for `prompt`.
 
 ---
 
@@ -149,7 +172,7 @@ Both optional for `command`/`http`. At least one required for `prompt`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `event` | string | yes | Lifecycle event name |
-| `handler_type` | string | yes | `command`, `http`, or `prompt` |
+| `handler_type` | string | yes | `command`, `http`, `prompt`, or `script` |
 | `scope` | string | yes | `global`, `tenant`, or `agent` |
 | `name` | string | no | Human-readable label |
 | `matcher` | string | no | Tool name regex filter |
@@ -157,7 +180,7 @@ Both optional for `command`/`http`. At least one required for `prompt`.
 | `timeout_ms` | int | no | Per-hook timeout (default 5000, max 10000) |
 | `on_timeout` | string | no | `block` (default) or `allow` |
 | `priority` | int | no | Higher = runs first (default 0) |
-| `enabled` | bool | no | Default true |
+| `enabled` | bool | no | Default false. Set `true` on `hooks.create`, or the hook is created disabled |
 | `config` | object | yes | Handler-specific sub-config |
 | `agent_ids` | array | no | Restrict to specific agent UUIDs (scope=agent) |
 
@@ -168,9 +191,9 @@ Both optional for `command`/`http`. At least one required for `prompt`.
 - **Edition gating**: `command` handler blocked on Standard at both config-time and dispatch-time (defense in depth).
 - **Tenant isolation**: all reads/writes scope by `tenant_id` unless caller is in master scope. Global hooks use a sentinel tenant id.
 - **SSRF protection**: HTTP handler validates URLs before request, pins resolved IP, blocks loopback/link-local/private ranges.
-- **PII redaction**: audit rows truncate error text to 256 chars; full error encrypted (AES-256-GCM) in `error_detail`.
+- **PII redaction**: audit rows mask emails and API tokens in error text and truncate it to 256 chars.
 - **Fail-closed**: any unhandled error in a blocking event yields `block`. Timeouts respect `on_timeout` (default `block` for blocking events).
-- **Circuit breaker**: 5 consecutive blocks/timeouts in a 1-minute rolling window auto-disables the hook (`enabled=false`).
+- **Circuit breaker**: 5 blocks/timeouts in a 1-minute rolling window (they need not be consecutive) auto-disable the hook (`enabled=false`).
 - **Loop detection**: sub-agent hook chains bounded at depth 3.
 
 ---
@@ -181,7 +204,7 @@ Both optional for `command`/`http`. At least one required for `prompt`.
 |---|---|---|
 | Per-hook timeout | 5 s | yes (`timeout_ms`, max 10 s) |
 | Chain budget | 10 s | no |
-| Circuit threshold | 5 blocks in 1 minute | no |
+| Circuit threshold | 5 blocks/timeouts in 1 minute | no |
 | Prompt per-turn cap | 5 invocations | yes (`max_invocations_per_turn`) |
 | Prompt decision cache TTL | 60 s | no |
 | Tenant monthly token budget | 1,000,000 tokens | seeded per tenant in `tenant_hook_budget` |
@@ -202,7 +225,8 @@ All CRUD is available over the `hooks.*` WS methods (see [WebSocket Protocol](/w
     "scope": "tenant",
     "name": "Safety webhook",
     "matcher": "^exec$",
-    "config": { "url": "https://safety.internal/check" }
+    "enabled": true,
+    "config": { "url": "https://safety.example.com/check" }
   }
 }
 ```
@@ -225,7 +249,7 @@ Response:
   "params": {
     "config": { "event": "pre_tool_use", "handler_type": "command",
                 "scope": "tenant", "config": { "command": "cat" } },
-    "sampleEvent": { "toolName": "exec", "toolInput": { "cmd": "ls" } }
+    "sampleEvent": { "toolName": "exec", "toolInput": { "command": "ls" } }
   }
 }
 ```
@@ -237,25 +261,24 @@ Response:
 Navigate to **Hooks** in the sidebar.
 
 1. **Create** — pick event, handler type (`command` greyed out on Standard edition), scope, matcher, then fill the handler-specific sub-form.
-2. **Test panel** — fires the hook with a sample event (`dryRun=true`, no audit row written). Shows decision badge, duration, stdout/stderr (command), status code (http), reason (prompt). If the response includes `updatedInput`, a side-by-side JSON diff is rendered.
-3. **History tab** — paginated executions from `hook_executions`.
+2. **Test panel** — fires the hook with a sample event (`dryRun=true`, no audit row written). Shows the decision badge, duration, and any error.
+3. **History tab** — currently always empty: `hooks.history` does not return executions yet. Query the `hook_executions` table directly to see past runs.
 4. **Overview tab** — summary card with event, type, scope, matcher.
 
 ---
 
 ## Database Schema
 
-Three tables land with migration `000052_agent_hooks`:
+Four tables store hooks and their activity:
 
-**`agent_hooks`** — hook definitions:
+**`hooks`** — hook definitions:
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | — |
 | `tenant_id` | UUID FK | sentinel UUID for global scope |
-| `agent_ids` | UUID[] | empty = applies to all agents in scope |
 | `event` | VARCHAR(32) | one of the 7 event names |
-| `handler_type` | VARCHAR(16) | `command`, `http`, `prompt` |
+| `handler_type` | VARCHAR(16) | `command`, `http`, `prompt`, `script` |
 | `scope` | VARCHAR(16) | `global`, `tenant`, `agent` |
 | `config` | JSONB | handler sub-config |
 | `matcher` | TEXT | tool name regex (optional) |
@@ -265,7 +288,9 @@ Three tables land with migration `000052_agent_hooks`:
 | `priority` | INT | higher fires first |
 | `enabled` | BOOL | circuit breaker writes false here |
 | `version` | INT | increments on update; busts prompt cache |
-| `source` | VARCHAR(16) | `builtin` (read-only) or `user` |
+| `source` | VARCHAR(16) | `ui`, `api`, `seed`, or `builtin` (only `enabled` can be changed) |
+
+**`hook_agents`** — which agents an agent-scoped hook applies to: one row per `hook_id` and `agent_id` pair.
 
 **`hook_executions`** — audit log:
 
@@ -274,8 +299,8 @@ Three tables land with migration `000052_agent_hooks`:
 | `hook_id` | `ON DELETE SET NULL` — executions preserved after hook deletion |
 | `dedup_key` | Unique index prevents double rows on retry |
 | `error` | Truncated to 256 chars |
-| `error_detail` | BYTEA, AES-256-GCM encrypted full error |
-| `metadata` | JSONB: `matcher_matched`, `cel_eval_result`, `stdout_len`, `http_status`, `prompt_model`, `prompt_tokens`, `trace_id` |
+| `error_detail` | BYTEA, currently always empty |
+| `metadata` | JSONB, currently always `{}` |
 
 **`tenant_hook_budget`** — per-tenant monthly token limits (prompt handler only).
 
@@ -283,7 +308,7 @@ Three tables land with migration `000052_agent_hooks`:
 
 ## Observability
 
-Every hook execution emits a trace span named `hook.<handler_type>.<event>` (e.g. `hook.prompt.pre_tool_use`) with fields: `status`, `duration_ms`, `metadata.decision`, `parent_span_id`.
+Every hook execution writes a row to `hook_executions`. Hook executions do not appear as trace spans yet.
 
 Slog keys:
 - `security.hook.circuit_breaker` — breaker tripped.
@@ -298,9 +323,9 @@ Slog keys:
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| HTTP hook always returns `error` | SSRF block on loopback | Use a public/internal URL accessible from the gateway process |
+| HTTP hook always returns `error` | SSRF block: the host resolves to a loopback, link-local, or private (RFC 1918) address | Use a URL that resolves to a public address |
 | Prompt hook blocks everything | Evaluator returning free-text (no tool call) | Review `prompt_template`; keep it short + imperative |
-| Hook stopped firing | Circuit breaker tripped (5 blocks/min) | Fix upstream cause, then re-enable: `hooks.toggle { enabled: true }` |
+| Hook stopped firing | Circuit breaker tripped (5 blocks/min) | Fix upstream cause, restart the gateway, then re-enable: `hooks.toggle { enabled: true }`. Without the restart, a re-enabled hook blocks every event of its type in its scope, even those its `matcher` would skip |
 | UI `command` radio greyed out | Standard edition | Use `http` or `prompt`, or upgrade to Lite |
 | Per-turn cap hit | `max_invocations_per_turn` too low | Raise in hook config; tighten `matcher` to reduce LLM calls |
 | Budget exceeded | Tenant spent monthly token budget | Raise `tenant_hook_budget.budget_total` or wait for rollover |
@@ -321,7 +346,7 @@ The new hooks system replaces it with:
 | `other_config.quality_gates[].type: "agent"` | `handler_type: "prompt"` with an LLM evaluator |
 | `block_on_failure: true` + `max_retries` | Built-in blocking semantics; no retry loop needed (block is immediate) |
 
-No data migration required when upgrading from a pre-hooks release. Migration `000052_agent_hooks` creates all three tables cleanly.
+No data migration required when upgrading from a pre-hooks release. The database migrations create all hook tables.
 
 ---
 

@@ -27,12 +27,14 @@ history → limitHistoryTurns → sanitizeHistory → LLM
 
 Before each LLM call, GoClaw:
 
-1. Counts tokens in all messages using the tiktoken BPE tokenizer (falls back to `chars / 4` heuristic when tiktoken is unavailable).
-2. Calculates the ratio: `totalTokens / contextWindowTokens`.
-3. If ratio is below `softTrimRatio` — context is small enough, no pruning needed.
-4. **Pass 0 (per-result guard)** — Any single tool result exceeding 30% of the context window is force-trimmed before the main passes begin.
+1. Computes the history budget: the context window minus overhead (system prompt and tool schemas), output tokens, and the reserve.
+2. Counts history tokens using the tiktoken BPE tokenizer (falls back to `chars / 4` heuristic when tiktoken is unavailable).
+3. If history uses 70% of the budget or less — no pruning, whatever the ratios below are set to.
+4. Calculates the ratio: `totalTokens / historyBudget`.
 5. If ratio meets or exceeds `softTrimRatio` — soft trim eligible tool results (Pass 1).
 6. If ratio still meets or exceeds `hardClearRatio` after soft trim, and prunable chars exceed `minPrunableToolChars` — hard clear remaining tool results (Pass 2).
+
+**Cache TTL gate:** If you set `mode: "cache-ttl"` explicitly and the provider supports cache control (Anthropic), GoClaw skips pruning while the last prune in that session is newer than `ttl` (default `5m`). This keeps the cached prompt prefix intact. If history exceeds the full budget during that time, GoClaw goes straight to compaction.
 
 **Protected messages:** The last `keepLastAssistants` assistant messages and all tool results after them are never pruned. Messages before the first user message are also protected.
 
@@ -96,8 +98,9 @@ All other fields have sensible defaults and are optional.
 {
   "contextPruning": {
     "mode": "cache-ttl",
+    "ttl": "5m",
     "keepLastAssistants": 3,
-    "softTrimRatio": 0.25,
+    "softTrimRatio": 0.3,
     "hardClearRatio": 0.5,
     "minPrunableToolChars": 50000,
     "softTrim": {
@@ -116,9 +119,10 @@ All other fields have sensible defaults and are optional.
 | Field | Default | Description |
 |-------|---------|-------------|
 | `mode` | `"cache-ttl"` *(enabled by default)* | Set to `"off"` to disable pruning. Omit or leave empty to keep the default `cache-ttl` mode. |
+| `ttl` | `"5m"` | How long to skip pruning after the last prune, as a Go duration (`"30s"`, `"5m"`). Applies only when `mode` is set explicitly to `"cache-ttl"` and the provider supports cache control. |
 | `keepLastAssistants` | `3` | Number of recent assistant turns to protect from pruning. |
-| `softTrimRatio` | `0.25` | Trigger soft trim when context fills this fraction of the context window. |
-| `hardClearRatio` | `0.5` | Trigger hard clear when context fills this fraction after soft trim. |
+| `softTrimRatio` | `0.3` | Trigger soft trim when history fills this fraction of the history budget. Pruning never starts at or below 70% of the budget, so only values above `0.7` have an effect. |
+| `hardClearRatio` | `0.5` | Trigger hard clear when history still fills this fraction of the budget after soft trim. |
 | `minPrunableToolChars` | `50000` | Minimum total chars in prunable tool results before hard clear runs. Prevents aggressive clearing on small contexts. |
 | `softTrim.maxChars` | `6000` | Tool results longer than this are eligible for soft trim. |
 | `softTrim.headChars` | `3000` | Characters to keep from the start of a trimmed tool result. |
@@ -144,14 +148,14 @@ Pruning is on by default. To turn it off:
 
 ### Aggressive — for long tool-heavy workflows
 
-Trigger earlier and keep less context per tool result:
+Keep less context per tool result, and clear old results sooner:
 
 ```json
 {
   "contextPruning": {
     "mode": "cache-ttl",
-    "softTrimRatio": 0.2,
     "hardClearRatio": 0.4,
+    "minPrunableToolChars": 20000,
     "softTrim": {
       "maxChars": 2000,
       "headChars": 800,
@@ -217,7 +221,7 @@ Once the consolidation pipeline has promoted a body of knowledge to L0 (via drea
 - **Recent context is always preserved.** The last `keepLastAssistants` assistant turns and their associated tool results are never touched.
 - **Soft-trimmed results still provide signal.** The agent sees the beginning and end of long outputs, which usually contain the most relevant information (headers, summaries, final lines).
 - **Hard-cleared results may cause repeated tool calls.** If an agent can no longer see a tool result, it may re-run the tool to recover the information. This is expected behavior.
-- **Context window size matters.** Pruning thresholds are ratios of the actual model context window. Agents configured with larger context windows will prune less aggressively.
+- **Context window size matters.** Pruning thresholds are ratios of the history budget, which is derived from the actual model context window. Agents configured with larger context windows will prune less aggressively.
 
 ---
 
@@ -225,11 +229,11 @@ Once the consolidation pipeline has promoted a body of knowledge to L0 (via drea
 
 **Pruning never triggers**
 
-Pruning is enabled by default. If it appears inactive, confirm that `mode` is not explicitly set to `"off"` in the agent config. Also confirm that `contextWindow` is set on the agent — pruning needs a token count to calculate ratios. Finally, verify the context ratio is actually reaching `softTrimRatio` (0.25 by default).
+Pruning is enabled by default. If it appears inactive, confirm that `mode` is not explicitly set to `"off"` in the agent config. Also confirm that `contextWindow` is set on the agent — pruning needs a token count to calculate ratios. Finally, verify that history is actually exceeding 70% of the history budget; pruning does nothing below that.
 
 **Agent re-runs tools unexpectedly**
 
-Hard clear removes tool result content entirely. If the agent needs that content, it will call the tool again. Lower `hardClearRatio` or increase `minPrunableToolChars` to delay hard clear, or disable it with `hardClear.enabled: false`.
+Hard clear removes tool result content entirely. If the agent needs that content, it will call the tool again. Raise `hardClearRatio` or increase `minPrunableToolChars` to delay hard clear, or disable it with `hardClear.enabled: false`.
 
 **Trimmed results cut off important content**
 
@@ -246,10 +250,6 @@ Pruning only acts on tool results. If long user messages or system prompt compon
 ### Tiktoken BPE Token Counting
 
 GoClaw now uses the tiktoken BPE tokenizer for accurate token counting instead of the legacy `chars / 4` heuristic. This matters especially for CJK content (Vietnamese and Chinese characters), where the heuristic significantly underestimates token usage. With tiktoken enabled, all pruning ratios are calculated against actual token counts rather than character estimates.
-
-### Pass 0 Per-Result Guard
-
-Before normal pruning passes begin, any single tool result that exceeds **30% of the context window** is force-trimmed. This catches outlier outputs (e.g., a massive file read or API response) even when the overall context ratio is still below `softTrimRatio`. The trimmed result keeps a 70/30 head/tail split.
 
 ### Media Tool Protection
 
@@ -286,7 +286,10 @@ Short histories get a smaller budget (floor: 1024 tokens) and long histories get
 
 ### Compaction Overflow Recovery
 
-When the context remains over budget even after a compaction sweep (for example, the system prompt and tool schemas alone nearly fill the window), GoClaw performs a secondary recovery sweep before surfacing an error. This overflow recovery path (PR #958) caps retries at one attempt and returns a `context overflow after compaction` error only when the second sweep also fails. In practice this prevents hard failures for agents with large tool schemas or system prompts.
+GoClaw handles an overflow differently depending on when it is detected:
+
+- **Before the request** — if history is still over budget after pruning and compaction (for example, the system prompt and tool schemas alone nearly fill the window), GoClaw stops the run. There is no second compaction sweep.
+- **After the request** — if the provider reports a context overflow, or returns an empty response because it hit the length limit, GoClaw runs one emergency compaction and retries. If the provider reports an overflow again, the run fails with a `context overflow after compaction` error.
 
 ### Pending-Message Preservation
 

@@ -83,7 +83,7 @@ Tìm kiếm thực thể sử dụng full-text search `tsvector` của PostgreSQ
 tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', name || ' ' || COALESCE(description, ''))) STORED
 ```
 
-GIN index trên `tsv` giúp truy vấn văn bản nhanh ngay cả với đồ thị lớn. Các truy vấn như `"john"` hay `"project alpha"` khớp từng phần trên cả tên lẫn mô tả.
+GIN index trên `tsv` giúp truy vấn văn bản nhanh ngay cả với đồ thị lớn. Các truy vấn như `"john"` hay `"project alpha"` khớp theo nguyên từ trên cả tên lẫn mô tả, không khớp một phần của từ: `"john"` không khớp với "Johnson". Khi có cấu hình embedding provider, kết quả văn bản được kết hợp với tìm kiếm theo độ tương đồng vector.
 
 ---
 
@@ -123,7 +123,7 @@ Sau khi trích xuất, GoClaw tự động kiểm tra các thực thể mới c�
 | `query` | string | Tên thực thể, từ khóa, hoặc `*` để liệt kê tất cả (bắt buộc) |
 | `entity_type` | string | Lọc: `person`, `organization`, `project`, `product`, `technology`, `task`, `event`, `document`, `concept`, `location` |
 | `entity_id` | string | Điểm bắt đầu để duyệt mối quan hệ |
-| `max_depth` | int | Độ sâu duyệt (mặc định 2, tối đa 3) |
+| `max_depth` | int | Độ sâu duyệt (mặc định 2, tối đa 5) |
 
 ### Chiến lược 3 tầng
 
@@ -262,14 +262,13 @@ GET /v1/agents/{agentID}/kg/graph?limit=200
 
 Mặc định trả về tối đa 200 thực thể. Số lượng relations có thể gấp 3 lần số thực thể.
 
-Web dashboard render đồ thị bằng **ReactFlow** kết hợp **D3 Force Simulation** (`d3-force`) để tự động tính vị trí node:
+Web dashboard render đồ thị bằng **Sigma.js** (WebGL) với layout **ForceAtlas2** để tự động tính vị trí node:
 
-- **Force layout** — `forceSimulation` tính vị trí node dùng khoảng cách link, lực đẩy (`forceManyBody`), căn giữa (`forceCenter`) và chống va chạm (`forceCollide`). Các lực tự điều chỉnh theo số lượng node.
-- **Kích thước theo loại** — Mỗi loại thực thể có mass khác nhau (organization=8, project=6, person=4...), node quan trọng tự nhiên nằm ở trung tâm.
-- **Degree centrality** — Khi số thực thể vượt giới hạn hiển thị (50), đồ thị giữ lại các hub node có nhiều kết nối nhất. Node có ≥4 kết nối được highlight phát sáng.
-- **Tương tác** — Click node để highlight các edge liên quan kèm label, làm mờ edge không liên quan, và mở dialog chi tiết thực thể.
-- **Hỗ trợ theme** — Bảng màu kép (dark/light) với màu riêng cho từng loại thực thể. Đổi theme chỉ cập nhật màu, không chạy lại layout.
-- **Hiệu năng** — Node component dùng `memo`, layout chạy trong `setTimeout(0)` tránh block UI, edge update dùng `useTransition`.
+- **Kích thước theo số kết nối** — Node có nhiều quan hệ hơn được vẽ lớn hơn.
+- **Giới hạn node** — Mặc định hiển thị tối đa 2000 thực thể (có thể chọn từ 100 đến 5000). Khi vượt giới hạn, đồ thị giữ lại các node có nhiều kết nối nhất.
+- **Tương tác** — Click node để highlight vùng lân cận của nó; double-click để mở dialog chi tiết thực thể.
+- **Tìm kiếm và bộ lọc** — Tìm thực thể theo tên, hoặc ẩn các loại thực thể.
+- **Hỗ trợ theme** — Màu sắc thích ứng với theme dark và light, với màu riêng cho từng loại thực thể.
 
 ---
 
@@ -290,9 +289,23 @@ Trong chế độ shared, `user_id` bị bỏ qua cho tất cả thao tác KG �
 
 ## Trích xuất tự động khi ghi Memory
 
-Khi agent ghi vào file memory (ví dụ: `MEMORY.md` hoặc các file trong `memory/`), GoClaw tự động trigger KG extraction trên nội dung được ghi. Cơ chế này thông qua `MemoryInterceptor`, gọi LLM đã cấu hình để trích xuất entities và relations từ văn bản memory mới.
+Khi agent ghi vào file memory (ví dụ: `MEMORY.md` hoặc các file trong `memory/`), GoClaw có thể tự động chạy KG extraction trên nội dung được ghi. Tính năng này **mặc định tắt**. Admin của master tenant có thể bật trong cài đặt của tool `knowledge_graph_search`, đồng thời chọn provider và model thực hiện trích xuất:
 
-Điều này có nghĩa agent liên tục xây dựng knowledge graph khi học — không cần gọi thủ công `/kg/extract` cho cuộc hội thoại bình thường. Extract API vẫn dùng được cho import hàng loạt hoặc tích hợp bên ngoài.
+```bash
+PUT /v1/tools/builtin/knowledge_graph_search
+{
+  "settings": {
+    "extract_on_memory_write": true,
+    "extraction_provider": "anthropic",
+    "extraction_model": "claude-sonnet-4-5-20250929",
+    "min_confidence": 0.75
+  }
+}
+```
+
+Quá trình trích xuất diễn ra qua `MemoryInterceptor`, gọi LLM đã cấu hình để trích xuất entities và relations từ văn bản memory mới.
+
+Ngoài ra, GoClaw trích xuất entities và relations từ các bản tóm tắt episodic mà nó ghi sau mỗi session. Khi bật trích xuất từ memory, agent liên tục xây dựng knowledge graph khi học — không cần gọi thủ công `/kg/extract` cho cuộc hội thoại bình thường. Extract API vẫn dùng được cho import hàng loạt hoặc tích hợp bên ngoài.
 
 ---
 
@@ -340,8 +353,8 @@ Knowledge Graph và [Kho Tri Thức (Knowledge Vault)](knowledge-vault.md) là h
 | | Knowledge Graph | Knowledge Vault |
 |--|----------------|-----------------|
 | **Lưu trữ gì** | Thực thể được trích xuất và quan hệ có kiểu | Tài liệu đầy đủ (ghi chú, tài liệu đặc tả, context file) |
-| **Cách xây dựng** | LLM tự động trích xuất từ hội thoại | Agent ghi file; VaultSyncWorker đăng ký tài liệu |
-| **Tìm kiếm** | Tên thực thể / duyệt quan hệ | Hybrid FTS + vector trên title, path, nội dung |
+| **Cách xây dựng** | LLM tự động trích xuất từ hội thoại | Agent ghi file; GoClaw đăng ký tài liệu khi ghi |
+| **Tìm kiếm** | Tên thực thể / duyệt quan hệ | Hybrid FTS + vector trên title, path, summary |
 | **Liên kết** | Cạnh quan hệ có kiểu (`works_on`, `manages`, …) | Wikilink `[[target]]` và tham chiếu tường minh |
 | **Phạm vi** | Theo agent, tùy chọn chia sẻ trong team | Phạm vi personal / team / shared theo từng tài liệu |
 

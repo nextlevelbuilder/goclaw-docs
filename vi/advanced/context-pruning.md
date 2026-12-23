@@ -29,12 +29,14 @@ history → limitHistoryTurns → sanitizeHistory → LLM
 
 Trước mỗi lần gọi LLM, GoClaw:
 
-1. Đếm token trong tất cả message bằng tokenizer tiktoken BPE (dự phòng về heuristic `chars / 4` khi tiktoken không khả dụng).
-2. Tính tỷ lệ: `totalTokens / contextWindowTokens`.
-3. Nếu tỷ lệ dưới `softTrimRatio` — context đủ nhỏ, không cần pruning.
-4. **Pass 0 (kiểm tra per-result)** — Bất kỳ kết quả tool đơn lẻ nào vượt quá 30% context window sẽ bị force-trim trước khi các bước chính bắt đầu.
+1. Tính ngân sách lịch sử: context window trừ đi overhead (system prompt và tool schema), output token và phần dự trữ.
+2. Đếm token của lịch sử bằng tokenizer tiktoken BPE (dự phòng về heuristic `chars / 4` khi tiktoken không khả dụng).
+3. Nếu lịch sử dùng từ 70% ngân sách trở xuống — không pruning, bất kể các tỷ lệ bên dưới được đặt thế nào.
+4. Tính tỷ lệ: `totalTokens / historyBudget`.
 5. Nếu tỷ lệ đạt hoặc vượt `softTrimRatio` — soft trim các kết quả tool đủ điều kiện (Pass 1).
 6. Nếu tỷ lệ vẫn đạt hoặc vượt `hardClearRatio` sau soft trim, và tổng ký tự prunable vượt `minPrunableToolChars` — hard clear các kết quả tool còn lại (Pass 2).
+
+**Cổng cache TTL:** Nếu bạn đặt tường minh `mode: "cache-ttl"` và provider hỗ trợ cache control (Anthropic), GoClaw bỏ qua pruning khi lần prune gần nhất trong session đó chưa quá `ttl` (mặc định `5m`). Điều này giữ nguyên phần đầu prompt đã được cache. Nếu lịch sử vượt toàn bộ ngân sách trong khoảng thời gian đó, GoClaw chuyển thẳng sang compaction.
 
 **Message được bảo vệ:** `keepLastAssistants` assistant turn gần nhất và tất cả kết quả tool sau chúng không bao giờ bị pruning. Message trước user message đầu tiên cũng được bảo vệ.
 
@@ -98,8 +100,9 @@ Tất cả các trường khác có giá trị mặc định hợp lý và đề
 {
   "contextPruning": {
     "mode": "cache-ttl",
+    "ttl": "5m",
     "keepLastAssistants": 3,
-    "softTrimRatio": 0.25,
+    "softTrimRatio": 0.3,
     "hardClearRatio": 0.5,
     "minPrunableToolChars": 50000,
     "softTrim": {
@@ -118,9 +121,10 @@ Tất cả các trường khác có giá trị mặc định hợp lý và đề
 | Trường | Mặc định | Mô tả |
 |--------|----------|-------|
 | `mode` | `"cache-ttl"` *(bật mặc định)* | Đặt thành `"off"` để tắt pruning. Bỏ trống hoặc không đặt để giữ chế độ mặc định `cache-ttl`. |
+| `ttl` | `"5m"` | Thời gian bỏ qua pruning sau lần prune gần nhất, theo định dạng duration của Go (`"30s"`, `"5m"`). Chỉ áp dụng khi `mode` được đặt tường minh thành `"cache-ttl"` và provider hỗ trợ cache control. |
 | `keepLastAssistants` | `3` | Số assistant turn gần nhất được bảo vệ khỏi pruning. |
-| `softTrimRatio` | `0.25` | Kích hoạt soft trim khi context chiếm tỷ lệ này của context window. |
-| `hardClearRatio` | `0.5` | Kích hoạt hard clear khi context chiếm tỷ lệ này sau soft trim. |
+| `softTrimRatio` | `0.3` | Kích hoạt soft trim khi lịch sử chiếm tỷ lệ này của ngân sách lịch sử. Pruning không bao giờ bắt đầu khi ở mức 70% ngân sách trở xuống, nên chỉ các giá trị trên `0.7` mới có tác dụng. |
+| `hardClearRatio` | `0.5` | Kích hoạt hard clear khi lịch sử vẫn chiếm tỷ lệ này của ngân sách sau soft trim. |
 | `minPrunableToolChars` | `50000` | Tổng ký tự tối thiểu trong các kết quả tool prunable trước khi hard clear chạy. Ngăn việc xóa quá tích cực trên context nhỏ. |
 | `softTrim.maxChars` | `6000` | Kết quả tool dài hơn mức này đủ điều kiện soft trim. |
 | `softTrim.headChars` | `3000` | Số ký tự giữ lại từ đầu kết quả tool sau trim. |
@@ -146,14 +150,14 @@ Pruning được bật mặc định. Để tắt:
 
 ### Tích cực — cho workflow dùng nhiều tool
 
-Kích hoạt sớm hơn và giữ ít context hơn cho mỗi kết quả tool:
+Giữ ít context hơn cho mỗi kết quả tool và xóa các kết quả cũ sớm hơn:
 
 ```json
 {
   "contextPruning": {
     "mode": "cache-ttl",
-    "softTrimRatio": 0.2,
     "hardClearRatio": 0.4,
+    "minPrunableToolChars": 20000,
     "softTrim": {
       "maxChars": 2000,
       "headChars": 800,
@@ -219,7 +223,7 @@ Khi pipeline consolidation đã thăng cấp một khối kiến thức lên L0 
 - **Context gần đây luôn được bảo vệ.** `keepLastAssistants` assistant turn gần nhất và các kết quả tool liên quan không bao giờ bị chạm đến.
 - **Kết quả soft-trim vẫn cung cấp thông tin.** Agent thấy phần đầu và cuối của output dài, thường chứa thông tin liên quan nhất (tiêu đề, tóm tắt, dòng cuối).
 - **Kết quả hard-clear có thể khiến agent gọi lại tool.** Nếu agent không còn thấy kết quả tool, nó có thể chạy lại tool để lấy lại thông tin. Đây là hành vi bình thường.
-- **Kích thước context window ảnh hưởng đến mức độ pruning.** Ngưỡng pruning là tỷ lệ của context window thực tế của model. Agent cấu hình với context window lớn hơn sẽ pruning ít tích cực hơn.
+- **Kích thước context window ảnh hưởng đến mức độ pruning.** Ngưỡng pruning là tỷ lệ của ngân sách lịch sử, được tính từ context window thực tế của model. Agent cấu hình với context window lớn hơn sẽ pruning ít tích cực hơn.
 
 ---
 
@@ -227,11 +231,11 @@ Khi pipeline consolidation đã thăng cấp một khối kiến thức lên L0 
 
 **Pruning không bao giờ kích hoạt**
 
-Pruning được bật mặc định. Nếu nó không hoạt động, xác nhận rằng `mode` không bị đặt tường minh thành `"off"` trong config agent. Cũng xác nhận rằng `contextWindow` đã được đặt trên agent — pruning cần số token để tính tỷ lệ. Ngoài ra, kiểm tra xem tỷ lệ context có thực sự đạt `softTrimRatio` (mặc định 0.25) không.
+Pruning được bật mặc định. Nếu nó không hoạt động, xác nhận rằng `mode` không bị đặt tường minh thành `"off"` trong config agent. Cũng xác nhận rằng `contextWindow` đã được đặt trên agent — pruning cần số token để tính tỷ lệ. Cuối cùng, kiểm tra xem lịch sử có thực sự vượt 70% ngân sách lịch sử không; dưới mức đó pruning không làm gì.
 
 **Agent gọi lại tool bất ngờ**
 
-Hard clear xóa hoàn toàn nội dung kết quả tool. Nếu agent cần nội dung đó, nó sẽ gọi lại tool. Hạ `hardClearRatio` hoặc tăng `minPrunableToolChars` để trì hoãn hard clear, hoặc tắt bằng `hardClear.enabled: false`.
+Hard clear xóa hoàn toàn nội dung kết quả tool. Nếu agent cần nội dung đó, nó sẽ gọi lại tool. Nâng `hardClearRatio` hoặc tăng `minPrunableToolChars` để trì hoãn hard clear, hoặc tắt bằng `hardClear.enabled: false`.
 
 **Kết quả trim cắt mất nội dung quan trọng**
 
@@ -248,10 +252,6 @@ Pruning chỉ tác động lên kết quả tool. Nếu user message dài hoặc
 ### Đếm token Tiktoken BPE
 
 GoClaw hiện dùng tokenizer tiktoken BPE để đếm token chính xác thay vì heuristic `chars / 4` cũ. Điều này đặc biệt quan trọng với nội dung CJK (tiếng Việt và tiếng Trung), nơi heuristic thường đánh giá thấp đáng kể mức sử dụng token. Khi tiktoken được bật, tất cả tỷ lệ pruning được tính dựa trên số token thực tế thay vì ước tính ký tự.
-
-### Pass 0 — Kiểm tra per-result
-
-Trước khi các pass pruning thông thường bắt đầu, bất kỳ kết quả tool đơn lẻ nào vượt quá **30% context window** sẽ bị force-trim. Điều này xử lý các output ngoại lệ (ví dụ: đọc file lớn hoặc phản hồi API khổng lồ) ngay cả khi tỷ lệ context tổng thể vẫn còn dưới `softTrimRatio`. Kết quả trim giữ tỷ lệ 70/30 phần đầu/đuôi.
 
 ### Bảo vệ Media Tool
 
@@ -288,7 +288,10 @@ History ngắn nhận ngân sách nhỏ hơn (floor: 1024 token) và history dà
 
 ### Khôi phục khi nén tràn ngân sách (Compaction Overflow Recovery)
 
-Khi context vẫn vượt ngân sách sau một lần nén (ví dụ: system prompt và tool schema đã gần lấp đầy context window), GoClaw thực hiện một lượt khôi phục thứ cấp trước khi trả về lỗi. Cơ chế này (PR #958) giới hạn tối đa một lần thử lại và chỉ trả về lỗi `context overflow after compaction` khi lượt thứ hai cũng thất bại. Trên thực tế, điều này ngăn lỗi cứng đối với agent có tool schema hoặc system prompt lớn.
+GoClaw xử lý tràn context khác nhau tùy thời điểm phát hiện:
+
+- **Trước request** — nếu lịch sử vẫn vượt ngân sách sau pruning và compaction (ví dụ: chỉ riêng system prompt và tool schema đã gần lấp đầy context window), GoClaw dừng lần chạy. Không có lượt compaction thứ hai.
+- **Sau request** — nếu provider báo tràn context, hoặc trả về phản hồi rỗng vì chạm giới hạn độ dài, GoClaw chạy một lần compaction khẩn cấp rồi thử lại. Nếu provider lại báo tràn, lần chạy thất bại với lỗi `context overflow after compaction`.
 
 ### Bảo toàn message đang xử lý (Pending-Message Preservation)
 

@@ -35,7 +35,7 @@ Agents can self-configure heartbeat during a conversation:
 
 ## HEARTBEAT.md Checklist
 
-HEARTBEAT.md is an agent context file that defines what the agent should do during each heartbeat run. It lives alongside your other context files (BOOTSTRAP.md, SKILLS.md, etc.).
+HEARTBEAT.md is an agent context file that defines what the agent should do during each heartbeat run. It lives alongside your other context files (AGENTS.md, SOUL.md, IDENTITY.md, etc.).
 
 **How to write one:**
 
@@ -134,21 +134,28 @@ The `suppress_count` field tracks how often suppression fires, giving you a sign
 
 ## Provider & Model Override
 
-You can run heartbeats on a cheaper model than your agent's default:
+You can run heartbeats on a cheaper model than your agent's default. Set it in the Dashboard (**Model & Context** section) or with the `heartbeat.set` RPC method:
 
 ```json
 {
-  "action": "set",
-  "provider_name": "openai",
-  "model": "gpt-4o-mini"
+  "type": "req",
+  "id": "1",
+  "method": "heartbeat.set",
+  "params": {
+    "agentId": "3f2a1b4c-0000-0000-0000-000000000000",
+    "providerName": "openai",
+    "model": "gpt-4o-mini"
+  }
 }
 ```
 
-This is applied only during heartbeat runs. Your agent's regular conversations continue using its configured model. The override is useful when heartbeat frequency is high and you want to manage costs.
+The agent's own `heartbeat` tool cannot change the provider or model.
+
+The override is applied only during heartbeat runs. Your agent's regular conversations continue using its configured model. It is useful when heartbeat frequency is high and you want to manage costs.
 
 ## Light Context Mode
 
-By default, the agent loads all its context files (BOOTSTRAP.md, SKILLS.md, INSTRUCTIONS.md, etc.) before each run. Enabling `light_context` skips all of them and injects only HEARTBEAT.md:
+By default, the agent loads all its context files (AGENTS.md, SOUL.md, IDENTITY.md, USER.md, CAPABILITIES.md, etc.) before each run. Enabling `light_context` skips all of them and injects only HEARTBEAT.md:
 
 ```json
 { "action": "set", "light_context": true }
@@ -200,7 +207,7 @@ Permission for mutation actions (`set`, `toggle`, `set_checklist`) falls back to
 **HeartbeatCard** (Agent Detail → overview) — Quick status overview: enabled toggle, interval, active hours, delivery target, model override badge, last run time, next run countdown, run/suppress counts, and last error.
 
 **HeartbeatConfigDialog** — Five sections:
-1. **Basic** — Enable switch, interval slider (5–300 min), custom prompt
+1. **Basic** — Enable switch, interval in minutes (minimum 5), custom prompt
 2. **Schedule** — Active hours start/end (HH:MM), timezone selector
 3. **Delivery** — Channel dropdown, chat ID, fetch-targets button
 4. **Model & Context** — Provider/model selectors, isolated session toggle, light context toggle, max retries
@@ -216,7 +223,7 @@ Permission for mutation actions (`set`, `toggle`, `set_checklist`) falls back to
 | Schedule types | Fixed interval only | `at`, `every`, `cron` (5-field expr) |
 | Minimum interval | 300 seconds | No minimum |
 | Checklist source | HEARTBEAT.md context file | `message` field in job |
-| Suppression | `HEARTBEAT_OK` token | None |
+| Suppression | `HEARTBEAT_OK` token | [`NO_REPLY` token](scheduling-cron.md#no_reply-suppression) |
 | Queue-aware | Skips if agent busy (no advance) | Runs regardless |
 | Model override | Configurable per-heartbeat | Not available |
 | Light context | Configurable | Not available |
@@ -238,7 +245,7 @@ Permission for mutation actions (`set`, `toggle`, `set_checklist`) falls back to
 ## What's Next
 
 - [Scheduling & Cron](scheduling-cron.md) — general-purpose scheduled tasks and cron expressions
-- [Custom Tools](custom-tools.md) — give your agent shell commands and APIs to call during heartbeat runs
+- [Custom Tools](custom-tools.md) — ways to give your agent more to work with during heartbeat runs
 - [Sandbox](sandbox.md) — isolate code execution during agent runs
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

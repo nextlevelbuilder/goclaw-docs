@@ -35,7 +35,7 @@ Thay đổi diễn ra dần dần. Agent được hướng dẫn chỉ cập nh�
 |---|---|---|
 | `self_evolve` | Agent Settings → General tab → Self-Evolution toggle | `false` |
 
-Chỉ hiển thị cho predefined agents. Cài đặt được lưu dưới dạng `self_evolve` trong `agents.other_config`.
+Chỉ hiển thị cho predefined agents. Cài đặt được lưu trong cột `self_evolve` của bảng `agents`.
 
 ### Agent có thể và không thể thay đổi gì
 
@@ -66,11 +66,10 @@ Make changes incrementally based on clear user feedback patterns.
 
 ### Chức năng
 
-Khi `skill_evolve` được bật, GoClaw khuyến khích agents ghi lại các quy trình phức tạp nhiều bước thành skill có thể tái sử dụng. Vòng lặp có ba điểm tương tác:
+Khi `skill_evolve` được bật, GoClaw khuyến khích agents ghi lại các quy trình phức tạp nhiều bước thành skill có thể tái sử dụng. Vòng lặp có hai điểm tương tác:
 
-1. **Hướng dẫn system prompt** — được tiêm vào đầu mỗi request với tiêu chí SHOULD/SHOULD NOT
-2. **Budget nudges** — nhắc nhở tạm thời được tiêm vào giữa vòng lặp tại 70% và 90% ngân sách vòng lặp
-3. **Postscript suggestion** — được thêm vào cuối phản hồi của agent khi số lượng tool call đủ lớn; yêu cầu sự đồng ý rõ ràng từ người dùng
+1. **Hướng dẫn system prompt** — một mục Skill Creation ngắn được tiêm vào đầu mỗi request
+2. **Postscript suggestion** — được thêm vào cuối phản hồi của agent khi số lượng tool call đủ lớn; yêu cầu sự đồng ý rõ ràng từ người dùng
 
 Không có skill nào được tạo mà không có người dùng trả lời "save as skill". Trả lời "skip" sẽ không thực hiện gì.
 
@@ -81,7 +80,7 @@ Không có skill nào được tạo mà không có người dùng trả lời "
 | `skill_evolve` | Agent Settings → Config tab → Skill Learning toggle | `false` |
 | `skill_nudge_interval` | Config tab → ô nhập interval | `15` |
 
-`skill_nudge_interval` là số lượng tool call tối thiểu trong một lần chạy trước khi postscript được kích hoạt. Đặt thành `0` để tắt hoàn toàn postscript trong khi vẫn giữ budget nudges.
+`skill_nudge_interval` là số lượng tool call tối thiểu trong một lần chạy trước khi postscript được kích hoạt. Giá trị từ `0` trở xuống sẽ quay về mặc định `15`; muốn postscript xuất hiện ít hơn, hãy đặt số lớn hơn.
 
 Open agents luôn nhận `skill_evolve=false` bất kể cài đặt trong database — việc này được thực thi ở tầng resolver.
 
@@ -93,9 +92,6 @@ Admin bật skill_evolve
 System prompt bao gồm hướng dẫn Skill Creation (mỗi request)
         ↓
 Agent xử lý request (think → act → observe)
-        ↓
-  ≥70% ngân sách vòng lặp? → nudge tạm thời (gợi ý nhẹ)
-  ≥90% ngân sách vòng lặp? → nudge tạm thời (mức độ vừa phải)
         ↓
 Agent hoàn thành task
         ↓
@@ -113,49 +109,28 @@ Agent hoàn thành task
 
 ### Hướng dẫn system prompt
 
-Khi `skill_evolve=true` và `skill_manage` tool được đăng ký, GoClaw tiêm đoạn này (~135 token mỗi request):
+Khi `skill_evolve=true` và `skill_manage` tool được đăng ký, GoClaw tiêm một mục ngắn như sau (~70 token mỗi request):
 
 ```
-### Skill Creation (recommended after complex tasks)
+### Skill Creation
 
-After completing a complex task (5+ tool calls), consider:
-"Would this process be useful again in the future?"
-
-SHOULD create skill when:
-- Process is repeatable with different inputs
-- Multiple steps that are easy to forget
-- Domain-specific workflow others could benefit from
-
-SHOULD NOT create skill when:
-- One-time task specific to this user/context
-- Debugging or troubleshooting (too context-dependent)
-- Simple tasks (< 5 tool calls)
-- User explicitly said "skip" or declined
-
-Creating: skill_manage(action="create", content="---\nname: ...\n...")
-Improving: skill_manage(action="patch", slug="...", find="...", replace="...")
-Removing: skill_manage(action="delete", slug="...")
-
-Constraints:
-- You can only manage skills you created (not system or other users' skills)
-- Quality over quantity — one excellent skill beats five mediocre ones
-- Ask user before creating if unsure
+After complex tasks (5+ tool calls), create skills for repeatable multi-step processes.
+Skip for one-time tasks, debugging, or simple tasks. Ask user before creating.
+Use: `skill_manage(action="create|patch|delete", ...)`. Only manage your own skills.
 ```
 
 ### Budget nudges
 
-Đây là các user message tạm thời được tiêm vào vòng lặp agent. Chúng **không** được lưu vào session history và mỗi loại chỉ kích hoạt tối đa một lần mỗi lần chạy.
+Budget nudges là thông báo chung nhắc agent kết thúc công việc, không thuộc skill learning. GoClaw gửi chúng cho **mọi** agent, bất kể `skill_evolve` có bật hay không. Mỗi thông báo được thêm vào cuộc hội thoại dưới dạng user message, được lưu vào session history và chỉ kích hoạt tối đa một lần mỗi lần chạy.
 
-**Tại 70% ngân sách vòng lặp (~31 token):**
+**Tại 70% ngân sách vòng lặp:**
 ```
-[System] You are at 70% of your iteration budget. Consider whether any
-patterns from this session would make a good skill.
+[System] You have used 70% of your iteration budget. Start wrapping up your work.
 ```
 
-**Tại 90% ngân sách vòng lặp (~48 token):**
+**Tại 90% ngân sách vòng lặp:**
 ```
-[System] You are at 90% of your iteration budget. If this session involved
-reusable patterns, consider saving them as a skill before completing.
+[System] URGENT: You are at 90% of your iteration budget. Wrap up immediately — deliver final results now.
 ```
 
 ### Postscript suggestion
@@ -238,7 +213,7 @@ skill_manage(
 
 ### publish_skill tool
 
-`publish_skill` là con đường thay thế để đăng ký toàn bộ thư mục local thành một skill. Tool này luôn khả dụng dưới dạng built-in tool toggle (không bị kiểm soát bởi `skill_evolve`).
+`publish_skill` là con đường thay thế để đăng ký toàn bộ thư mục local thành một skill. Đây là một built-in tool toggle và không bị kiểm soát bởi `skill_evolve`. Cả `publish_skill` lẫn `skill_manage` đều không có trong phiên bản Lite.
 
 ```
 publish_skill(path="./skills/my-skill")
@@ -252,7 +227,7 @@ Thư mục phải chứa `SKILL.md` với `name` trong frontmatter. Skill bắt 
 |---|---|---|
 | Đầu vào | Chuỗi nội dung | Đường dẫn thư mục |
 | File | SKILL.md cùng file văn bản đi kèm trực tiếp (`files=...`); patch sao chép companion hiện có sang version mới | Toàn bộ thư mục (scripts, assets, v.v.) |
-| Kiểm soát bởi | Config `skill_evolve` | Built-in tool toggle (luôn khả dụng) |
+| Kiểm soát bởi | Config `skill_evolve` | Built-in tool toggle (phiên bản Standard) |
 | Hướng dẫn | Tiêm qua skill_evolve prompt | Dùng `skill-creator` core skill |
 | Auto-grant | Có | Có |
 
@@ -283,11 +258,11 @@ Kiểm tra quyền sở hữu ba tầng trên tất cả các đường thay đ�
 
 | Tầng | Kiểm tra |
 |---|---|
-| `skill_manage` tool | `GetSkillOwnerIDBySlug(slug)` trước patch/delete |
-| HTTP API | `GetSkillOwnerID(uuid)` + bypass cho admin |
+| `skill_manage` tool | `GetSkillOwnerIDBySlug(slug)` hoặc quyền `can_manage` của agent trước patch/delete |
+| HTTP API | Mọi thao tác ghi skill đều yêu cầu vai trò admin |
 | WebSocket gateway | Interface `skillOwnerGetter` + bypass cho admin |
 
-Agents chỉ có thể sửa đổi skill do chính mình tạo ra. Admin có thể bypass kiểm tra quyền sở hữu. System skills (`is_system=true`) không thể sửa đổi qua bất kỳ đường nào.
+Skill thuộc sở hữu của người dùng mà nó được tạo cho, không thuộc về agent. Agent có thể patch hoặc delete một skill khi chạy cho chủ sở hữu hoặc khi có quyền `can_manage` trên skill đó. Việc tạo hoặc publish skill tự động cấp quyền `can_manage` cho agent đang gọi. Admin có thể bypass kiểm tra quyền sở hữu. System skills (`is_system=true`) không thể sửa đổi qua bất kỳ đường nào.
 
 ### Lớp 3 — Bảo Vệ System Skill
 
@@ -297,7 +272,7 @@ System skills luôn ở chế độ chỉ đọc. Bất kỳ cố gắng patch h
 
 | Bảo vệ | Chi tiết |
 |---|---|
-| Phát hiện symlink | `filepath.WalkDir` kiểm tra symlink — từ chối tất cả |
+| Xử lý symlink | Symlink bị bỏ qua khi sao chép file của skill |
 | Path traversal | Từ chối các path chứa đoạn `..` |
 | Giới hạn kích thước SKILL.md | Tối đa 100 KB |
 | Giới hạn kích thước companion files | Tối đa 20 MB tổng cộng (scripts, assets) |
@@ -329,13 +304,13 @@ Việc tạo version đồng thời cho cùng một skill được tuần tự h
 | Thành phần | Khi nào hoạt động | Xấp xỉ token | Lưu vào session? |
 |---|---|---|---|
 | Self-evolve section | `self_evolve=true` | ~95 | Mỗi request |
-| Hướng dẫn skill creation | `skill_evolve=true` | ~135 | Mỗi request |
+| Hướng dẫn skill creation | `skill_evolve=true` | ~70 | Mỗi request |
 | Định nghĩa `skill_manage` tool | `skill_evolve=true` | ~290 | Mỗi request |
-| Budget nudge 70% | iter ≥ 70% tối đa | ~31 | Không (tạm thời) |
-| Budget nudge 90% | iter ≥ 90% tối đa | ~48 | Không (tạm thời) |
+| Budget nudge 70% | iter ≥ 70% tối đa (mọi agent) | ~20 | Có |
+| Budget nudge 90% | iter ≥ 90% tối đa (mọi agent) | ~25 | Có |
 | Postscript | toolCalls ≥ interval | ~35 | Có |
 
-Chi phí tối đa mỗi lần chạy với cả hai tính năng bật: ~305 token cho skill learning (~1,5% của context 128K). Khi cả hai tắt (mặc định), chi phí token bằng không.
+Khi bật cả hai tính năng, chi phí thêm là khoảng 455 token mỗi request cộng với postscript. Khi cả hai tắt (mặc định), không tính năng nào thêm token.
 
 ---
 
@@ -348,55 +323,72 @@ v3 bổ sung tiến hóa tự động dựa trên metrics cho predefined agents.
 ```
 Metrics thu thập trong quá trình chạy agent (cửa sổ 7 ngày)
     ↓
-SuggestionEngine.Analyze() — chạy hàng ngày theo cron
-    ├─ LowRetrievalUsageRule  (avg recall < ngưỡng)
-    ├─ ToolFailureRule         (tỷ lệ lỗi tool > 20%)
-    └─ RepeatedToolRule        (tool gọi liên tiếp 5+ lần)
+SuggestionEngine.Analyze() — chạy bốn lần mỗi ngày
+    ├─ LowRetrievalUsageRule  (tỷ lệ sử dụng < 0.2 trên 50+ truy vấn)
+    ├─ ToolFailureRule         (tỷ lệ thành công < 10% trên 20+ lần gọi)
+    └─ RepeatedToolRule        (100+ lần gọi trong 7 ngày, tỷ lệ thành công > 50%)
     ↓
 Suggestion được tạo với trạng thái "pending"
     ↓
-Admin xem xét → approve / reject / rollback
+Admin xem xét → approve / reject
 ```
 
 ### Loại Metrics
 
 | Loại | Nội dung theo dõi | Ví dụ |
 |------|------------------|-------|
-| `tool` | Hiệu suất từng tool | invocation_count, success_rate, failure_count |
-| `retrieval` | Chất lượng truy xuất kiến thức | recall_rate, precision, relevance_score |
-| `feedback` | Tín hiệu hài lòng của người dùng | rating, sentiment, effectiveness_score |
+| `tool` | Hiệu suất từng tool | call_count, success_rate, avg_duration_ms |
+| `retrieval` | Chất lượng truy xuất kiến thức | query_count, usage_rate, avg_score |
+
+Metrics được tổng hợp theo cửa sổ trượt 7 ngày. Cần ít nhất 100 điểm dữ liệu retrieval trước khi có thể áp dụng suggestion `threshold`.
 
 ### Loại Suggestion
 
 | Loại | Điều kiện kích hoạt | Khuyến nghị |
 |------|---------------------|-------------|
-| `low_retrieval_usage` | Avg recall dưới ngưỡng 7 ngày | Giảm `retrieval_threshold` ≤ 0.1 |
-| `tool_failure` | Tỷ lệ lỗi tool đơn > 20% | Xem lại cấu hình tool hoặc thêm fallback |
-| `repeated_tool` | Tool gọi liên tiếp 5+ lần | Trích xuất workflow thành skill |
+| `threshold` | Dưới 20% kết quả truy xuất được dùng trong phản hồi, trên ít nhất 50 truy vấn | Tăng `retrieval_threshold` thêm 0.1 |
+| `tool_order` | Tool thành công dưới 10% trong ít nhất 20 lần gọi | Tắt hoặc sửa tool |
+| `skill_add` | Tool được gọi hơn 100 lần trong 7 ngày với tỷ lệ thành công trên 50% | Trích xuất workflow thành skill |
+
+Tại một thời điểm, mỗi agent và tool (hoặc nguồn retrieval) chỉ có một suggestion đang chờ cho mỗi loại (chống trùng lặp).
+
+Tác dụng của việc approve một suggestion tùy thuộc vào loại:
+
+- **`threshold`** — ghi `retrieval_threshold` mới vào `other_config` của agent. Retrieval chưa đọc giá trị này nên kết quả tìm kiếm không thay đổi.
+- **`tool_order`** — tắt tool cho **toàn bộ tenant**, không chỉ riêng agent này.
+- **`skill_add`** — tạo skill từ bản nháp được đề xuất.
 
 ### Guardrail Tự Động
+
+Suggestion `threshold` được áp dụng khi bạn approve nó. Các guardrail có sẵn ngăn tham số thay đổi quá mức. Chúng luôn dùng các giá trị dưới đây và không thể cấu hình:
 
 | Guardrail | Mặc định | Mục đích |
 |-----------|---------|---------|
 | `max_delta_per_cycle` | 0.1 | Thay đổi tham số tối đa mỗi chu kỳ |
 | `min_data_points` | 100 | Số lượng metrics tối thiểu trước khi áp dụng |
-| `rollback_on_drop_pct` | 20.0 | Tự động rollback nếu chất lượng giảm >20% |
+| `rollback_on_drop_pct` | 20.0 | Tự động rollback nếu tỷ lệ sử dụng giảm >20% sau khi áp dụng (kiểm tra hàng tuần, Chủ nhật lúc 03:00) |
 | `locked_params` | `[]` | Tham số không thể tự động thay đổi |
 
 ### Cấu hình Evolution Cron
 
-```json
-{
-  "evolution_enabled": true,
-  "evolution_cron_schedule": "every day at 02:00",
-  "evolution_guardrails": {
-    "max_delta_per_cycle": 0.1,
-    "min_data_points": 100,
-    "rollback_on_drop_pct": 20.0,
-    "locked_params": []
-  }
-}
+Phân tích chạy 1 phút sau khi gateway khởi động, sau đó chạy hằng ngày lúc 03:00, 09:00, 15:00 và 21:00 theo giờ server. Lịch này không thể cấu hình.
+
+Hai cờ theo từng agent điều khiển việc này. Cả hai mặc định tắt, và phải bật cả hai thì suggestion mới xuất hiện:
+
+| Cờ | Chức năng |
+|------|--------------|
+| `self_evolution_metrics` | Thu thập metrics của tool và retrieval |
+| `self_evolution_suggestions` | Phân tích metrics và tạo suggestion |
+
+```bash
+# AGENT_ID là UUID của agent
+curl -X PATCH "http://localhost:18790/v1/agents/$AGENT_ID/v3-flags" \
+  -H "Authorization: Bearer $GOCLAW_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"self_evolution_metrics": true, "self_evolution_suggestions": true}'
 ```
+
+Đặt `self_evolution_metrics` thành `false` để dừng thu thập metrics cho một agent.
 
 ### HTTP API
 
@@ -404,7 +396,9 @@ Admin xem xét → approve / reject / rollback
 |--------|------|-------|
 | `GET` | `/v1/agents/{id}/evolution/metrics` | Truy vấn metrics |
 | `GET` | `/v1/agents/{id}/evolution/suggestions` | Danh sách suggestion |
-| `PATCH` | `/v1/agents/{id}/evolution/suggestions/{sid}` | Approve / reject / rollback |
+| `PATCH` | `/v1/agents/{id}/evolution/suggestions/{sid}` | Đặt `status` thành `approved`, `rejected` hoặc `rolled_back` |
+
+Đặt `rolled_back` chỉ thay đổi trạng thái của suggestion; nó không khôi phục các giá trị trước đó. Để hoàn tác một thay đổi đã áp dụng, hãy tự sửa cài đặt của agent hoặc tool. Không có phương thức WebSocket tương đương.
 
 ---
 
@@ -433,7 +427,7 @@ Usage được ghi nhận tự động khi agent dùng skill — **không có en
 
 | Trường | Giá trị | Ghi chú |
 |---|---|---|
-| Settings `mode` | `suggest_only` (mặc định), `auto_analyze` | v1 không tự động *patch* — `auto_analyze` chỉ tự động sinh suggestion |
+| Settings `mode` | `suggest_only` (mặc định), `auto_analyze` | Mode được lưu nhưng chưa làm thay đổi hành vi: `auto_analyze` không sinh suggestion nào, và không có gì được patch tự động |
 | Usage `status` | `started`, `succeeded`, `failed`, `abandoned` | Ghi nhận theo từng lần gọi skill |
 | Suggestion `status` | `pending`, `approved`, `rejected`, `applied` | Vòng đời của một suggestion cải tiến |
 
@@ -477,7 +471,7 @@ Các lệnh CLI tương ứng là `goclaw skills evolve`, `goclaw skills metrics
 | Không thấy toggle Self-Evolution | Agent không phải loại predefined | Self-evolution chỉ dành cho predefined agents |
 | Skill không được lưu sau postscript | Người dùng chưa trả lời "save as skill" | Postscript yêu cầu đồng ý rõ ràng — trả lời đúng cụm từ |
 | `skill_manage` không khả dụng cho agent | `skill_evolve=false` hoặc agent là open type | Bật `skill_evolve` trong Config tab; xác nhận agent là predefined |
-| Patch thất bại với lỗi "not owner" | Agent cố patch skill của agent khác | Mỗi agent chỉ có thể sửa đổi skill do mình tạo |
+| Patch thất bại với lỗi "not owner" | Skill thuộc về người dùng khác và agent không có quyền `can_manage` | Cấp quyền `can_manage` trên skill cho agent, hoặc patch với tư cách chủ sở hữu |
 | Patch thất bại với lỗi "system skill" | Cố sửa đổi built-in system skill | System skills luôn ở chế độ chỉ đọc |
 | Nội dung skill bị từ chối | Nội dung khớp với quy tắc bảo mật trong guard.go | Xóa pattern vi phạm; xem danh mục Lớp 1 ở trên |
 | File đi kèm bị `skill_manage` từ chối | Đường dẫn dùng `..`, đường dẫn tuyệt đối/Windows, dotfile, hoặc system artifact; hoặc file vượt 2 MB | Dùng đường dẫn tương đối sạch dưới skill root và giữ mỗi file văn bản dưới 2 MB |

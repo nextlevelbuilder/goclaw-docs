@@ -27,17 +27,16 @@ docker compose \
   up -d --build
 ```
 
-Lệnh này khởi chạy container `zenika/alpine-chrome:124` mở CDP trên cổng 9222. GoClaw kết nối tự động thông qua biến môi trường `GOCLAW_BROWSER_REMOTE_URL`, mà file compose đặt là `ws://chrome:9222`.
+Lệnh này khởi chạy container `chromedp/headless-shell:latest` mở CDP trên cổng 9222. GoClaw kết nối tự động thông qua biến môi trường `GOCLAW_BROWSER_REMOTE_URL`, mà file compose đặt là `ws://chrome:9222`.
 
 ```yaml
 # docker-compose.browser.yml (trích đoạn)
 services:
   chrome:
-    image: zenika/alpine-chrome:124
+    image: chromedp/headless-shell:latest
     command:
       - --no-sandbox
-      - --remote-debugging-address=0.0.0.0
-      - --remote-debugging-port=9222
+      - --headless=new
       - --remote-allow-origins=*
       - --disable-gpu
       - --disable-dev-shm-usage
@@ -45,7 +44,7 @@ services:
       - "${CHROME_CDP_PORT:-9222}:9222"
     shm_size: 2gb
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9222/json/version >/dev/null 2>&1"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9222"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -140,7 +139,7 @@ Quy trình chuẩn là:
 { "action": "screenshot", "targetId": "<id from open>", "fullPage": true }
 ```
 
-Ảnh chụp màn hình được lưu vào file tạm và trả về dưới dạng `MEDIA:/tmp/goclaw_screenshot_*.png` — pipeline media gửi nó dưới dạng ảnh (ví dụ: ảnh Telegram).
+Ảnh chụp màn hình được lưu trong workspace của agent và trả về dưới dạng `MEDIA:<workspace>/screenshots/screenshot_*.png` (thư mục tạm chỉ được dùng khi không có workspace) — pipeline media gửi nó dưới dạng ảnh (ví dụ: ảnh Telegram).
 
 ### Scrape nội dung trang
 
@@ -225,13 +224,13 @@ Cả ba endpoint đều yêu cầu auth **operator** (gateway token, API key, ho
 | `GET` | `/v1/browser/cookies?agent_id=&domain=&name=&path=` | Liệt kê **metadata** cookie đã sync (không bao giờ trả về giá trị) |
 | `DELETE` | `/v1/browser/cookies?agent_id=&domain=&name=&path=` | Thu hồi cookie đã sync |
 
-Client chỉ chọn được `agent_id`. **Tenant và user được lấy từ auth context**, không phải từ request body — một client không thể giả mạo cookie của user khác. Sync bị từ chối khi auth context không có user, hoặc khi không có `agent_id`.
+Client chỉ chọn được `agent_id`. Giá trị này phải là **UUID** của agent, không phải key của agent hay `default` — trình duyệt tra cứu cookie theo UUID, nên cookie được sync dưới giá trị khác sẽ không bao giờ được dùng. **Tenant và user được lấy từ auth context**, không phải từ request body — một client không thể giả mạo cookie của user khác. Sync bị từ chối khi auth context không có user, hoặc khi không có `agent_id`.
 
 **Request body cho sync:**
 
 ```json
 {
-  "agent_id": "default",
+  "agent_id": "3f2a1b4c-0000-0000-0000-000000000000",
   "source": "chrome-selected-cookie-sync",
   "cookies": [
     {
@@ -278,7 +277,7 @@ Extension nằm trong repo GoClaw tại `extensions/chrome-selected-cookie-sync/
    - **Gateway URL** — ví dụ `http://localhost:18790`
    - **Token** — một operator token (gửi dưới dạng `Authorization: Bearer <token>`)
    - **User ID** — gửi dưới dạng header `X-GoClaw-User-Id`
-   - **Agent ID** — ví dụ `default`
+   - **Agent ID** — UUID của agent
 4. Bấm **Grant access** để cấp host permission cho site hiện tại, rồi **Refresh** để liệt kê cookie của site.
 5. Tick các cookie muốn chia sẻ (hoặc **Select all**), rồi bấm **Sync**. Popup xác nhận `Synced N cookies.`
 
@@ -291,7 +290,7 @@ Cài đặt được lưu trong `chrome.storage.local`. Extension yêu cầu gat
 - **Bảo vệ SSRF**: GoClaw áp dụng lọc SSRF cho đầu vào tool — agent không thể dễ dàng bị hướng đến các địa chỉ mạng nội bộ.
 - **Cờ no-sandbox**: Config docker compose truyền `--no-sandbox` là bắt buộc bên trong container. Không dùng cờ này trên host nếu không có cô lập container.
 - **Bộ nhớ chia sẻ**: Chrome tốn nhiều bộ nhớ. Sidecar được cấu hình với `shm_size: 2gb` và giới hạn bộ nhớ 2GB. Điều chỉnh theo workload của bạn.
-- **Cổng CDP được mở**: Theo mặc định, cổng 9222 chỉ truy cập được trong mạng Docker. Không mở công khai — CDP cho phép kiểm soát trình duyệt hoàn toàn mà không cần xác thực.
+- **Cổng CDP được mở**: `docker-compose.browser.yml` publish cổng 9222 trên host (đổi bằng `CHROME_CDP_PORT`). CDP cho phép kiểm soát trình duyệt hoàn toàn mà không cần xác thực, vì vậy hãy chặn cổng này bằng firewall hoặc xóa mapping `ports` trong production. GoClaw kết nối tới Chrome qua mạng Docker và không cần cổng trên host.
 
 ---
 
@@ -334,7 +333,7 @@ Trả về:
 | `snapshot failed` | Trang chưa tải xong | Thêm action `wait` sau `open` |
 | Ảnh chụp màn hình trắng | Vấn đề render GPU | Đảm bảo cờ `--disable-gpu` được đặt (đã có trong compose) |
 | Sử dụng bộ nhớ cao | Nhiều tab đang mở | Gọi `close` trên tab khi xong |
-| Cổng CDP bị mở công khai | Cấu hình ports sai | Xóa `9222` khỏi host port mappings trong production |
+| Cổng CDP bị mở công khai | File compose publish `9222` trên host | Xóa `9222` khỏi host port mappings trong production |
 
 ---
 

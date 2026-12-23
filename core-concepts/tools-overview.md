@@ -4,28 +4,28 @@
 
 ## Overview
 
-Tools are how agents interact with the world beyond generating text. An agent can search the web, read files, run code, query memory, collaborate via agent teams, and more. GoClaw includes 50+ built-in tools (extensible via MCP and custom tools per agent) across 14 categories.
+Tools are how agents interact with the world beyond generating text. An agent can search the web, read files, run code, query memory, collaborate via agent teams, and more. GoClaw includes 50+ built-in tools, extensible via MCP servers and skills.
 
 ## Tool Categories
 
 | Category | Tools | What They Do |
 |----------|-------|-------------|
-| **Filesystem** (`group:fs`) | read_file, write_file, edit, list_files, search, glob, send_file | Read, write, edit, and search files in the agent workspace; `send_file` delivers an existing file as an attachment |
-| **Runtime** (`group:runtime`) | exec, credentialed_exec | Run shell commands; execute CLI tools with injected credentials |
+| **Filesystem** (`group:fs`) | read_file, write_file, edit, list_files | Read, write, edit, and list files in the agent workspace |
+| **Runtime** (`group:runtime`) | exec, wait | Run shell commands, including CLI tools with injected credentials; pause execution between tool calls (`wait` — see below) |
 | **Web** (`group:web`) | web_search, web_fetch | Search the web (Exa, Tavily, Brave, DuckDuckGo) and fetch pages |
-| **Memory** (`group:memory`) | memory_search, memory_get, memory_expand | Query long-term memory (hybrid vector + FTS search); expand full episodic content by ID (L2 retrieval) |
-| **Knowledge** (`group:knowledge`) | vault_search, knowledge_graph_search, skill_search | Unified vault/memory/knowledge-graph search; search entities and relationships; discover skills |
+| **Memory** (`group:memory`) | memory_search, memory_get, memory_expand | Query long-term memory (hybrid vector + FTS search); expand full episodic content by ID (L2 retrieval). `memory_expand` is not part of `group:memory` |
+| **Knowledge** (no group) | knowledge_graph_search | Search entities and relationships in the knowledge graph |
 | **Vault** (`group:vault`) | vault_search, vault_read | Search and read vault documents; governed by the `group:vault` policy group |
 | **Sessions** (`group:sessions`) | sessions_list, sessions_history, sessions_send, session_status, spawn | Manage conversation sessions; spawn subagents |
-| **Teams** (`group:teams`) | team_tasks, team_message | Collaborate with agent teams via shared task board and mailbox |
-| **Automation** (`group:automation`) | cron, datetime, wait | Schedule recurring jobs; get current date/time; pause execution between tool calls (`wait` — see below) |
-| **Messaging** (`group:messaging`) | message, create_forum_topic | Send messages; create Telegram forum topics |
-| **Media Generation** (`group:media_gen`) | create_image, create_image_byteplus, create_audio, create_video, create_video_byteplus, tts, image_generation | Generate images, audio, video, and text-to-speech; `image_generation` is a native tool for Codex/OpenAI-compat (tri-level gate: provider capability + `other_config.allow_image_generation` + header `x-goclaw-no-image-gen`) — see [Media Generation](/advanced/media-generation) |
-| **Browser** | browser | Navigate web pages, take screenshots, interact with elements |
-| **Media Reading** (`group:media_read`) | read_image, read_audio, read_document, read_video | Analyze images (file, attachment, or URL), transcribe audio, extract documents (PDF, DOCX, images; optional local-first extraction via pdftotext/pandoc), analyze video (file or URL) — see [Media Generation](/advanced/media-generation) |
-| **Skills** (`group:skills`) | use_skill, publish_skill | Invoke and publish skills |
-| **Workspace** | workspace_dir | Resolve workspace directory for team/user context |
-| **AI** | openai_compat_call | Call OpenAI-compatible endpoints with custom request formats |
+| **Teams** (`group:team`) | team_tasks | Collaborate with agent teams via the shared task board |
+| **Automation** (`group:automation`) | cron | Schedule recurring jobs |
+| **Delegation** (no group) | delegate | Hand a task to another agent connected by an agent link |
+| **Messaging** (`group:messaging`) | message, create_forum_topic, list_group_members | Send messages; create Telegram forum topics; list the members of the current group chat |
+| **Media Generation** (no group) | create_image, create_audio, create_video, tts, image_generation | Generate images, audio, video, and text-to-speech; `image_generation` is a native tool for Codex/OpenAI-compat (tri-level gate: provider capability + `other_config.allow_image_generation` + header `x-goclaw-no-image-gen`) — see [Media Generation](/advanced/media-generation) |
+| **Browser** (`group:ui`) | browser | Navigate web pages, take screenshots, interact with elements |
+| **Media Reading** (no group) | read_image, read_audio, read_document, read_video | Analyze images (file, attachment, or URL), transcribe audio, extract documents (PDF, DOCX, images; optional local-first extraction via pdftotext/pandoc), analyze video (file or URL) — see [Media Generation](/advanced/media-generation) |
+| **Skills** (no group) | skill_search, use_skill, publish_skill, skill_manage | Discover, invoke, publish, and manage skills |
+| **Other** (no group) | datetime, heartbeat, send_file | Get the current date/time; manage the agent's heartbeat; deliver an existing file as an attachment |
 
 ### web_search Providers
 
@@ -33,9 +33,9 @@ Tools are how agents interact with the world beyond generating text. An agent ca
 
 | Provider | Notes |
 |----------|-------|
-| **Exa** | Requires `EXA_API_KEY` |
-| **Tavily** | Requires `TAVILY_API_KEY` |
-| **Brave** | Requires `BRAVE_API_KEY` |
+| **Exa** | Requires an API key (`exa.api_key` in the tool settings) |
+| **Tavily** | Requires an API key (`tavily.api_key` in the tool settings) |
+| **Brave** | Requires an API key (`brave.api_key` in the tool settings) |
 | **DuckDuckGo** | Free fallback — used last if no API keys for the others |
 
 > **Breaking change (v3.2+):** `config.json5 tools.web.*` has been removed. Configuration is now tenant-only. Existing keys are auto-migrated on first startup (data hook 055).
@@ -43,14 +43,18 @@ Tools are how agents interact with the world beyond generating text. An agent ca
 Configure `web_search` via the dashboard (**Config → Tools → Web Search**) or the API:
 
 ```bash
-# Set provider order via tenant-config API
+# Set provider order and API keys via tenant-config API
 PUT /v1/tools/builtin/web_search/tenant-config
 {
-  "provider_order": ["exa", "tavily", "brave", "duckduckgo"],
-  "brave": { "enabled": true, "max_results": 5 },
-  "exa": { "enabled": false }
+  "settings": {
+    "provider_order": ["exa", "tavily", "brave", "duckduckgo"],
+    "brave": { "enabled": true, "max_results": 5, "api_key": "your-brave-key" },
+    "exa": { "enabled": false }
+  }
 }
 ```
+
+API keys are moved out of the settings into the config secrets store and are not returned by the API. GoClaw does not read search API keys from environment variables.
 
 DuckDuckGo requires no API key and is always available as the final fallback — it cannot be disabled.
 
@@ -69,11 +73,11 @@ Use `memory_search` first to discover relevant episodic IDs, then `memory_expand
 
 > `vault_link` and `vault_backlinks` have been removed. Explicit wikilink creation and backlink tracing are no longer needed — the enrichment pipeline manages document relationships automatically.
 
-**BytePlus media tools** (`create_image_byteplus`, `create_video_byteplus`) are available when a `byteplus` provider is configured. Both use async job polling: image generation via Seedream returns a URL once the job completes; video generation via Seedance polls `/text-to-video-pro/status/{id}` for the result.
+**BytePlus media generation**: `create_image` and `create_video` can use a configured `byteplus` provider. Image generation uses Seedream; video generation uses Seedance and polls `/text-to-video-pro/status/{id}` until the job completes.
 
-> Additional tools like `mcp_tool_search` and channel-specific tools are registered dynamically. Tool groups can be referenced with `group:` prefix in allow/deny lists (e.g., `group:fs`).
+> Additional tools like `mcp_tool_search` and channel-specific tools are registered dynamically. Tool groups can be referenced with `group:` prefix in allow/deny lists (e.g., `group:fs`). An unknown group name matches nothing, so for tools marked "no group" above, list the tool names instead. `group:goclaw` covers most built-in tools, but not `send_file`.
 
-> **Delegation note**: The `delegate` tool has been removed. Delegation is now handled exclusively via agent teams: leads create tasks on the shared board (`team_tasks`) and delegate to member agents via `spawn`. See [Agent Teams](#agent-teams) for the current model.
+> **Delegation note**: The `delegate` tool hands a task to another agent and requires an agent link from the calling agent to the target. Inside a team, leads delegate by creating tasks on the shared board (`team_tasks`) with an assignee. `spawn` only clones the calling agent and does not accept a target agent. See [Agent Teams](../agent-teams/what-are-teams.md).
 
 ### `wait` — Pause Between Tool Calls
 
@@ -131,7 +135,7 @@ graph LR
 
 ### Parallel vs Sequential Scheduling
 
-When the LLM emits **multiple** tool calls in one turn, GoClaw decides whether to run them concurrently. Only registered **read-only** tools are eligible for bounded-parallel raw I/O. Mutating, async, MCP-bridged (`mcp_*`), `exec`/`bash`, `wait`, unknown/unregistered tools, and batches that exceed the tool-call budget run **sequentially**. A mixed batch containing any ineligible call runs entirely sequentially. `PreToolUse` hooks run before any parallel execution, and results are always processed in the original assistant order. This eligibility is driven by each tool's capability metadata (the side-effect class), so custom tools default to sequential unless registered read-only.
+When the LLM emits **multiple** tool calls in one turn, GoClaw decides whether to run them concurrently. Only registered **read-only** tools are eligible for bounded-parallel raw I/O. Mutating, async, MCP-bridged (`mcp_*`), `exec`/`bash`, `wait`, unknown/unregistered tools, and batches that exceed the tool-call budget run **sequentially**. A mixed batch containing any ineligible call runs entirely sequentially. `PreToolUse` hooks run before any parallel execution, and results are always processed in the original assistant order. This eligibility is driven by each tool's capability metadata (the side-effect class), so a tool runs sequentially unless it is registered as read-only.
 
 ## Tool Profiles
 
@@ -140,26 +144,24 @@ Profiles control which tools an agent can access:
 | Profile | Available Tools |
 |---------|----------------|
 | `full` | All registered tools (no restriction) |
-| `coding` | `group:fs`, `group:runtime`, `group:sessions`, `group:memory`, `group:web`, `group:knowledge`, `group:media_gen`, `group:media_read`, `group:skills` |
-| `messaging` | `group:messaging`, `group:web`, `group:sessions`, `group:media_read`, `skill_search` |
+| `coding` | `group:fs`, `group:runtime`, `group:sessions`, `group:memory`, `group:web`, `group:vault`, `read_image`, `create_image`, `skill_search` |
+| `messaging` | `group:messaging`, `wait`, `group:web`, `group:vault`, `sessions_list`, `sessions_history`, `sessions_send`, `session_status`, `read_image`, `skill_search` |
 | `minimal` | `session_status` only |
 
-Set the profile in agent config:
+Set the profile for all agents in `config.json`, optionally with a different profile per LLM provider:
 
 ```jsonc
 {
-  "agents": {
-    "defaults": {
-      "tools_profile": "full"
-    },
-    "list": {
-      "readonly-bot": {
-        "tools_profile": "messaging"
-      }
+  "tools": {
+    "profile": "full",
+    "byProvider": {
+      "groq": { "profile": "messaging" }
     }
   }
 }
 ```
+
+Profiles apply globally or per provider, not per agent. To restrict a single agent, use its allow and deny lists (see [Example: Restrict an Agent](#example-restrict-an-agent)).
 
 ## Tool Aliases
 
@@ -175,11 +177,11 @@ GoClaw registers aliases so agents can reference tools by alternative names. Thi
 | `WebSearch` | `web_search` |
 | `edit_file` | `edit` |
 
-Aliases appear as one-line descriptions in the system prompt. They are not separate tools — calling an alias invokes the underlying tool.
+Aliases are sent to the LLM provider as additional tool definitions; they are not listed in the system prompt. They are not separate tools — calling an alias invokes the underlying tool.
 
 ### Deterministic Ordering
 
-All tool names, aliases, and MCP tool descriptions are sorted lexicographically before being included in the system prompt. This ensures identical prompt prefixes across requests, maximizing LLM prompt cache hit rates (Anthropic and OpenAI cache by exact prefix match).
+All tool names, aliases, and MCP tool descriptions are sorted lexicographically before being sent to the provider. This ensures identical prompt prefixes across requests, maximizing LLM prompt cache hit rates (Anthropic and OpenAI cache by exact prefix match).
 
 ## Policy Engine
 
@@ -197,19 +199,19 @@ After allow lists, **deny lists** remove tools, then **alsoAllow** adds them bac
 
 ### Example: Restrict an Agent
 
-```jsonc
+Per-agent tool policy is stored on the agent as `tools_config`. Set it from the agent's settings in the dashboard or via the API:
+
+```bash
+PUT /v1/agents/{id}
 {
-  "agents": {
-    "list": {
-      "safe-bot": {
-        "tools_profile": "full",
-        "tools_deny": ["exec", "write_file"],
-        "tools_also_allow": ["read_file"]
-      }
-    }
+  "tools_config": {
+    "deny": ["exec", "write_file"],
+    "alsoAllow": ["read_file"]
   }
 }
 ```
+
+`tools_config` accepts `allow`, `deny`, `alsoAllow`, and `byProvider`.
 
 ## Filesystem Interceptors
 
@@ -217,19 +219,22 @@ Two special interceptors route file operations to the database:
 
 ### Context File Interceptor
 
-When an agent reads/writes context files (SOUL.md, IDENTITY.md, AGENTS.md, USER.md, USER_PREDEFINED.md, BOOTSTRAP.md, HEARTBEAT.md), the operation is routed to the `user_context_files` table instead of the filesystem. TOOLS.md is explicitly excluded from routing. This enables per-user customization and multi-tenant isolation.
+When an agent reads/writes context files (SOUL.md, IDENTITY.md, AGENTS.md, USER.md, USER_PREDEFINED.md, BOOTSTRAP.md, HEARTBEAT.md, CAPABILITIES.md), the operation is routed to the database instead of the filesystem. TOOLS.md is explicitly excluded from routing. This enables per-user customization and multi-tenant isolation.
+
+- **Open agents** — every context file is per-user, stored in `user_context_files`.
+- **Predefined agents** — USER.md and BOOTSTRAP.md are per-user; the other files are shared by all users and stored in `agent_context_files`. The file tools refuse to read or write the shared files, except HEARTBEAT.md, and SOUL.md and CAPABILITIES.md when `self_evolve` is enabled.
 
 ### Memory Interceptor
 
-Writes to `MEMORY.md`, `memory.md`, or `memory/*` are routed to the `memory_documents` table, automatically chunked and embedded for search.
+Writes to `MEMORY.md`, `memory.md`, or `memory/*` are routed to the `memory_documents` table. Files ending in `.md` are automatically chunked and embedded for search.
 
 ## Shell Safety
 
 ### `credentialed_exec` — Secure CLI Credential Injection
 
-The `credentialed_exec` tool runs CLI tools (gh, gcloud, aws, kubectl, terraform) with credentials auto-injected as environment variables directly into the child process — no shell, no credential leakage. Security layers: path verification (blocks `./gh` spoofing), shell operator blocking (`;`, `|`, `&&`), per-binary deny patterns (e.g., block `auth\s+`), and output scrubbing.
+Credentialed execution is built into the `exec` tool; it is not a separate tool the agent calls. When a command starts with a CLI tool registered for secure credentials (gh, gcloud, aws, kubectl, terraform), `exec` runs it with credentials auto-injected as environment variables directly into the child process — no shell, no credential leakage. Security layers: path verification (blocks `./gh` spoofing), shell operator blocking (`;`, `|`, `&&`), per-binary deny patterns (e.g., block `auth\s+`), and output scrubbing.
 
-A registered secure-CLI binary is gated even when reached through the plain `exec` tool: if the agent has no grant for it, `exec` refuses with `Binary "<name>" requires a secure CLI grant. Ask admin to grant access to this agent.` rather than running it with the host environment. The gate also unwraps shell wrappers (`sh -c`, `bash -c`, `env …`) up to 3 levels deep and fails closed if the grant lookup is unavailable.
+A registered secure-CLI binary is gated: if the agent has no grant for it, `exec` refuses with `Binary "<name>" requires a secure CLI grant. Ask admin to grant access to this agent.` rather than running it with the host environment. The gate also unwraps shell wrappers (`sh -c`, `bash -c`, `env …`) up to 3 levels deep and fails closed if the grant lookup is unavailable.
 
 **Windows environment inheritance:** On Windows, credentialed exec inherits system environment variables required by native CLIs — `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`, `COMSPEC`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, and `PROGRAMFILES`. These are non-secret runtime variables that most Win32 programs need to function. Credential values are still injected separately and scrubbed from output.
 
@@ -250,7 +255,7 @@ The `exec` tool enforces 15 deny groups — all enabled by default:
 | `crypto_mining` | `xmrig`, `cpuminer`, `stratum+tcp://` |
 | `filter_bypass` | `sed /e`, `sort --compress-program`, `git --upload-pack`, `rg --pre=`, `man --html=` |
 | `network_recon` | `nmap`/`masscan`/`zmap`, `ssh/scp@`, `chisel`/`ngrok`/`cloudflared` tunneling |
-| `package_install` | `pip install`, `npm install`, `apk add`, `yarn add`, `pnpm add` |
+| `package_install` | `pip install`, `npm install`, `apk add`, `yarn add`, `pnpm add` — not blocked outright: the command waits up to 2 minutes for admin approval and runs if approved |
 | `persistence` | `crontab`, writes to `.bashrc`/`.profile`/`.zshrc` |
 | `process_control` | `kill -9`, `killall`, `pkill` |
 | `env_dump` | `env`, `printenv`, `/proc/*/environ`, `echo $GOCLAW_*` secrets |
@@ -274,11 +279,11 @@ The host `exec` tool aborts a command that runs too long. The timeout is a per-t
 
 Set it from the dashboard (**Config → Tools → Built-in Tools → exec**) or via the builtin-tool settings API. A tenant-level setting overrides the global one. When the command exceeds the timeout, the process group is killed (SIGTERM, then SIGKILL after a 3-second grace period) and the tool returns `command timed out after <duration>`.
 
-> This setting governs only the host `exec` tool. It is **distinct** from the per-custom-tool `timeout_seconds` and the sandbox `sandbox_config.timeout_sec` — see [Custom Tools](/custom-tools).
+> This setting governs only the host `exec` tool. It is **distinct** from the sandbox `sandbox_config.timeout_sec` — see [Sandbox](/sandbox).
 
 ### Command Keyword Allowlist
 
-When an agent runs a credentialed CLI (via `credentialed_exec` / the secure-CLI gate), the per-binary `deny_args` patterns scan argument values for dangerous vocabulary. This can produce false positives: legitimate product or security content passed as an argument (for example, a post body or message that mentions a flagged word) gets blocked even though it is plain data, not a command.
+When an agent runs a credentialed CLI (through the secure-CLI path of `exec`), the per-binary `deny_args` patterns scan argument values for dangerous vocabulary. This can produce false positives: legitimate product or security content passed as an argument (for example, a post body or message that mentions a flagged word) gets blocked even though it is plain data, not a command.
 
 The command keyword allowlist solves this without weakening `deny_args`. Configure scoped rules via `tools.commandKeywordAllowlist`:
 
@@ -330,7 +335,7 @@ In addition to per-agent overrides, admins can enable or disable deny groups **g
 }
 ```
 
-This config is **reloaded at runtime** via the `TopicConfigChanged` bus — no gateway restart required. Per-agent overrides (`shell_deny_groups` in agent config) take precedence per-key over the global setting.
+This config is **reloaded at runtime** via the `TopicConfigChanged` bus — no gateway restart required. Per-agent overrides (`shell_deny_groups` on the agent) take precedence per-key over the global setting.
 
 See also: [deployment/security-hardening](/deployment/security-hardening).
 
@@ -338,17 +343,12 @@ See also: [deployment/security-hardening](/deployment/security-hardening).
 
 Admins can disable specific groups per agent:
 
-```jsonc
+```bash
+PUT /v1/agents/{id}
 {
-  "agents": {
-    "list": {
-      "dev-bot": {
-        "shell_deny_groups": {
-          "package_install": false,
-          "process_control": false
-        }
-      }
-    }
+  "shell_deny_groups": {
+    "package_install": false,
+    "process_control": false
   }
 }
 ```
@@ -363,7 +363,15 @@ When a shell command matches a deny pattern, GoClaw checks path exemptions (e.g.
 
 This prevents pipe/comment bypass attacks like `cat /app/data/skills-store/tool.py | cat /app/data/secret` — the second field matches deny but has no exemption, so the entire command is blocked.
 
-The `tools.exec_approval` setting adds an additional approval layer (`full`, `light`, or `none`).
+The `tools.execApproval` setting adds an additional approval layer:
+
+| Key | Values | Default |
+|-----|--------|---------|
+| `security` | `deny`, `allowlist`, `full` | `full` |
+| `ask` | `off`, `on-miss`, `always` | `off` |
+| `allowlist` | Glob patterns for allowed commands | — |
+
+See [Exec Approval](/exec-approval).
 
 ## spawn — Subagent Orchestration
 
@@ -374,13 +382,14 @@ The `spawn` tool (part of `group:sessions`) creates and runs subagents. Key capa
 | **WaitAll** | `spawn(action=wait, timeout=N)` blocks the parent until all previously spawned children complete. Useful for fan-out/fan-in patterns. Distinct from the built-in `wait` tool above, which pauses for a fixed duration regardless of subagent state. |
 | **Auto-retry** | Configurable `MaxRetries` (default `2`) with linear backoff on LLM failures. Transient errors are retried automatically. |
 | **Token tracking** | Each subagent accumulates per-call input/output token counts. Totals are included in announce messages so the parent can account for cost. |
-| **SubagentDenyAlways** | Subagents cannot spawn nested subagents — the `team_tasks` tool is blocked in subagent context. Prevents unbounded delegation chains. |
+| **SubagentDenyAlways** | Tools never available to subagents: `team_tasks`, `cron`, `memory_search`, `memory_get`, `sessions_send`, `session_status`, `gateway`, `agents_list`, `whatsapp_login`. |
+| **Nesting limit** | `agents.defaults.subagents.maxSpawnDepth` (default `1`, max `5`) sets how deep subagents can nest. At the maximum depth, a subagent also loses `spawn`, `sessions_list`, and `sessions_history`. |
 | **Producer-consumer announce queue** | Staggered subagent results are queued and merged into a single LLM run announcement on the parent side, reducing unnecessary wake-ups. |
 
 ```jsonc
 // Example: fan-out then wait
-spawn(action=start, prompt="Summarize part A")
-spawn(action=start, prompt="Summarize part B")
+spawn(action=spawn, task="Summarize part A")
+spawn(action=spawn, task="Summarize part B")
 spawn(action=wait, timeout=120)  // blocks until both finish
 ```
 
@@ -391,39 +400,39 @@ Session tools (`sessions_list`, `sessions_history`, `sessions_send`) are hardene
 - **Phantom session prevention**: session lookups use read-only Get, never GetOrCreate, preventing accidental session creation
 - **Ownership validation**: session keys must match the calling agent's prefix (`agent:{agentID}:*`)
 - **Fail-closed design**: missing agentID or invalid ownership immediately returns an error — never falls through
-- **Self-send blocking**: the `message` tool blocks agents from sending to their own current channel/chat, preventing duplicate media delivery
+- **Self-send blocking**: the `message` tool blocks agents from sending text to their own current channel/chat. `MEDIA:` sends to the current chat are allowed for files that have not been delivered yet, preventing duplicate media delivery
 
 ## Adaptive Tool Timing
 
-GoClaw tracks execution time per tool in each session. If a tool call takes longer than 2× its historical maximum (with at least 3 prior samples), a slow-tool notification is emitted. The default threshold for tools without history is 120 seconds.
+GoClaw tracks execution time per tool in each session. A tool call is considered slow when it takes longer than 2× its historical maximum (with at least 3 prior samples), but never less than 120 seconds. Tools without enough history use 120 seconds. The slow-tool notification is sent only when the team enables `notifications.slow_tool` in its settings (off by default).
 
 ## Custom Tools & MCP
 
 Beyond built-in tools, you can extend agents with:
 
-- **Custom Tools** — Define tools via the dashboard or API with input schemas and handlers
+- **Skills** — Package instructions and scripts that agents run with the built-in tools
 - **MCP Servers** — Connect Model Context Protocol servers for dynamic tool registration
 
-See [Custom Tools](/custom-tools) and [MCP Integration](/mcp-integration) for details.
+See [Custom Tools](/custom-tools), [Skills](/skills), and [MCP Integration](/mcp-integration) for details.
 
 ## Common Issues
 
 | Problem | Solution |
 |---------|----------|
-| Agent can't use a tool | Check tools_profile and deny lists; verify tool exists for the profile |
-| Shell command blocked | Review deny patterns; adjust `exec_approval` level |
-| Tool results too large | GoClaw auto-trims results >4,000 chars; consider more specific queries |
+| Agent can't use a tool | Check the global `tools.profile` and the agent's `tools_config` allow/deny lists; verify the tool exists for the profile |
+| Shell command blocked | Review deny patterns; adjust `shell_deny_groups` or `tools.execApproval` |
+| Tool results too large | `exec` output is capped at 30,000 characters, and old large results are trimmed under [context pressure](../advanced/context-pruning.md); consider more specific queries |
 
 ### Browser Automation
 
-The `browser` tool lets agents control a headless browser (Chrome/Chromium). It must be enabled in config (`tools.browser.enabled: true`).
+The `browser` tool lets agents control a headless browser (Chrome/Chromium). It is enabled by default in headless mode; set `tools.browser.enabled: false` to turn it off.
 
 **Safety mechanisms:**
 
 | Parameter | Default | Config Key | Description |
 |-----------|---------|------------|-------------|
 | Action timeout | 30 s | `tools.browser.action_timeout_ms` | Max time per browser action |
-| Idle timeout | 10 min | `tools.browser.idle_timeout_ms` | Auto-close pages after idle (0 = disabled, negative = disabled) |
+| Idle timeout | 10 min | `tools.browser.idle_timeout_ms` | Auto-close pages after idle (0 = default, negative = disabled) |
 | Max pages | 5 | `tools.browser.max_pages` | Max open pages per tenant |
 
 All parameters are optional — defaults apply when not configured.
@@ -432,6 +441,6 @@ All parameters are optional — defaults apply when not configured.
 
 - [Memory System](../core-concepts/memory-system.md) — How long-term memory and search work
 - [Multi-Tenancy](/multi-tenancy) — Per-user tool access and isolation
-- [Custom Tools](/custom-tools) — Build your own tools
+- [Custom Tools](/custom-tools) — Ways to add your own tools
 
 <!-- goclaw-source: fabe86b3 | updated: 2026-06-30 -->

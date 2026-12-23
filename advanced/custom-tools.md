@@ -1,195 +1,81 @@
 # Custom Tools
 
-> Give your agents new shell-backed capabilities at runtime — no recompile, no restart.
+> Give your agents new capabilities with MCP servers, skills, and command-line tools — no recompile needed.
 
 ## Overview
 
-Custom tools let you extend any agent with commands that run on your server. You define a name, a description the LLM uses to decide when to call the tool, a JSON Schema for the parameters, and a shell command template. GoClaw stores the definition in PostgreSQL, loads it at request time, and handles shell-escaping so the LLM cannot inject arbitrary shell syntax.
+GoClaw has no separate registry or API for user-defined shell tools. You extend what an agent can do in one of three ways:
 
-Tools can be **global** (available to all agents) or **scoped to a single agent** by setting `agent_id`.
+| You want to | Use | How the agent calls it |
+|---|---|---|
+| Expose your own typed tools or an external service | An [MCP server](/mcp-integration) | As native tools named `mcp_<prefix>__<tool>` |
+| Package a procedure with optional scripts | A [skill](/skills) | Reads `SKILL.md`, then runs scripts with `exec` |
+| Run a CLI that needs credentials (`gh`, `aws`, `kubectl`, …) | [CLI credentials](/cli-credentials) | Runs the command with `exec`; GoClaw injects the credentials |
 
-```mermaid
-sequenceDiagram
-    participant LLM
-    participant GoClaw
-    participant Shell
-    LLM->>GoClaw: tool_call {name: "deploy", args: {namespace: "prod"}}
-    GoClaw->>GoClaw: render template, shell-escape args
-    GoClaw->>GoClaw: check deny patterns
-    GoClaw->>Shell: sh -c "kubectl rollout restart ... --namespace='prod'"
-    Shell-->>GoClaw: stdout / stderr
-    GoClaw-->>LLM: tool_result
-```
+For a one-off command that needs no secrets, the built-in `exec` tool is enough.
 
 ## Creating a Tool
 
-### Via the HTTP API
+### With an MCP server
 
-```bash
-curl -X POST http://localhost:8080/v1/tools/custom \
-  -H "Authorization: Bearer $GOCLAW_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "deploy",
-    "description": "Roll out the latest image to a Kubernetes namespace. Use when the user asks to deploy or restart a service.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "namespace": {
-          "type": "string",
-          "description": "Target Kubernetes namespace (e.g. production, staging)"
-        },
-        "deployment": {
-          "type": "string",
-          "description": "Name of the Kubernetes deployment"
-        }
-      },
-      "required": ["namespace", "deployment"]
-    },
-    "command": "kubectl rollout restart deployment/{{.deployment}} --namespace={{.namespace}}",
-    "timeout_seconds": 120,
-    "agent_id": "3f2a1b4c-0000-0000-0000-000000000000"
-  }'
-```
+Choose this when the agent should see a tool with its own name, description, and parameter schema. Any MCP server works, including a small script of your own. Add it to `config.json`:
 
-**Required fields:** `name` and `command`. The name must be a slug (lowercase letters, numbers, hyphens only) and cannot conflict with a built-in or MCP tool name.
-
-### Field reference
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `name` | string | — | Unique slug identifier |
-| `description` | string | — | Shown to the LLM to trigger the tool |
-| `parameters` | JSON Schema | `{}` | Parameters the LLM must provide |
-| `command` | string | — | Shell command template |
-| `working_dir` | string | agent workspace | Override working directory |
-| `timeout_seconds` | int | 60 | Execution timeout |
-| `agent_id` | UUID | null | Scope to one agent; omit for global |
-| `enabled` | bool | true | Disable without deleting |
-
-> **Three distinct timeouts — don't confuse them.** This per-custom-tool `timeout_seconds` (default 60) applies only to this one custom tool's command. It is separate from the host `exec` builtin tool's own `timeout_seconds` setting (also default 60, max 3600 — see [Tools Overview → Execution Timeout](/tools-overview)) and from the sandbox `sandbox_config.timeout_sec` (agent-level, default 300 — see [Sandbox](/sandbox)). A custom tool routed through the sandbox is still bounded by the sandbox timeout.
-
-### Command templates
-
-Use `{{.paramName}}` placeholders. GoClaw replaces them with shell-escaped values using simple string replacement — not Go's `text/template` engine, so template functions and pipelines are not supported. Every substituted value is single-quoted with embedded single-quotes escaped, so even a malicious LLM cannot break out of the argument.
-
-```bash
-# These placeholders are always treated as literal strings — no template logic
-kubectl rollout restart deployment/{{.deployment}} --namespace={{.namespace}}
-git -C {{.repo_path}} pull origin {{.branch}}
-```
-
-### Adding environment variables (secrets)
-
-Secrets must be set via a separate `PUT` after creation — they cannot be included in the initial `POST`. They are encrypted with AES-256-GCM before storage and are **never returned by the API**.
-
-```bash
-curl -X PUT http://localhost:8080/v1/tools/custom/{id} \
-  -H "Authorization: Bearer $GOCLAW_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "env": {
-      "KUBE_TOKEN": "eyJhbGc...",
-      "SLACK_WEBHOOK": "https://hooks.slack.com/services/..."
+```json
+{
+  "tools": {
+    "mcp_servers": {
+      "ops": {
+        "transport": "stdio",
+        "command": "python3",
+        "args": ["/opt/mcp/ops_server.py"],
+        "env": { "KUBECONFIG": "/opt/mcp/kubeconfig" },
+        "tool_prefix": "ops",
+        "timeout_sec": 120
+      }
     }
-  }'
+  }
+}
 ```
 
-The variables are injected only into the child process — they are not visible to the LLM or written to logs.
+If the server exposes a tool called `deploy`, agents see it as `mcp_ops__deploy`. See [MCP Integration](/mcp-integration) for remote servers, per-agent grants, and registration from the Dashboard or API.
 
-## Managing Tools
+### With a skill
 
-```bash
-# List (paginated) — returns only enabled tools
-GET /v1/tools/custom?limit=50&offset=0
+Choose this when the agent needs instructions as well as a command. A skill is a folder with a `SKILL.md` file and, optionally, scripts:
 
-# Filter by agent — returns only enabled tools for that agent
-GET /v1/tools/custom?agent_id=<uuid>
-
-# Search by name or description (case-insensitive)
-GET /v1/tools/custom?search=deploy
-
-# Get single tool
-GET /v1/tools/custom/{id}
-
-# Update (partial — any field)
-PUT /v1/tools/custom/{id}
-
-# Delete
-DELETE /v1/tools/custom/{id}
 ```
+check-disk/
+├── SKILL.md
+└── scripts/
+    └── check_disk.py
+```
+
+```markdown
+---
+name: Check Disk
+description: Report disk usage for a directory on the server. Use when the user asks about free space.
+---
+
+Run `scripts/check_disk.py` from this skill's directory with `python3`.
+Pass the directory the user asked about as the only argument.
+```
+
+ZIP the folder, upload it under **Skills → Upload**, and grant it to the agent. See [Skills](/skills).
 
 ## Security
 
-Every custom tool command is checked against the same **deny pattern list** as the built-in `exec` tool. Blocked categories include:
+Commands that an agent runs with `exec`, including skill scripts, go through the shell deny groups (destructive operations, data exfiltration, reverse shells, and more). See [Tools Overview](/tools-overview) for the full list, [Exec Approval](/exec-approval) to require human approval, and [Sandbox](/sandbox) to run commands inside Docker.
 
-- Destructive file ops (`rm -rf`, `rm --recursive`, `dd if=`, `mkfs`, `shutdown`, `reboot`, fork bombs)
-- Data exfiltration (`curl | sh`, `curl` with POST/PUT flags, `wget --post-data`, DNS tools: `nslookup`, `dig`, `host`, `/dev/tcp/` redirects)
-- Reverse shells (`nc -e`, `ncat`, `socat`, `openssl s_client`, `telnet`, `mkfifo`, scripting language socket imports)
-- Dangerous eval / code injection (`eval $`, `base64 -d | sh`)
-- Privilege escalation (`sudo`, `su -`, `nsenter`, `unshare`, `mount`, `capsh`, `setcap`)
-- Dangerous path operations (`chmod` on `/` paths, `chmod +x` in `/tmp`, `/var/tmp`, `/dev/shm`)
-- Environment variable injection (`LD_PRELOAD=`, `DYLD_INSERT_LIBRARIES=`, `LD_LIBRARY_PATH=`, `BASH_ENV=`)
-- Environment dumping (`printenv`, bare `env`, `env | ...`, `env > file`, `set`/`export -p`/`declare -x` dumps, `/proc/PID/environ`, `/proc/self/environ`)
-- Container escape (`/var/run/docker.sock`, `/proc/sys/`, `/sys/kernel/`)
-- Crypto mining (`xmrig`, `cpuminer`, stratum protocol)
-- Filter bypass patterns (`sed /e`, `sort --compress-program`, `git --upload-pack=`, `grep --pre=`)
-- Network reconnaissance (`nmap`, `masscan`, outbound `ssh`/`scp` with `@`)
-- Persistence (`crontab`, writing to shell RC files like `.bashrc`, `.zshrc`)
-- Process manipulation (`kill -9`, `killall`, `pkill`)
-
-The check runs on the **fully rendered command** after all `{{.param}}` substitutions.
-
-## Examples
-
-### Check disk usage
-
-```json
-{
-  "name": "check-disk",
-  "description": "Report disk usage for a directory on the server.",
-  "parameters": {
-    "type": "object",
-    "properties": {
-      "path": { "type": "string", "description": "Directory path to check" }
-    },
-    "required": ["path"]
-  },
-  "command": "df -h {{.path}}"
-}
-```
-
-### Tail application logs
-
-```json
-{
-  "name": "tail-logs",
-  "description": "Show the last N lines of an application log file.",
-  "parameters": {
-    "type": "object",
-    "properties": {
-      "service": { "type": "string", "description": "Service name, e.g. api, worker" },
-      "lines":   { "type": "integer", "description": "Number of lines to show" }
-    },
-    "required": ["service", "lines"]
-  },
-  "command": "tail -n {{.lines}} /var/log/app/{{.service}}.log"
-}
-```
-
-## Execution Ordering
-
-When an agent emits several tool calls in one turn, only registered **read-only** built-in tools run in bounded parallel. Custom (shell-backed) tools are not registered as read-only, so they always execute **sequentially** — and any batch that mixes a custom tool with other calls runs entirely sequentially. This keeps shell-backed side effects predictable and ordered; it is not a setting you configure.
+MCP servers run as their own processes, so the shell deny groups do not apply to what their tools do. Connect only servers you trust. For servers added through the Dashboard or API, use `tool_allow` and `tool_deny` to limit what each agent can call.
 
 ## Common Issues
 
 | Issue | Cause | Fix |
 |---|---|---|
-| `name must be a valid slug` | Name has uppercase or spaces | Use lowercase, numbers, hyphens only |
-| `tool name conflicts with existing built-in or MCP tool` | Clashes with `exec`, `read_file`, or MCP | Choose a different name |
-| `command denied by safety policy` | Matches a deny pattern | Restructure command to avoid blocked ops |
-| Tool not visible to agent | Wrong `agent_id` or `enabled: false` | Verify agent ID; re-enable if disabled |
-| Execution timeout | Default 60 s too short for the task | Increase `timeout_seconds` |
+| `mcp_…` tool not visible to agent | The server is not connected, or the agent has no grant for it | See [MCP Integration](/mcp-integration) |
+| Agent does not use a skill | The description does not match the request, or the skill is not granted | Improve `description` in `SKILL.md`; grant the skill to the agent |
+| Skill script is blocked | The command matches a deny pattern | Adjust the script, or change the agent's `shell_deny_groups` |
+| Command times out | `exec` stops commands after 60 s by default | Raise `timeout_seconds` for the `exec` tool (max 3600) |
 
 ## Built-in Tool: send_file
 
@@ -208,7 +94,7 @@ The `send_file` tool delivers an existing file in the workspace as an attachment
 
 ### DeliveredMedia Cross-Tool Dedup Contract
 
-GoClaw maintains a `DeliveredMedia` tracker for the lifetime of an agent run. When the `message` tool sends `MEDIA:<path>`, that path is marked as delivered. If the agent subsequently calls `send_file` on the same path, the call is a **no-op** — the file is not sent again.
+GoClaw maintains a `DeliveredMedia` tracker for the lifetime of an agent run. When the `message` tool sends `MEDIA:<path>`, that path is marked as delivered. If the agent subsequently calls `send_file` on the same path, the call returns an **error** saying that the file was already delivered in this turn — the file is not sent again.
 
 This prevents duplicate delivery in the common pattern where an agent reflexively calls both `write_file(deliver=true)` (which auto-sends via `message`) and `send_file` on the same file.
 
@@ -218,41 +104,19 @@ This prevents duplicate delivery in the common pattern where an agent reflexivel
 
 ## Built-in Vault Tools
 
-In addition to custom shell tools, GoClaw includes built-in vault tools for knowledge management. These are always available when the vault store is enabled.
+GoClaw includes two built-in vault tools for knowledge management. They are available when the vault store is enabled.
 
-### `vault_link` — link vault documents
+| Tool | What it does |
+|---|---|
+| `vault_search` | Search vault documents, episodic memory, and the knowledge graph |
+| `vault_read` | Read the full text of a vault document by the `doc_id` from `vault_search` results |
 
-Creates an explicit link between two vault documents, similar to `[[wikilinks]]` in Obsidian or Roam.
-
-| Parameter | Required | Description |
-|---|---|---|
-| `from` | Yes | Source document path (workspace-relative) |
-| `to` | Yes | Target document path (workspace-relative) |
-| `context` | No | Note describing the relationship |
-| `link_type` | No | `wikilink` (default) or `reference` |
-
-**Doc-type inference**: If either document is not already registered in the vault, GoClaw auto-registers it as a stub, inferring `doc_type` from the file path (e.g., `.md` → `note`, media extensions → `media`). Cross-team links are blocked — both documents must belong to the same team.
-
-```json
-{
-  "from": "projects/goclaw/overview.md",
-  "to": "projects/goclaw/architecture.md",
-  "context": "Architecture details expand on the overview",
-  "link_type": "reference"
-}
-```
-
-### `vault_backlinks` — find documents linking to a doc
-
-Returns all documents that link to the specified path. Respects team boundaries — team context only shows same-team documents; personal context only shows personal documents.
-
-| Parameter | Required | Description |
-|---|---|---|
-| `path` | Yes | Document path to find backlinks for |
+Links between documents are not created with a tool. Use `[[wikilinks]]` in the document text, or let the enrichment pipeline add semantic links. See [Knowledge Vault](/knowledge-vault).
 
 ## What's Next
 
-- [MCP Integration](/mcp-integration) — connect external tool servers instead of writing shell commands
+- [MCP Integration](/mcp-integration) — connect external tool servers
+- [Skills](/skills) — package instructions and scripts for your agents
 - [Exec Approval](/exec-approval) — require human approval before commands run
 - [Sandbox](/sandbox) — run commands inside Docker for extra isolation
 
