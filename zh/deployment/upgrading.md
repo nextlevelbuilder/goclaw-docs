@@ -199,7 +199,7 @@ pg_restore -d "$GOCLAW_POSTGRES_DSN" goclaw-backup-20250308.dump
 ```bash
 ./goclaw migrate up              # 应用待执行的迁移
 ./goclaw migrate down            # 回滚一步
-./goclaw migrate down 3          # 回滚 3 步
+./goclaw migrate down -n 3       # 回滚 3 步
 ./goclaw migrate version         # 显示当前版本 + 脏状态
 ./goclaw migrate force <version> # 强制设置版本（仅用于恢复）
 ./goclaw migrate goto <version>  # 迁移到指定版本
@@ -242,10 +242,10 @@ pg_restore -d "$GOCLAW_POSTGRES_DSN" goclaw-backup-20250308.dump
 - fix(migrations)：`000057_heartbeat_provider_fk_set_null` — 防御性孤儿清理；通过 constraint 名称查找 drop 现有 FK（处理自动生成名称漂移），以 `ON DELETE SET NULL` 重新添加。`ALTER TABLE` 期间对 `agent_heartbeats` 持短暂 `ACCESS EXCLUSIVE` 锁（小表下不足一秒；heartbeat worker 可能短暂暂停）。
 - SQLite：schema v25 → v26 — 对 `agent_heartbeats` 进行全表 rebuild，采用新 FK 子句；显式 25 列 `INSERT … SELECT` 保留所有现有数据行。`idx_heartbeats_due` 重新创建。
 
-**Docker 用户：** 必须拉取 `ghcr.io/nextlevelbuilder/goclaw:v3.11.3` 并运行 `goclaw upgrade`。旧版 v3.11.2 镜像在启动时会报错：
+**Docker 用户：** 必须拉取 `ghcr.io/nextlevelbuilder/goclaw:v3.11.3` 并运行 `goclaw upgrade`。schema 升级后，旧版 v3.11.2 镜像在启动时会报错：
 
 ```
-schema version mismatch: required 57, current 56
+Database schema (v57) is newer than this binary (requires v56).
 ```
 
 **裸机用户：** 重新构建二进制并运行 `./goclaw upgrade`。
@@ -304,7 +304,7 @@ schema version mismatch: required 57, current 56
 | 048 | `vault_media_linking` — 在 `team_task_attachments` 上添加 `base_name` 生成列，在 `vault_links` 上添加 `metadata JSONB`，修复 CASCADE FK 约束 |
 | 049 | `vault_path_prefix_index` — 添加并发索引 `idx_vault_docs_path_prefix`（`text_pattern_ops`），用于快速前缀查询 |
 | 050 | 向 `builtin_tools` 插入 `stt`（语音转文字）工具。配置详见 [TTS & Voice](/advanced/tts-voice)。`ON CONFLICT DO NOTHING` — 保留用户自定义设置。 |
-| 051 | 为已有自定义 `context_pruning` 对象但缺少 `mode` 字段的 agent 回填 `mode: "cache-ttl"`。**剪枝在全局仍为 opt-in** — 此迁移仅为已有自定义配置的 agent 设置 `mode`，不会静默启用任何 agent 的剪枝。 |
+| 051 | 为已有自定义 `context_pruning` 对象但缺少 `mode` 字段的 agent 回填 `mode: "cache-ttl"`。此迁移仅为已有自定义配置但缺少该字段的 agent 设置 `mode`。剪枝默认对所有 agent 启用；将 `mode` 设为 `"off"` 可关闭。 |
 | 052 | 新的 agent hooks 系统：创建 `agent_hooks`、`hook_executions` 和 `tenant_hook_budget` 表。详见 [Hooks & Quality Gates](/advanced/hooks-quality-gates)。 |
 | 053 | 扩展 `agent_hooks`：添加 `script` handler 类型（goja 支持的内联脚本）和 `builtin` 来源标记；删除按 scope 的唯一索引，允许同一 event 有多个 hook。 |
 | 054 | 为 `agent_hooks` 添加 `name` 列用于用户可见标签；引入 N:M 关联表 `agent_hook_agents`（替代单一 `agent_id` FK）；迁移现有 agent 分配；将 `agent_hooks` → `hooks`、`agent_hook_agents` → `hook_agents` 重命名。 |
@@ -390,7 +390,7 @@ GoClaw v2.x 包含自动版本检查器。启动后，gateway 在后台轮询 Gi
 | `DIRTY` 状态 | 之前的迁移中途失败 | `./goclaw migrate force <version-1>` 然后重试 |
 | `BINARY TOO OLD` | 在较新 schema 上运行旧二进制 | 下载或构建最新二进制 |
 | 升级挂起 | DB 不可达或被锁定 | 检查 DB 连接；查找长时间运行的事务 |
-| 数据钩子未运行 | Schema 已在所需版本 | 数据钩子只在 schema 刚被迁移或待执行时运行 |
+| 数据钩子未运行 | Schema 已在所需版本时，启动时自动升级会跳过数据钩子 | 运行 `./goclaw upgrade`，它始终会执行待执行的数据钩子 |
 
 ## 下一步
 

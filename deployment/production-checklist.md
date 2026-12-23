@@ -16,8 +16,8 @@ This checklist covers the critical steps to harden, secure, and reliably operate
 - [ ] Database connection pool uses 25 max open / 10 max idle connections (hard-coded) — ensure your PostgreSQL `max_connections` accommodates this plus other clients
 - [ ] Automated backups are configured (daily minimum, test restore quarterly)
 - [ ] Schema is up to date: `./goclaw upgrade --status` shows `UP TO DATE`
-- [ ] **v3 upgrade:** Migrations 37–44 have been applied (subagent tasks, vault tables, evolution tables, edition tables). Run `./goclaw upgrade` before starting the new binary
-- [ ] **v3 upgrade:** Vault tables exist (`vault_documents`, `vault_links`) — required if any agent has vault enabled
+- [ ] **v3 upgrade:** All migrations up to schema **80** have been applied (including the vault, episodic memory, and evolution tables). Run `./goclaw upgrade` before starting the new binary
+- [ ] **v3 upgrade:** Vault tables exist (`vault_documents`, `vault_links`) — required by the Knowledge Vault
 - [ ] **v3 upgrade:** Back up the database before upgrading from v2 to v3
 
 ```bash
@@ -80,13 +80,15 @@ export GOCLAW_GATEWAY_TOKEN=$(openssl rand -hex 32)
 }
 ```
 
+> Set these in `config.json` before the first start. After that, the values saved in the database override the file, so change them from the dashboard. The same applies to most of the settings in section 11, Gateway Tuning.
+
 ---
 
 ## 5. Sandbox Configuration
 
 If agents execute code, review the sandbox settings:
 
-- [ ] `sandbox.mode` is set: `"off"` (no sandbox), `"non-main"` (sandbox subagents only), or `"all"` (sandbox everything)
+- [ ] `sandbox.mode` is set: `"off"` (no sandbox), `"non-main"`, or `"all"` (both sandbox every agent)
 - [ ] `sandbox.memory_mb` and `sandbox.cpus` are tuned for your workload (defaults: 512 MB, 1 CPU)
 - [ ] `sandbox.network_enabled` is `false` unless agents explicitly need network access
 - [ ] `sandbox.read_only_root` is `true` (default) for immutable container root filesystem
@@ -116,7 +118,7 @@ If agents execute code, review the sandbox settings:
 ## 6. Security Settings
 
 - [ ] `gateway.injection_action` is set to `"warn"` (default) or `"block"` — never `"off"` in production
-- [ ] `tools.exec_approval.security` is `"full"` (default) — blocks dangerous shell patterns
+- [ ] `tools.execApproval.security` is `"allowlist"`, or `"full"` (default) with the shell deny groups left on
 - [ ] `agents.defaults.restrict_to_workspace` is `true` (default) — prevents path traversal outside workspace
 - [ ] Review `tools.web_fetch` domain allow/deny lists if agents browse the web
 
@@ -124,7 +126,7 @@ If agents execute code, review the sandbox settings:
 
 ## 7. Monitoring and Alerting
 
-- [ ] Log output is collected (stdout/stderr) — GoClaw uses structured JSON logging via `slog`
+- [ ] Log output is collected (stdout/stderr) — GoClaw writes structured `key=value` text logs via `slog` (there is no JSON format option)
 - [ ] Alert on repeated `slog.Warn("security.*")` log entries — these indicate blocked attacks or anomalies
 - [ ] Alert on `tracing: span buffer full` — indicates the collector is falling behind under load
 - [ ] Uptime monitoring is configured (e.g. ping `/health` or the gateway port)
@@ -145,7 +147,7 @@ If agents execute code, review the sandbox settings:
 ## 9. API Key Management
 
 - [ ] Consider creating scoped API keys instead of sharing the gateway token
-- [ ] API keys support fine-grained scopes: `operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.pairing`
+- [ ] API keys support fine-grained scopes: `operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.pairing`, `operator.provision`
 - [ ] Keys are hashed (SHA-256) before storage — the plaintext is shown only at creation time
 - [ ] Set up key rotation policy — keys can be revoked individually without affecting others
 
@@ -168,7 +170,7 @@ GoClaw uses lane-based scheduling to limit concurrent agent runs by type:
 |---------------------|---------|---------|
 | `GOCLAW_LANE_MAIN` | `30` | Max concurrent main agent runs |
 | `GOCLAW_LANE_SUBAGENT` | `50` | Max concurrent subagent runs |
-| `GOCLAW_LANE_DELEGATE` | `100` | Max concurrent delegated runs |
+| `GOCLAW_LANE_TEAM` | `100` | Max concurrent team runs (tasks dispatched to team members) |
 | `GOCLAW_LANE_CRON` | `30` | Max concurrent cron job runs |
 
 Tune these based on your server resources and expected load. Lower values reduce memory pressure; higher values improve throughput.
@@ -183,7 +185,7 @@ Review these gateway settings for your deployment:
 |---------|---------|-------------|
 | `gateway.owner_ids` | `[]` | User IDs with owner-level access — keep this list minimal |
 | `gateway.max_message_chars` | `32000` | Max user message size before truncation |
-| `gateway.inbound_debounce_ms` | `1000` | Merge rapid consecutive messages (ms) |
+| `gateway.inbound_debounce_ms` | `0` | Merge rapid consecutive messages (ms); `0` = disabled for text messages |
 | `gateway.task_recovery_interval_sec` | `300` | How often team tasks are checked for recovery |
 
 - [ ] `gateway.owner_ids` contains only trusted admin user IDs
@@ -195,13 +197,13 @@ Review these gateway settings for your deployment:
 
 ### First-Time Setup
 
-For new installations, the `onboard` command handles initial setup interactively:
+For new installations, the `onboard` command prepares the database and secrets:
 
 ```bash
 ./goclaw onboard
 ```
 
-It generates encryption and gateway tokens, runs database migrations, and walks you through basic configuration. You can also run `prepare-env.sh` for non-interactive secret generation.
+It generates the encryption key and gateway token and runs database migrations. Then start the gateway and run `./goclaw setup` (or open the dashboard) to add providers, agents, and channels. You can also run `prepare-env.sh` for non-interactive secret generation.
 
 ### System Health Check
 
@@ -232,8 +234,8 @@ curl http://localhost:18790/health
 | Gateway refuses to start | Schema outdated | Run `./goclaw upgrade` |
 | Encrypted API keys unreadable | Wrong `GOCLAW_ENCRYPTION_KEY` | Restore correct key from backup |
 | WebSocket connections rejected | `allowed_origins` too restrictive | Add your dashboard origin to the list |
-| Rate limit too aggressive | Default 20 RPM for high-traffic use | Increase `gateway.rate_limit_rpm` |
-| Agents escape workspace | `restrict_to_workspace` disabled | Set to `true` in config |
+| Rate limit too aggressive | Default 20 RPM for high-traffic use | Increase `gateway.rate_limit_rpm` from the dashboard |
+| Agent cannot reach a path outside its workspace | Agents are always restricted to their workspace | Add the path to `agents.defaults.allowed_paths` |
 
 ## What's Next
 

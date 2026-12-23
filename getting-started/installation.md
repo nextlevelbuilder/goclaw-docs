@@ -51,10 +51,14 @@ docker run -d --name goclaw-pg \
 
 ```bash
 export GOCLAW_POSTGRES_DSN='postgres://postgres:goclaw@localhost:5432/postgres?sslmode=disable'
+export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'
 goclaw onboard
+
+# Keep the migrations path for later upgrades
+echo "export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'" >> .env.local
 ```
 
-The wizard runs migrations, generates secrets, and saves everything to `.env.local`.
+The wizard runs migrations, generates secrets, and saves the database connection and secrets to `.env.local`. `GOCLAW_MIGRATIONS_DIR` points to the folder where the installer puts the migration files.
 
 ```bash
 source .env.local && goclaw
@@ -484,7 +488,9 @@ curl -fsSL https://raw.githubusercontent.com/nextlevelbuilder/goclaw/main/script
 Then upgrade the database schema:
 
 ```bash
-source .env.local && goclaw upgrade
+source .env.local
+export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'
+goclaw upgrade
 ```
 
 > **Tip:** Run `goclaw upgrade --status` first to check if a schema upgrade is needed, or `goclaw upgrade --dry-run` to preview changes.
@@ -527,11 +533,11 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml \
 
 ### Auto-upgrade on Startup
 
-Set the `GOCLAW_AUTO_UPGRADE` environment variable to automatically run migrations when the gateway starts — useful for CI/CD and Docker deployments:
+Set the `GOCLAW_AUTO_UPGRADE` environment variable to automatically run migrations when the gateway starts — useful for CI/CD deployments. The Docker image already upgrades on every start, so it does not need this:
 
 ```bash
-# .env or .env.local
-GOCLAW_AUTO_UPGRADE=true
+# .env.local (bare metal)
+export GOCLAW_AUTO_UPGRADE=true
 ```
 
 When enabled, GoClaw applies pending SQL migrations and data hooks inline during startup. If you prefer manual control, leave this unset and run `goclaw upgrade` yourself.
@@ -542,7 +548,7 @@ When enabled, GoClaw applies pending SQL migrations and data hooks inline during
 |---------|----------|
 | `database schema is dirty` | A previous migration failed. Run `goclaw migrate force <version-1>` then `goclaw upgrade` |
 | `schema is newer than this binary` | Your binary is older than your database. Update the binary first |
-| `UPGRADE NEEDED` on gateway start | Run `goclaw upgrade` or set `GOCLAW_AUTO_UPGRADE=true` |
+| `Database schema is outdated` on gateway start | Run `goclaw upgrade` or set `GOCLAW_AUTO_UPGRADE=true` |
 
 ---
 
@@ -569,10 +575,10 @@ docker compose logs goclaw
 |---------|----------|
 | `go: module requires Go >= 1.26` | Update Go: `go install golang.org/dl/go1.26@latest` |
 | `pgvector extension not found` | Run `CREATE EXTENSION vector;` in your goclaw database |
-| Port 18790 already in use | Set `GOCLAW_PORT=18791` in `.env` (Docker) or `.env.local` (bare metal) |
+| Port 18790 already in use | Set `GOCLAW_PORT=18791` in `.env` (Docker) or `export GOCLAW_PORT=18791` in `.env.local` (bare metal) |
 | Docker build fails on ARM Mac | Enable Rosetta in Docker Desktop settings |
-| `no provider API key found` | Add an LLM provider & API key through the Dashboard |
-| `encryption key not set` | Run `./goclaw onboard` (bare metal) or `./prepare-env.sh` (Docker) |
+| `no providers configured for agent ...` | Add an LLM provider & API key through the Dashboard |
+| `GOCLAW_ENCRYPTION_KEY not set` in the logs | Run `./goclaw onboard` (bare metal) or `./prepare-env.sh` (Docker) |
 | `Cannot connect to the Docker daemon` | Start Docker Desktop first: `open -a Docker` (macOS) or `sudo systemctl start docker` (Linux) |
 
 ## What's Next

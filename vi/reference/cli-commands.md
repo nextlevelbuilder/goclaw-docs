@@ -33,7 +33,7 @@ source .env.local && ./goclaw          # với secrets đã load
 GOCLAW_CONFIG=/etc/goclaw.json ./goclaw
 ```
 
-Lần chạy đầu tiên (chưa có config file), setup wizard tự khởi động.
+Nếu không có config file, gateway khởi động với cài đặt mặc định. Nó cần gateway token (`GOCLAW_GATEWAY_TOKEN`) và `GOCLAW_POSTGRES_DSN`, nên hãy chạy `goclaw onboard` trước.
 
 Lệnh `gateway` được tách thành các file chuyên biệt để dễ bảo trì:
 
@@ -63,31 +63,30 @@ goclaw version
 
 ## `onboard`
 
-Wizard cài đặt tương tác — cấu hình provider, model, gateway port, channel, tính năng, và database.
+Cài đặt nhanh — cấu hình kết nối database, tạo key, và chạy migration.
 
 ```bash
 goclaw onboard
 ```
 
 Các bước:
-1. AI provider + API key (OpenRouter, Anthropic, OpenAI, Groq, DeepSeek, Gemini, Mistral, xAI, MiniMax, Cohere, Perplexity, Claude CLI, Custom)
-2. Gateway port (mặc định: 18790)
-3. Channels (Telegram, Zalo OA, Feishu/Lark)
-4. Tính năng (memory, browser automation)
-5. TTS provider
-6. PostgreSQL DSN
+1. Kết nối PostgreSQL — chỉ hỏi thông tin nếu `GOCLAW_POSTGRES_DSN` chưa được đặt
+2. Kiểm tra kết nối
+3. Gateway token và encryption key — được tạo nếu chưa có
+4. Database migration
+5. Provider giữ chỗ, để dashboard có sẵn mục cho bạn điền
 
-Lưu `config.json` (không có secrets) và `.env.local` (chỉ secrets).
+Lưu `config.json` (không có secrets) và `.env.local` (chỉ secrets: PostgreSQL DSN, gateway token, và encryption key).
 
-**Auto-onboard qua environment** — nếu các env var bắt buộc đã đặt, wizard bị bỏ qua và setup chạy non-interactively (hữu ích cho Docker/CI).
+Nếu `GOCLAW_POSTGRES_DSN` đã được đặt, onboard không hỏi gì.
 
-Phiên bản TUI của onboard cũng có sẵn khi terminal hỗ trợ (`tui_onboard.go`). Tự động fallback sang chế độ tương tác thông thường nếu không hỗ trợ.
+Để thêm provider, agent, và channel sau đó, hãy khởi động gateway rồi chạy `goclaw setup` hoặc mở dashboard.
 
 ---
 
 ## `agent`
 
-Quản lý agents — thêm, liệt kê, xóa, và chat.
+Quản lý agents — thêm, liệt kê, xóa, và chat. Cần gateway đang chạy.
 
 ### `agent list`
 
@@ -110,22 +109,22 @@ Wizard tương tác để thêm agent mới.
 goclaw agent add
 ```
 
-Hỏi: tên agent, display name, provider (hoặc kế thừa), model (hoặc kế thừa), thư mục workspace. Lưu vào `config.json`. Restart gateway để kích hoạt.
+Hỏi: agent key, display name, loại agent, provider, và model. Agent được tạo trong database thông qua gateway và hoạt động ngay. Hãy thêm ít nhất một provider trước (`goclaw providers add`).
 
 ### `agent delete`
 
-Xóa agent khỏi config.
+Xóa một agent.
 
 ```bash
 goclaw agent delete <agent-id>
-goclaw agent delete researcher --force
+goclaw agent delete <agent-id> --force
 ```
 
 | Flag | Mô tả |
 |------|-------|
 | `--force` | Bỏ qua xác nhận |
 
-Cũng xóa các binding tham chiếu đến agent đã xóa.
+`<agent-id>` là UUID của agent, xem bằng `goclaw agent list --json`. Các binding trong `config.json` trỏ đến agent không bị xóa.
 
 ### `agent chat`
 
@@ -160,7 +159,7 @@ goclaw migrate [--migrations-dir <path>] <subcommand>
 
 | Flag | Mô tả |
 |------|-------|
-| `--migrations-dir <path>` | Đường dẫn thư mục migrations (mặc định: `./migrations`) |
+| `--migrations-dir <path>` | Đường dẫn thư mục migrations (mặc định: `$GOCLAW_MIGRATIONS_DIR`, sau đó là thư mục `migrations` nằm cạnh file thực thi `goclaw`) |
 
 ### `migrate up`
 
@@ -256,32 +255,63 @@ goclaw backup --output /path/to/backup.tar.gz
 
 ## `restore`
 
-Khôi phục từ file backup archive.
+Khôi phục từ file backup archive. **Lệnh này ghi đè database** — hãy dừng gateway trước. Nếu không có `--force` hoặc `--dry-run`, lệnh sẽ từ chối chạy.
 
 ```bash
-goclaw restore /path/to/backup.tar.gz
+goclaw restore /path/to/backup.tar.gz --dry-run   # xem trước, không thay đổi gì
+goclaw restore /path/to/backup.tar.gz --force
+goclaw restore --list-s3                          # liệt kê các bản backup trong S3
+goclaw restore --from-s3 <key> --force
 ```
+
+| Flag | Mô tả |
+|------|-------|
+| `--force` | Xác nhận thao tác restore phá hủy dữ liệu (bắt buộc trừ khi dùng `--dry-run`) |
+| `--dry-run` | Kiểm tra archive và hiển thị kế hoạch restore mà không thực thi |
+| `--skip-db` | Bỏ qua database (chỉ khôi phục file) |
+| `--skip-files` | Bỏ qua file (chỉ khôi phục database) |
+| `--from-s3 <key>` | Tải archive từ S3 key này và khôi phục |
+| `--list-s3` | Liệt kê các bản backup có trong S3 rồi thoát |
 
 ---
 
-## `tenant_backup`
+## `tenant-backup`
 
-Sao lưu dữ liệu của một tenant.
+Sao lưu dữ liệu của một tenant (chỉ PostgreSQL).
 
 ```bash
-goclaw tenant_backup --tenant <tenant-id>
-goclaw tenant_backup --tenant <tenant-id> --output /path/to/backup.tar.gz
+goclaw tenant-backup --tenant <tenant-slug>
+goclaw tenant-backup --tenant <tenant-slug> --output /path/to/backup.tar.gz
+goclaw tenant-backup --tenant-id <tenant-uuid>
 ```
+
+| Flag | Mô tả |
+|------|-------|
+| `--tenant <slug>` | Tenant slug |
+| `--tenant-id <uuid>` | Tenant UUID (thay cho `--tenant`) |
+| `-o`, `--output <path>` | Đường dẫn file archive output (mặc định: file có timestamp trong thư mục hiện tại) |
+| `--upload-s3` | Upload archive lên S3 sau khi tạo |
 
 ---
 
-## `tenant_restore`
+## `tenant-restore`
 
-Khôi phục một tenant từ file backup archive.
+Khôi phục một tenant từ file backup archive (chỉ PostgreSQL).
 
 ```bash
-goclaw tenant_restore --tenant <tenant-id> /path/to/backup.tar.gz
+goclaw tenant-restore --tenant <tenant-slug> /path/to/backup.tar.gz
+goclaw tenant-restore --tenant <tenant-slug> --mode replace --force /path/to/backup.tar.gz
+goclaw tenant-restore --mode new --new-tenant-slug <new-slug> /path/to/backup.tar.gz
 ```
+
+| Flag | Mô tả |
+|------|-------|
+| `--tenant <slug>` | Tenant slug đích (chế độ `upsert` và `replace`) |
+| `--tenant-id <uuid>` | Tenant UUID đích (thay cho `--tenant`) |
+| `--mode <mode>` | `upsert` (mặc định) thêm các dòng còn thiếu và giữ các dòng hiện có; `replace` xóa sạch dữ liệu của tenant trước; `new` tạo tenant mới từ archive |
+| `--new-tenant-slug <slug>` | Slug cho tenant mới (bắt buộc với `--mode new`) |
+| `--force` | Bắt buộc với `--mode replace` |
+| `--dry-run` | Kiểm tra archive mà không thay đổi gì |
 
 ---
 
@@ -551,11 +581,11 @@ goclaw config validate
 
 ## `channels`
 
-Liệt kê và quản lý messaging channel.
+Liệt kê và quản lý messaging channel instance. Cần gateway đang chạy.
 
 ### `channels list`
 
-Liệt kê các channel đã cấu hình và trạng thái của chúng.
+Liệt kê các channel instance và trạng thái của chúng.
 
 ```bash
 goclaw channels list
@@ -566,7 +596,30 @@ goclaw channels list --json
 |------|-------|
 | `--json` | Output dạng JSON |
 
-Các cột output: `CHANNEL`, `ENABLED`, `CREDENTIALS` (ok/missing).
+Các cột output: `ID`, `NAME`, `TYPE`, `ENABLED`, `STATUS`. Chỉ liệt kê các channel instance lưu trong database.
+
+### `channels add`
+
+Thêm một channel instance theo cách tương tác. Dùng cho Telegram và Discord. Lệnh cũng đưa ra lựa chọn Slack nhưng không hỏi app token (`xapp-...`) mà Slack cần, nên hãy thêm Slack và các loại channel khác trong dashboard.
+
+```bash
+goclaw channels add
+```
+
+Hỏi: loại channel, tên instance, credential, và agent cần bind.
+
+### `channels delete <id>`
+
+Xóa một channel instance.
+
+```bash
+goclaw channels delete <id>
+goclaw channels delete <id> --force
+```
+
+| Flag | Mô tả |
+|------|-------|
+| `--force` | Bỏ qua xác nhận |
 
 ---
 
@@ -647,8 +700,8 @@ Liệt kê và kiểm tra skills.
 **Thư mục store** (tìm kiếm theo thứ tự):
 
 1. `{workspace}/skills/` — skills riêng cho agent (workspace per-agent, file-based)
-2. `~/.goclaw/skills/` — skills global chia sẻ tất cả agents (file-based)
-3. `~/.goclaw/skills-store/` — managed skills upload qua API/dashboard (nội dung file lưu ở đây, metadata trong PostgreSQL)
+2. `~/.goclaw/data/skills/` — skills global chia sẻ tất cả agents (file-based; ghi đè bằng `GOCLAW_SKILLS_DIR`)
+3. `~/.goclaw/data/skills-store/` — managed skills upload qua API/dashboard (nội dung file lưu ở đây, metadata trong PostgreSQL)
 
 ### `skills list`
 
@@ -803,25 +856,6 @@ goclaw skills revoke user <skill-id> <user-id>
 
 ---
 
-## `models`
-
-Liệt kê AI model và provider đã cấu hình.
-
-### `models list`
-
-```bash
-goclaw models list
-goclaw models list --json
-```
-
-| Flag | Mô tả |
-|------|-------|
-| `--json` | Output dạng JSON |
-
-Hiển thị model mặc định, per-agent overrides, và provider nào đã cấu hình API key.
-
----
-
 ## `auth`
 
 Quản lý OAuth authentication cho LLM provider. Cần gateway đang chạy.
@@ -834,7 +868,7 @@ Hiển thị trạng thái OAuth authentication (hiện tại: OpenAI OAuth).
 goclaw auth status
 ```
 
-Dùng env var `GOCLAW_GATEWAY_URL`, `GOCLAW_HOST`, `GOCLAW_PORT`, và `GOCLAW_TOKEN` để kết nối.
+Gateway URL lấy từ `--server`, rồi `GOCLAW_SERVER`, rồi `GOCLAW_GATEWAY_URL`, rồi host và port đã cấu hình (`GOCLAW_HOST`, `GOCLAW_PORT`). Token lấy từ `--token`, rồi `GOCLAW_GATEWAY_TOKEN`, rồi config file.
 
 ### `auth logout [provider]`
 
@@ -849,51 +883,18 @@ goclaw auth logout openai
 
 ## Lệnh `setup`
 
-Wizard cài đặt có hướng dẫn cho từng thành phần. Mỗi lệnh chạy tương tác và ghi vào `config.json`.
-
-### `setup agent`
-
-Thêm hoặc cấu hình lại agent theo hướng dẫn.
-
-```bash
-goclaw setup agent
-```
-
-### `setup channel`
-
-Cấu hình messaging channel (Telegram, Zalo OA, Feishu/Lark, v.v.).
-
-```bash
-goclaw setup channel
-```
-
-### `setup provider`
-
-Thêm hoặc cấu hình lại LLM provider.
-
-```bash
-goclaw setup provider
-```
-
-### `setup` (tổng quát)
-
-Chạy toàn bộ setup flow (tương đương `onboard` cho bản cài đặt đã có).
+Wizard cài đặt có hướng dẫn cho provider, agent, và channel. Cần gateway đang chạy, và lưu mọi thứ vào database.
 
 ```bash
 goclaw setup
 ```
 
----
+Wizard luôn chạy các bước sau theo thứ tự; không có subcommand riêng:
+1. **Provider** — thêm một hoặc nhiều LLM provider
+2. **Agent** — tạo agent với provider và model
+3. **Channel** (tùy chọn) — kết nối Telegram hoặc Discord (thêm Slack và các channel khác trong dashboard)
 
-## Lệnh TUI
-
-Phiên bản Terminal UI của các flow setup và onboard. Khả dụng khi terminal hỗ trợ TUI tương tác. Tự động fallback sang CLI thông thường trên các terminal không hỗ trợ.
-
-```bash
-goclaw tui           # khởi động TUI app
-goclaw tui onboard   # wizard onboard dạng TUI
-goclaw tui setup     # wizard setup dạng TUI
-```
+Lệnh này không thay thế `goclaw onboard`, lệnh chuẩn bị database và key và phải chạy trước. Để thêm từng mục sau này, dùng `goclaw providers add`, `goclaw agent add`, hoặc `goclaw channels add`.
 
 ## `bitrix-portal`
 

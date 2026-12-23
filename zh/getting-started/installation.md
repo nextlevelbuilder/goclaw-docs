@@ -53,10 +53,14 @@ docker run -d --name goclaw-pg \
 
 ```bash
 export GOCLAW_POSTGRES_DSN='postgres://postgres:goclaw@localhost:5432/postgres?sslmode=disable'
+export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'
 goclaw onboard
+
+# 保留迁移路径，供以后升级使用
+echo "export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'" >> .env.local
 ```
 
-向导会运行迁移、生成密钥，并将所有内容保存到 `.env.local`。
+向导会运行迁移、生成密钥，并将数据库连接和密钥保存到 `.env.local`。`GOCLAW_MIGRATIONS_DIR` 指向安装脚本存放迁移文件的目录。
 
 ```bash
 source .env.local && goclaw
@@ -486,7 +490,9 @@ curl -fsSL https://raw.githubusercontent.com/nextlevelbuilder/goclaw/main/script
 然后升级数据库 schema：
 
 ```bash
-source .env.local && goclaw upgrade
+source .env.local
+export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'
+goclaw upgrade
 ```
 
 > **提示：** 先运行 `goclaw upgrade --status` 检查是否需要升级 schema，或 `goclaw upgrade --dry-run` 预览变更。
@@ -529,11 +535,11 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml \
 
 ### 启动时自动升级
 
-设置 `GOCLAW_AUTO_UPGRADE` 环境变量，在 gateway 启动时自动运行迁移——适用于 CI/CD 和 Docker 部署：
+设置 `GOCLAW_AUTO_UPGRADE` 环境变量，在 gateway 启动时自动运行迁移——适用于 CI/CD 部署。Docker 镜像每次启动时都会自动升级，因此不需要此变量：
 
 ```bash
-# .env 或 .env.local
-GOCLAW_AUTO_UPGRADE=true
+# .env.local（裸机）
+export GOCLAW_AUTO_UPGRADE=true
 ```
 
 启用后，GoClaw 在启动过程中自动执行待处理的 SQL 迁移和 data hooks。如果你希望手动控制，不设置此变量，自行运行 `goclaw upgrade`。
@@ -544,7 +550,7 @@ GOCLAW_AUTO_UPGRADE=true
 |------|----------|
 | `database schema is dirty` | 之前的迁移失败。运行 `goclaw migrate force <version-1>` 然后 `goclaw upgrade` |
 | `schema is newer than this binary` | 二进制文件比数据库旧，先更新二进制文件 |
-| 启动 gateway 时显示 `UPGRADE NEEDED` | 运行 `goclaw upgrade` 或设置 `GOCLAW_AUTO_UPGRADE=true` |
+| 启动 gateway 时显示 `Database schema is outdated` | 运行 `goclaw upgrade` 或设置 `GOCLAW_AUTO_UPGRADE=true` |
 
 ---
 
@@ -571,10 +577,10 @@ docker compose logs goclaw
 |------|----------|
 | `go: module requires Go >= 1.26` | 更新 Go：`go install golang.org/dl/go1.26@latest` |
 | `pgvector extension not found` | 在你的 goclaw 数据库中运行 `CREATE EXTENSION vector;` |
-| 端口 18790 已被占用 | 在 `.env`（Docker）或 `.env.local`（裸机）中设置 `GOCLAW_PORT=18791` |
+| 端口 18790 已被占用 | 在 `.env`（Docker）中设置 `GOCLAW_PORT=18791`，或在 `.env.local`（裸机）中设置 `export GOCLAW_PORT=18791` |
 | ARM Mac 上 Docker 构建失败 | 在 Docker Desktop 设置中启用 Rosetta |
-| `no provider API key found` | 通过 Dashboard 添加 LLM provider 和 API key |
-| `encryption key not set` | 运行 `./goclaw onboard`（裸机）或 `./prepare-env.sh`（Docker） |
+| `no providers configured for agent ...` | 通过 Dashboard 添加 LLM provider 和 API key |
+| 日志中出现 `GOCLAW_ENCRYPTION_KEY not set` | 运行 `./goclaw onboard`（裸机）或 `./prepare-env.sh`（Docker） |
 | `Cannot connect to the Docker daemon` | 先启动 Docker Desktop：`open -a Docker`（macOS）或 `sudo systemctl start docker`（Linux） |
 
 ## 下一步

@@ -40,7 +40,7 @@ GoClaw dùng file config JSON5 (hỗ trợ comments, trailing commas). Đường
 
 ## `agents`
 
-Agent defaults và per-agent overrides.
+Agent defaults cho toàn gateway và chọn agent mặc định. Bản thân các agent được lưu trong database.
 
 ```json
 {
@@ -55,25 +55,27 @@ Agent defaults và per-agent overrides.
 
 ### `agents.defaults`
 
+Mỗi bản ghi agent trong database giữ `max_tokens`, `context_window`, `max_tool_iterations`, và loại agent của riêng nó; hãy đặt chúng trên agent trong dashboard. Từ khối này, mọi agent không có cài đặt riêng dùng `contextPruning` và `sandbox`. `compaction` chỉ áp dụng cho agent có bản ghi không chứa cấu hình compaction; agent tạo trong dashboard, bằng CLI, hoặc qua HTTP API có cấu hình riêng, nên hãy thay đổi compaction trên agent. `provider` và `model` được dùng cho agent tạo qua WebSocket mà không chỉ định chúng, cho subagent, và làm fallback cho background worker. Agent luôn chạy với temperature `0.7`.
+
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
 | `workspace` | string | `~/.goclaw/workspace` | Đường dẫn workspace tuyệt đối hoặc có `~` |
-| `restrict_to_workspace` | boolean | `true` | Ngăn file tool thoát khỏi workspace |
+| `restrict_to_workspace` | boolean | `true` | Ngăn file tool thoát khỏi workspace. Agent luôn bị giới hạn khi chạy, nên `false` không mở rộng quyền truy cập file cho agent |
 | `provider` | string | `anthropic` | Tên LLM provider mặc định |
 | `model` | string | `claude-sonnet-4-5-20250929` | Model ID mặc định |
 | `max_tokens` | integer | `8192` | Token output tối đa mỗi LLM call |
 | `temperature` | float | `0.7` | Sampling temperature |
-| `max_tool_iterations` | integer | `20` | Số vòng tool call tối đa mỗi run |
+| `max_tool_iterations` | integer | `30` | Số vòng tool call tối đa mỗi run |
 | `max_tool_calls` | integer | `25` | Tổng tool call tối đa mỗi run (0 = không giới hạn) |
 | `context_window` | integer | `200000` | Context window của model (tokens) |
-| `agent_type` | string | `open` | `"open"` (context per-user) hoặc `"predefined"` (chia sẻ) |
+| `agent_type` | string | — | Không áp dụng cho agent. Loại được lưu trên bản ghi agent, và agent mới được tạo với loại `predefined` |
 | `bootstrapMaxChars` | integer | `20000` | Max chars mỗi bootstrap file trước khi cắt |
 | `bootstrapTotalMaxChars` | integer | `24000` | Tổng char budget cho toàn bộ bootstrap files |
 | `subagents` | object | xem bên dưới | Giới hạn concurrency subagent |
 | `sandbox` | object | `null` | Cấu hình Docker sandbox (xem Sandbox) |
 | `memory` | object | `null` | Cấu hình memory system (xem Memory) |
 | `compaction` | object | `null` | Cấu hình session compaction (xem Compaction) |
-| `contextPruning` | object | auto | Cấu hình context pruning (xem Context Pruning) |
+| `contextPruning` | object | bật | Cấu hình context pruning (xem Context Pruning) |
 
 ### `agents.defaults.subagents`
 
@@ -87,17 +89,18 @@ Agent defaults và per-agent overrides.
 
 ### `agents.defaults.memory`
 
+`embedding_provider`, `embedding_model`, và `max_chunk_len` khởi tạo cài đặt embedding của gateway. Các field khác không có tác dụng ở đây: hãy đặt chúng trong cấu hình memory của từng agent (dashboard, hoặc `memory_config` trong agent API).
+
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
 | `enabled` | boolean | `true` | Bật memory (PostgreSQL-backed) |
-| `embedding_provider` | string | auto | `"openai"`, `"gemini"`, `"openrouter"`, hoặc `""` (auto-detect) |
+| `embedding_provider` | string | auto | Tên một provider đã thêm trong dashboard, hoặc `""` để dùng provider đầu tiên có bật embeddings |
 | `embedding_model` | string | `text-embedding-3-small` | Embedding model ID |
-| `embedding_api_base` | string | — | URL endpoint embedding tùy chỉnh |
 | `max_results` | integer | `6` | Max kết quả memory search |
 | `max_chunk_len` | integer | `1000` | Max chars mỗi memory chunk |
 | `vector_weight` | float | `0.7` | Vector weight trong hybrid search |
 | `text_weight` | float | `0.3` | FTS weight trong hybrid search |
-| `min_score` | float | `0.35` | Điểm relevance tối thiểu để trả về |
+| `min_score` | float | — | Điểm relevance tối thiểu để trả về (không có ngưỡng nếu chưa đặt) |
 
 ### `agents.defaults.compaction`
 
@@ -105,9 +108,8 @@ Compaction kích hoạt khi lịch sử session vượt `maxHistoryShare` của 
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `reserveTokensFloor` | integer | `20000` | Min tokens giữ lại sau compaction |
+| `reserveTokensFloor` | integer | `0` | Số token giữ lại thêm khỏi history budget, ngoài giới hạn phản hồi |
 | `maxHistoryShare` | float | `0.85` | Trigger khi history > tỷ lệ này của context window |
-| `minMessages` | integer | `50` | Min messages trước khi compaction có thể kích hoạt |
 | `keepLastMessages` | integer | `4` | Messages giữ lại sau compaction |
 | `memoryFlush` | object | — | Cấu hình memory flush trước compaction |
 
@@ -115,25 +117,24 @@ Compaction kích hoạt khi lịch sử session vượt `maxHistoryShare` của 
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `enabled` | boolean | `true` | Flush memory trước compaction |
-| `softThresholdTokens` | integer | `4000` | Flush khi còn trong N tokens của compaction trigger |
+| `enabled` | boolean | `true` | Flush memory mỗi khi compaction kích hoạt |
 | `prompt` | string | — | User prompt cho flush turn |
 | `systemPrompt` | string | — | System prompt cho flush turn |
 
 ### `agents.defaults.contextPruning`
 
-Tự bật khi Anthropic được cấu hình. Cắt bỏ tool result cũ để giải phóng context space.
+Cắt bỏ tool result cũ để giải phóng context space. Được bật mặc định cho mọi agent và provider; đặt `mode` thành `"off"` để tắt.
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `mode` | string | `cache-ttl` (Anthropic) / `off` | `"off"` hoặc `"cache-ttl"` |
+| `mode` | string | `cache-ttl` | `"off"` hoặc `"cache-ttl"` |
 | `keepLastAssistants` | integer | `3` | Bảo vệ N assistant message cuối khỏi bị prune |
 | `softTrimRatio` | float | `0.3` | Bắt đầu soft trim ở tỷ lệ này của context window |
 | `hardClearRatio` | float | `0.5` | Bắt đầu hard clear ở tỷ lệ này |
 | `minPrunableToolChars` | integer | `50000` | Min prunable tool chars trước khi hành động |
-| `softTrim.maxChars` | integer | `4000` | Cắt tool result dài hơn ngưỡng này |
-| `softTrim.headChars` | integer | `1500` | Giữ N chars đầu của kết quả đã cắt |
-| `softTrim.tailChars` | integer | `1500` | Giữ N chars cuối của kết quả đã cắt |
+| `softTrim.maxChars` | integer | `6000` | Cắt tool result dài hơn ngưỡng này |
+| `softTrim.headChars` | integer | `3000` | Giữ N chars đầu của kết quả đã cắt |
+| `softTrim.tailChars` | integer | `3000` | Giữ N chars cuối của kết quả đã cắt |
 | `hardClear.enabled` | boolean | `true` | Thay thế tool result cũ bằng placeholder |
 | `hardClear.placeholder` | string | `[Old tool result content cleared]` | Text thay thế |
 
@@ -143,10 +144,10 @@ Code sandbox dựa trên Docker. Cần Docker và build với sandbox support.
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `mode` | string | `off` | `"off"`, `"non-main"` (chỉ subagents), `"all"` |
+| `mode` | string | `off` | `"off"`, `"non-main"`, hoặc `"all"`. `"non-main"` và `"all"` đều sandbox mọi agent |
 | `image` | string | `goclaw-sandbox:bookworm-slim` | Docker image |
 | `workspace_access` | string | `rw` | `"none"`, `"ro"`, `"rw"` |
-| `scope` | string | `session` | `"session"`, `"agent"`, `"shared"` |
+| `scope` | string | `session` | `"session"`, `"agent"`, hoặc `"shared"`. Với mọi giá trị, mỗi session đều có container riêng |
 | `memory_mb` | integer | `512` | Giới hạn memory (MB) |
 | `cpus` | float | `1.0` | Giới hạn CPU |
 | `timeout_sec` | integer | `300` | Timeout thực thi (giây) |
@@ -162,58 +163,45 @@ Code sandbox dựa trên Docker. Cần Docker và build với sandbox support.
 
 ### `agents.defaults` — Evolution
 
-Cài đặt evolution của agent lưu trong trường `other_config` JSONB (đặt qua dashboard) thay vì `config.json`. Ghi lại ở đây để tham khảo.
+Cài đặt evolution của agent lưu trong các cột riêng trên bản ghi agent (đặt qua dashboard, hoặc dưới dạng field cấp cao nhất trong agent API) thay vì trong `config.json`. Ghi lại ở đây để tham khảo.
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
 | `self_evolve` | boolean | `false` | Cho phép agent tự viết lại `SOUL.md` của mình (style/tone evolution). Chỉ hoạt động với agent `predefined` có quyền ghi context files cấp agent |
 | `skill_evolve` | boolean | `false` | Bật tool `skill_manage` — agent có thể tạo, patch và xóa skill trong các run |
-| `skill_nudge_interval` | integer | `15` | Số tool call tối thiểu trước khi skill nudge prompt kích hoạt (0 = tắt). Khuyến khích tạo skill sau các run phức tạp |
+| `skill_nudge_interval` | integer | `15` | Số tool call tối thiểu trước khi skill nudge prompt kích hoạt (`0` = dùng mặc định; để dừng nudge, hãy tắt `skill_evolve`). Khuyến khích tạo skill sau các run phức tạp |
 
 ### `agents.list`
 
-Per-agent overrides. Tất cả field đều tùy chọn — giá trị zero kế thừa từ `defaults`.
+Chọn agent mặc định, là agent xử lý các tin nhắn chưa gắn với agent nào và không khớp binding nào. Các entry không tạo hay cấu hình agent: hãy tạo agent trong dashboard hoặc bằng `goclaw agent add`, và đặt model, tool, skill, workspace, và sandbox trên chính agent đó.
 
 ```json
 {
   "agents": {
     "list": {
       "researcher": {
-        "displayName": "Research Assistant",
-        "provider": "openrouter",
-        "model": "anthropic/claude-opus-4",
-        "max_tokens": 16000,
-        "agent_type": "open",
-        "workspace": "~/.goclaw/workspace-researcher",
-        "default": false
+        "default": true
       }
     }
   }
 }
 ```
 
+Key của entry là key của một agent đã có trong database.
+
 | Field | Type | Mô tả |
 |-------|------|-------|
-| `displayName` | string | Tên hiển thị trong UI |
-| `provider` | string | Override LLM provider |
-| `model` | string | Override model ID |
-| `max_tokens` | integer | Override giới hạn token output |
-| `temperature` | float | Override temperature |
-| `max_tool_iterations` | integer | Override giới hạn tool iteration |
-| `context_window` | integer | Override context window |
+| `displayName` | string | Trên entry có key `default`: tên bot dùng trong tin nhắn pairing "access approved" |
+| `provider` | string | Trên entry có key `default`: provider mặc định cho subagent |
+| `model` | string | Trên entry có key `default`: model mặc định cho subagent |
 | `max_tool_calls` | integer | Override giới hạn tổng tool call |
-| `agent_type` | string | `"open"` hoặc `"predefined"` |
-| `skills` | string[] | Skill allowlist (null = tất cả, `[]` = không có) |
-| `workspace` | string | Override thư mục workspace |
-| `default` | boolean | Đánh dấu là agent mặc định |
-| `sandbox` | object | Per-agent sandbox override |
-| `identity` | object | Cấu hình persona `{name, emoji}` |
+| `default` | boolean | Đánh dấu là agent mặc định. Nếu không có entry nào được đánh dấu, agent có key `default` sẽ được dùng |
 
 ---
 
 ## `channels`
 
-Cấu hình messaging channel.
+Cài đặt messaging channel. Các channel chạy từ channel instance lưu trong database: hãy tạo chúng, kèm token, trong dashboard hoặc bằng `goclaw channels add`. Gateway không khởi động channel từ phần này của `config.json` hay từ biến token như `GOCLAW_TELEGRAM_TOKEN`. Các bảng bên dưới liệt kê cài đặt của từng loại channel và giá trị mặc định; hãy đặt chúng trên channel instance, với những cài đặt có trong dashboard. Gateway vẫn đọc `channels.pending_compaction` và các cài đặt proxy `stt_*` từ `config.json`.
 
 ### `channels.telegram`
 
@@ -224,14 +212,14 @@ Cấu hình messaging channel.
 | `proxy` | string | — | HTTP proxy URL |
 | `allow_from` | string[] | — | Allowlist user ID |
 | `dm_policy` | string | `pairing` | `"pairing"`, `"allowlist"`, `"open"`, `"disabled"` |
-| `group_policy` | string | `open` | `"open"`, `"allowlist"`, `"disabled"` |
+| `group_policy` | string | `pairing` | `"open"`, `"pairing"`, `"allowlist"`, `"disabled"` |
 | `require_mention` | boolean | `true` | Yêu cầu @bot mention trong group |
-| `history_limit` | integer | `50` | Max group message đang chờ cho context (0 = tắt) |
+| `history_limit` | integer | `200` | Max group message đang chờ cho context (`0` = dùng mặc định) |
 | `dm_stream` | boolean | `false` | Progressive streaming cho DM |
 | `group_stream` | boolean | `false` | Progressive streaming cho group |
 | `draft_transport` | boolean | `true` | Dùng draft message API cho DM streaming (preview ẩn, không gửi thông báo mỗi lần sửa) |
 | `reasoning_stream` | boolean | `true` | Hiển thị extended thinking thành message riêng khi provider emit thinking event |
-| `reaction_level` | string | `full` | `"off"`, `"minimal"`, `"full"` — emoji reaction status |
+| `reaction_level` | string | `off` | `"off"`, `"minimal"`, `"full"` — emoji reaction status |
 | `media_max_bytes` | integer | `20971520` | Max kích thước tải media (mặc định 20 MB) |
 | `link_preview` | boolean | `true` | Bật URL preview |
 | `force_ipv4` | boolean | `false` | Buộc dùng IPv4 cho tất cả Telegram API request (dùng khi routing IPv6 bị lỗi) |
@@ -245,10 +233,10 @@ Cấu hình messaging channel.
 |-------|------|----------|-------|
 | `enabled` | boolean | `false` | Bật Discord channel |
 | `token` | string | — | Bot token (để trong env) |
-| `dm_policy` | string | `open` | `"open"`, `"allowlist"`, `"disabled"` |
-| `group_policy` | string | `open` | `"open"`, `"allowlist"`, `"disabled"` |
+| `dm_policy` | string | `pairing` | `"pairing"`, `"allowlist"`, `"open"`, `"disabled"` |
+| `group_policy` | string | `pairing` | `"open"`, `"pairing"`, `"allowlist"`, `"disabled"` |
 | `require_mention` | boolean | `true` | Yêu cầu @bot mention |
-| `history_limit` | integer | `50` | Max message đang chờ cho context |
+| `history_limit` | integer | `200` | Max message đang chờ cho context (`0` = dùng mặc định) |
 
 ### `channels.zalo`
 
@@ -277,9 +265,9 @@ Cấu hình messaging channel.
 | `enabled` | boolean | `false` | Bật WhatsApp channel |
 | `allow_from` | string[] | — | Danh sách trắng user/group JID |
 | `dm_policy` | string | `"pairing"` | `"pairing"`, `"open"`, `"allowlist"`, `"disabled"` |
-| `group_policy` | string | `"pairing"` (DB) / `"open"` (config) | `"open"`, `"pairing"`, `"allowlist"`, `"disabled"` |
+| `group_policy` | string | `pairing` | `"open"`, `"pairing"`, `"allowlist"`, `"disabled"` |
 | `require_mention` | boolean | `false` | Chỉ trả lời trong nhóm khi được @mention |
-| `history_limit` | int | `200` | Số tin nhắn nhóm tối đa cho ngữ cảnh (0=tắt) |
+| `history_limit` | int | `200` | Số tin nhắn nhóm tối đa cho ngữ cảnh (`0` = dùng mặc định) |
 | `block_reply` | boolean | — | Ghi đè gateway block_reply (nil=kế thừa) |
 
 ### `channels.slack`
@@ -292,9 +280,9 @@ Cấu hình messaging channel.
 | `user_token` | string | — | User OAuth Token tùy chọn (`xoxp-...`) cho custom bot identity |
 | `allow_from` | string[] | — | Allowlist user ID |
 | `dm_policy` | string | `pairing` | `"pairing"`, `"allowlist"`, `"open"`, `"disabled"` |
-| `group_policy` | string | `open` | `"open"`, `"pairing"`, `"allowlist"`, `"disabled"` |
+| `group_policy` | string | `pairing` | `"open"`, `"pairing"`, `"allowlist"`, `"disabled"` |
 | `require_mention` | boolean | `true` | Yêu cầu @bot mention trong channel |
-| `history_limit` | integer | `50` | Max message đang chờ cho context (0 = tắt) |
+| `history_limit` | integer | `200` | Max message đang chờ cho context (`0` = dùng mặc định) |
 | `dm_stream` | boolean | `false` | Progressive streaming cho DM |
 | `group_stream` | boolean | `false` | Progressive streaming cho group |
 | `native_stream` | boolean | `false` | Dùng Slack ChatStreamer API nếu có |
@@ -310,10 +298,10 @@ Cấu hình messaging channel.
 |-------|------|----------|-------|
 | `enabled` | boolean | `false` | Bật Zalo Personal channel |
 | `allow_from` | string[] | — | Allowlist user ID |
-| `dm_policy` | string | `pairing` | `"pairing"`, `"allowlist"`, `"open"`, `"disabled"` |
-| `group_policy` | string | `open` | `"open"`, `"allowlist"`, `"disabled"` |
+| `dm_policy` | string | `allowlist` | `"pairing"`, `"allowlist"`, `"open"`, `"disabled"` |
+| `group_policy` | string | `allowlist` | `"open"`, `"pairing"`, `"allowlist"`, `"disabled"` |
 | `require_mention` | boolean | `true` | Yêu cầu @bot mention trong group |
-| `history_limit` | integer | `50` | Max group message đang chờ cho context (0 = tắt) |
+| `history_limit` | integer | `200` | Max group message đang chờ cho context (`0` = dùng mặc định) |
 | `credentials_path` | string | — | Đường dẫn đến file JSON cookies đã lưu |
 | `block_reply` | boolean | — | Override gateway `block_reply` (không đặt = kế thừa) |
 
@@ -333,6 +321,8 @@ Khi group tích lũy nhiều hơn `threshold` tin nhắn đang chờ, các tin n
 
 ## `gateway`
 
+Hầu hết giá trị ở đây được sao chép vào bảng database `system_configs` khi khởi động (các key đã có ở đó được giữ nguyên), và sau đó giá trị trong database ghi đè `config.json`. Điều này áp dụng cho `rate_limit_rpm`, `max_message_chars`, `injection_action`, `inbound_debounce_ms`, `block_reply`, `tool_status`, `task_recovery_interval_sec`, `background_provider`, và `background_model`, cùng một số key ở các phần khác: provider, model, `context_window`, và `max_tool_iterations` mặc định; cài đặt embedding; `agents.defaults.allowed_paths`; `tools.profile`, `tools.rate_limit_per_hour`, `tools.scrub_credentials`, và `tools.browser.*`; các cài đặt chung `tts.*`; `cron.default_timezone`; và `channels.pending_compaction`. Sau lần khởi động đầu tiên, hãy thay đổi chúng từ dashboard hoặc bằng phương thức RPC `config.patch`.
+
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
 | `host` | string | `0.0.0.0` | Listen host |
@@ -342,7 +332,7 @@ Khi group tích lũy nhiều hơn `threshold` tin nhắn đang chờ, các tin n
 | `allowed_origins` | string[] | `[]` | Các origin WebSocket CORS được phép (trống = cho phép tất cả) |
 | `max_message_chars` | integer | `32000` | Độ dài tin nhắn đến tối đa |
 | `inbound_debounce_ms` | integer | `0` | Cửa sổ im lặng (ms) gộp các tin nhắn channel/Web Chat đến nhanh từ cùng một người gửi/session. `0` tắt debounce cho text, nhưng tin nhắn có media vẫn tuân theo một ngưỡng media tích hợp sẵn để các đợt nhiều attachment gộp thành một lần chạy. Agent có thể ghi đè qua `agent_config.inbound_debounce_ms` theo từng agent |
-| `rate_limit_rpm` | integer | `20` | WebSocket rate limit (requests mỗi phút) |
+| `rate_limit_rpm` | integer | `20` | Rate limit tính bằng request mỗi phút, đếm theo user với WebSocket chat và theo token với HTTP chat API (0 = tắt) |
 | `injection_action` | string | `warn` | `"off"`, `"log"`, `"warn"`, `"block"` — phản hồi prompt injection |
 | `block_reply` | boolean | `false` | Gửi text trung gian cho user trong quá trình tool đang chạy |
 | `tool_status` | boolean | `true` | Hiển thị tên tool trong streaming preview khi tool đang thực thi |
@@ -365,11 +355,11 @@ Khi group tích lũy nhiều hơn `threshold` tin nhắn đang chờ, các tin n
 
 ### `tools.shellDenyGroups`
 
-Bật hoặc tắt từng deny-group shell ở mức global. Đây là cấu hình runtime-reloadable — thay đổi được áp dụng ngay qua `bus.TopicConfigChanged` mà không cần restart gateway. Per-agent override vẫn có độ ưu tiên cao hơn giá trị global này.
+Bật hoặc tắt từng deny-group shell ở mức global. Mặc định tất cả các group đều bật (lệnh của chúng bị chặn). Đây là cấu hình runtime-reloadable — thay đổi lưu từ dashboard hoặc bằng `config.patch` được áp dụng ngay mà không cần restart gateway. Per-agent override vẫn có độ ưu tiên cao hơn giá trị global này.
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `tools.shellDenyGroups` | `map[string]bool` | `{}` (không deny group nào) | Bật/tắt deny-group theo tên. Ví dụ: `{"package_install": true, "env_dump": true}` để chặn các lệnh cài package và dump biến môi trường |
+| `tools.shellDenyGroups` | `map[string]bool` | `{}` (deny tất cả group) | Override theo tên group: `false` cho phép group, `true` chặn group. Ví dụ: `{"package_install": false}` cho phép các lệnh cài package và vẫn chặn mọi group khác |
 
 **Deny-group phổ biến:**
 
@@ -413,22 +403,16 @@ Danh sách các quy tắc có phạm vi cho phép từ vựng sản phẩm/bảo
 
 ---
 
-### `tools.web`
-
-| Field | Type | Mặc định | Mô tả |
-|-------|------|----------|-------|
-| `web.brave.enabled` | boolean | `false` | Bật Brave Search |
-| `web.brave.api_key` | string | — | Brave Search API key |
-| `web.duckduckgo.enabled` | boolean | `true` | Bật DuckDuckGo fallback |
-| `web.duckduckgo.max_results` | integer | `5` | Max kết quả tìm kiếm |
-
 ### `tools.web_search`
 
-Cấu hình provider tìm kiếm web. Các cài đặt này thuộc hệ thống overlay 4 tầng tenant cho built-in tools — có thể đặt ở cấp system, tenant, agent, hoặc user.
+Tìm kiếm web không được cấu hình trong `config.json`. Cài đặt của nó thuộc về built-in tool `web_search` và được lưu trong database: một cài đặt global, và một override tenant tùy chọn được ưu tiên hơn. Hãy sửa chúng trong dashboard, hoặc bằng `PUT /v1/tools/builtin/web_search` (global) và `PUT /v1/tools/builtin/web_search/tenant-config` (tenant).
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
 | `provider_order` | string[] | — | Danh sách provider tìm kiếm theo thứ tự ưu tiên. GoClaw thử từng provider theo thứ tự và fallback sang cái tiếp theo khi thất bại. Ví dụ: `["exa", "tavily", "brave", "duckduckgo"]` |
+| `<provider>.enabled` | boolean | `true` | Đặt `false` để bỏ qua `exa`, `tavily`, hoặc `brave` |
+| `<provider>.max_results` | integer | `5` | Max kết quả tìm kiếm từ provider đó |
+| `<provider>.api_key` | string | — | API key cho `exa`, `tavily`, hoặc `brave`. Được chuyển sang bảng `config_secrets` khi lưu cài đặt |
 
 **Các provider khả dụng:**
 
@@ -445,9 +429,9 @@ Cấu hình provider tìm kiếm web. Các cài đặt này thuộc hệ thống
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `policy` | string | — | Default policy: `"allow"` hoặc `"block"` |
-| `allowed_domains` | string[] | — | Domain luôn được phép |
-| `blocked_domains` | string[] | — | Domain luôn bị chặn (bảo vệ SSRF) |
+| `policy` | string | `allow_all` | `"allow_all"` hoặc `"allowlist"` (chỉ các domain trong `allowed_domains`) |
+| `allowed_domains` | string[] | — | Domain được phép khi `policy` là `"allowlist"`, ví dụ `["github.com", "*.example.com"]` |
+| `blocked_domains` | string[] | — | Domain luôn bị chặn, bất kể policy |
 
 ### `tools.browser`
 
@@ -457,26 +441,25 @@ Cấu hình provider tìm kiếm web. Các cài đặt này thuộc hệ thống
 | `headless` | boolean | `true` | Chạy browser ở headless mode |
 | `remote_url` | string | — | Kết nối remote browser (Chrome DevTools Protocol URL) |
 
-### `tools.exec_approval`
+### `tools.execApproval`
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `security` | string | `full` | `"full"` (deny-list hoạt động), `"none"` |
-| `ask` | string | `off` | `"off"`, `"always"`, `"risky"` — khi nào yêu cầu user phê duyệt |
-| `allowlist` | string[] | — | Lệnh an toàn bổ sung để whitelist |
+| `security` | string | `full` | `"deny"`, `"allowlist"` (dùng các pattern trong `allowlist`), hoặc `"full"` |
+| `ask` | string | `off` | `"off"`, `"on-miss"` (hỏi khi lệnh không có trong allowlist), hoặc `"always"` |
+| `allowlist` | string[] | — | Glob pattern cho các lệnh được phép |
 
 ### `tools.mcp_servers`
 
-Mảng MCP server config. Mỗi entry:
+Object chứa các MCP server config, với key là tên server duy nhất (ví dụ `{"filesystem": { ... }}`). Mỗi entry:
 
 | Field | Type | Mô tả |
 |-------|------|-------|
-| `name` | string | Tên server duy nhất |
 | `transport` | string | `"stdio"`, `"sse"`, `"streamable-http"` |
 | `command` | string | Stdio: lệnh để spawn |
 | `args` | string[] | Stdio: tham số lệnh |
 | `url` | string | SSE/HTTP: server URL |
-| `headers` | object | SSE/HTTP: HTTP headers bổ sung |
+| `headers` | object | SSE/HTTP: HTTP headers bổ sung, gửi đi đúng như đã viết |
 | `env` | object | Stdio: biến môi trường bổ sung |
 | `tool_prefix` | string | Prefix tùy chọn cho tên tool |
 | `timeout_sec` | integer | Request timeout (mặc định 60) |
@@ -490,7 +473,7 @@ Cấu hình hệ thống lưu trữ skill.
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `storage_dir` | string | `{dataDir}/skills-store/` | Thư mục chứa nội dung skill |
+| `storage_dir` | string | `{dataDir}/skills-store/` | Không được áp dụng: nội dung skill luôn được lưu trong `{dataDir}/skills-store/` |
 | `max_upload_size_mb` | integer | `20` | Giới hạn upload ZIP mỗi skill theo MB. Bị kẹp trong khoảng 1–500; giá trị ngoài khoảng sẽ về biên gần nhất. Cũng có thể đặt qua `GOCLAW_SKILLS_MAX_UPLOAD_SIZE_MB` hoặc khóa system config `skills.max_upload_size_mb` |
 
 ### `skills.slash_commands`
@@ -508,7 +491,7 @@ Kiểm soát việc kích hoạt skill bằng slash-command tường minh.
 
 ## `providers`
 
-Cấu hình provider tĩnh. API key cũng có thể đặt qua biến môi trường (ví dụ: `GOCLAW_NOVITA_API_KEY`).
+Cấu hình provider tĩnh. Với hầu hết provider, API key cũng có thể đặt qua biến môi trường (ví dụ: `GOCLAW_OPENAI_API_KEY`) — xem [Environment Variables](/env-vars). Novita không có biến môi trường: hãy đặt key ở đây hoặc thêm provider trong dashboard.
 
 ### `providers.novita`
 
@@ -533,19 +516,21 @@ Novita AI — endpoint tương thích OpenAI.
 
 ## `sessions`
 
+Phạm vi session là cố định. Các cài đặt này đã lỗi thời (deprecated); giá trị khác bị bỏ qua kèm cảnh báo khi khởi động.
+
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `scope` | string | `per-sender` | Phạm vi session: `"per-sender"` (mỗi user có session riêng) hoặc `"global"` (tất cả user dùng chung một session) |
-| `dm_scope` | string | `per-channel-peer` | Cô lập session DM: `"main"`, `"per-peer"`, `"per-channel-peer"`, `"per-account-channel-peer"` |
-| `main_key` | string | `main` | Suffix key session chính (dùng khi `dm_scope` là `"main"`) |
+| `scope` | string | `per-sender` | Luôn là `"per-sender"` (mỗi user có session riêng) |
+| `dm_scope` | string | `per-channel-peer` | Luôn là `"per-channel-peer"` (tin nhắn trực tiếp được tách theo channel và peer) |
 
 ### Concurrency queue per-session
 
-Mỗi session chạy qua một per-session queue. Trường `max_concurrent` kiểm soát số agent run có thể chạy đồng thời cho một session (DM hoặc group). Được cấu hình per-agent-link trong DB (qua dashboard) thay vì `config.json`, nhưng giá trị mặc định của `QueueConfig` là:
+Mỗi session chạy qua một per-session queue, giới hạn số agent run có thể chạy đồng thời cho một session. Giới hạn cho tin nhắn channel là cố định và không thể cấu hình:
 
-| Field | Type | Mặc định | Mô tả |
-|-------|------|----------|-------|
-| `max_concurrent` | integer | `1` | Số run đồng thời tối đa trong session queue (1 = tuần tự, không overlap). Group thường nên xử lý tuần tự; DM có thể đặt cao hơn cho interactive workload |
+| Session | Số run đồng thời tối đa |
+|---------|-----------------------|
+| DM | `1` (tuần tự, không overlap) |
+| Group | `3` (nhiều thành viên có thể chat cùng lúc) |
 
 ---
 
@@ -555,7 +540,7 @@ Cấu hình text-to-speech. Chọn provider và tùy chọn bật auto-TTS.
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `provider` | string | — | TTS provider: `"openai"`, `"elevenlabs"`, `"edge"`, `"minimax"` |
+| `provider` | string | — | TTS provider: `"openai"`, `"elevenlabs"`, `"edge"`, `"minimax"`, `"gemini"` |
 | `auto` | string | `off` | Khi nào tự phát âm: `"off"`, `"always"`, `"inbound"` (chỉ khi nhận voice), `"tagged"` |
 | `mode` | string | `final` | Phát âm phần nào: `"final"` (chỉ reply hoàn chỉnh) hoặc `"all"` (mỗi chunk stream) |
 | `max_length` | integer | `1500` | Độ dài text tối đa trước khi cắt |
@@ -581,11 +566,10 @@ Cấu hình text-to-speech. Chọn provider và tùy chọn bật auto-TTS.
 
 ### `tts.edge`
 
-Microsoft Edge TTS — miễn phí, không cần API key.
+Microsoft Edge TTS — miễn phí, không cần API key, và luôn khả dụng.
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `enabled` | boolean | `false` | Bật Edge TTS provider |
 | `voice` | string | `en-US-MichelleNeural` | Tên giọng đọc (tương thích SSML) |
 | `rate` | string | `+0%` | Điều chỉnh tốc độ nói (ví dụ `"+10%"`, `"-5%"`) |
 
@@ -599,16 +583,26 @@ Microsoft Edge TTS — miễn phí, không cần API key.
 | `model` | string | `speech-02-hd` | TTS model |
 | `voice_id` | string | `Wise_Woman` | Voice ID |
 
+### `tts.gemini`
+
+| Field | Type | Mặc định | Mô tả |
+|-------|------|----------|-------|
+| `api_key` | string | — | Google Gemini API key |
+| `api_base` | string | — | URL endpoint tùy chỉnh |
+| `voice` | string | `Kore` | Tên giọng đọc |
+| `model` | string | `gemini-3.1-flash-tts-preview` | TTS model |
+| `speakers` | string | — | Danh sách speaker mã hóa JSON cho output nhiều giọng |
+
 ---
 
 ## `cron`
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `max_retries` | integer | `3` | Số lần retry tối đa khi job lỗi (0 = không retry) |
-| `retry_base_delay` | string | `2s` | Backoff retry ban đầu (Go duration, ví dụ `"2s"`) |
-| `retry_max_delay` | string | `30s` | Backoff retry tối đa |
 | `default_timezone` | string | — | Múi giờ IANA mặc định cho cron expression khi không đặt per-job (ví dụ `"Asia/Ho_Chi_Minh"`, `"America/New_York"`) |
+| `job_timeout` | string | `10m` | Thời lượng tối đa của một lần chạy job (Go duration) |
+
+Job lỗi được retry tối đa 3 lần, với backoff bắt đầu từ 2 giây và tối đa 30 giây. Các field `max_retries`, `retry_base_delay`, và `retry_max_delay` được chấp nhận nhưng không thay đổi hành vi này.
 
 ---
 
@@ -662,7 +656,7 @@ Route channel/user cụ thể đến một agent cụ thể. Mỗi entry:
 
 | Field | Type | Mô tả |
 |-------|------|-------|
-| `agentId` | string | Target agent ID |
+| `agentId` | string | Key của agent đích |
 | `match.channel` | string | Tên channel: `"telegram"`, `"discord"`, `"slack"`, v.v. |
 | `match.accountId` | string | Bot account ID (tùy chọn) |
 | `match.peer.kind` | string | `"direct"` hoặc `"group"` |
@@ -704,38 +698,37 @@ Kiểm soát cách gửi thông báo escalation lên team lead.
 
 ## Các Config Key v3
 
-Các khu vực cấu hình sau được thêm hoặc chính thức hóa trong v3. Hầu hết được quản lý qua dashboard hoặc JSONB `other_config` thay vì trực tiếp trong `config.json`.
+Các khu vực cấu hình sau được thêm hoặc chính thức hóa trong v3. Hầu hết được quản lý qua dashboard thay vì trực tiếp trong `config.json`.
 
 ### Knowledge Vault
 
-Cài đặt vault là per-agent, lưu trong JSONB `other_config` của agent.
+Vault không có công tắc theo từng agent. Enrichment bất đồng bộ (auto-summary + semantic linking) chạy cho toàn gateway, với ngưỡng similarity cố định `0.7` cho auto-linking. Bạn có thể chọn LLM mà nó dùng trong phần `gateway`:
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `vault_enabled` | boolean | `false` | Bật knowledge vault cho agent này |
-| `vault_enrich` | boolean | `false` | Bật enrichment bất đồng bộ (auto-summary + semantic linking) |
-| `vault_enrich_threshold` | float | `0.7` | Ngưỡng similarity cho auto-linking (0–1) |
-| `vault_enrich_top_k` | integer | `5` | Số neighbor được auto-link tối đa mỗi document |
+| `gateway.background_provider` | string | — | LLM provider cho background worker, gồm cả vault enrichment (trống = provider mặc định của agent) |
+| `gateway.background_model` | string | — | Model cho background worker |
 
 ### Evolution
 
-Cài đặt evolution agent là per-agent (`other_config`).
+Cài đặt evolution agent là per-agent. Hai flag `self_evolution_*` được lưu trong `other_config` của agent; các field còn lại thuộc chính bản ghi agent.
 
 | Field | Type | Mặc định | Mô tả |
 |-------|------|----------|-------|
-| `evolution_metrics` | boolean | `false` | Bật evolution cron cho agent này (phân tích + đánh giá) |
+| `self_evolution_metrics` | boolean | `false` | Ghi lại evolution metrics cho agent này |
+| `self_evolution_suggestions` | boolean | `false` | Chạy evolution cron cho agent này (phân tích + đánh giá). Cần cả `self_evolution_metrics` |
 | `self_evolve` | boolean | `false` | Cho phép agent tự viết lại `SOUL.md` của mình |
 | `skill_evolve` | boolean | `false` | Bật tool `skill_manage` để tạo/patch skill |
-| `skill_nudge_interval` | integer | `15` | Số tool call trước khi skill nudge kích hoạt (0 = tắt) |
+| `skill_nudge_interval` | integer | `15` | Số tool call trước khi skill nudge kích hoạt (`0` = dùng mặc định) |
 
 ### Edition (Multi-Tenant)
 
-Edition kiểm soát giới hạn subagent per-tenant. Đặt qua bảng `editions`, không phải `config.json`.
+Edition là một preset cho toàn bộ tiến trình gateway, `standard` hoặc `lite`, không phải cài đặt trong `config.json` hay theo từng tenant. Chọn edition bằng biến môi trường `GOCLAW_EDITION`; nếu không đặt, GoClaw dùng `standard` với PostgreSQL và `lite` với SQLite. Trong số các giới hạn, nó đặt:
 
-| Field | Type | Mô tả |
-|-------|------|-------|
-| `MaxSubagentConcurrent` | integer | Số subagent session đồng thời tối đa cho tenant này |
-| `MaxSubagentDepth` | integer | Độ sâu lồng nhau subagent tối đa cho tenant này |
+| Giới hạn | `standard` | `lite` |
+|-------|------------|--------|
+| Số subagent session đồng thời tối đa | Không giới hạn theo edition | `2` |
+| Độ sâu lồng nhau subagent tối đa | Không giới hạn theo edition | `1` |
 
 ---
 
@@ -748,15 +741,12 @@ Edition kiểm soát giới hạn subagent per-tenant. Đặt qua bảng `editio
       "workspace": "~/.goclaw/workspace",
       "provider": "openrouter",
       "model": "anthropic/claude-sonnet-4-5-20250929",
-      "max_tool_iterations": 20
+      "max_tool_iterations": 30
     }
   },
   "gateway": {
     "host": "0.0.0.0",
     "port": 18790
-  },
-  "channels": {
-    "telegram": { "enabled": true }
   }
 }
 ```

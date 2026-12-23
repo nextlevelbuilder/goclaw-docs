@@ -53,10 +53,14 @@ docker run -d --name goclaw-pg \
 
 ```bash
 export GOCLAW_POSTGRES_DSN='postgres://postgres:goclaw@localhost:5432/postgres?sslmode=disable'
+export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'
 goclaw onboard
+
+# Giữ đường dẫn migrations cho các lần nâng cấp sau
+echo "export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'" >> .env.local
 ```
 
-Wizard chạy migrations, tạo secrets và lưu tất cả vào `.env.local`.
+Wizard chạy migrations, tạo secrets và lưu kết nối database cùng secrets vào `.env.local`. `GOCLAW_MIGRATIONS_DIR` trỏ tới thư mục mà trình cài đặt đặt các file migration vào.
 
 ```bash
 source .env.local && goclaw
@@ -486,7 +490,9 @@ curl -fsSL https://raw.githubusercontent.com/nextlevelbuilder/goclaw/main/script
 Sau đó nâng cấp database schema:
 
 ```bash
-source .env.local && goclaw upgrade
+source .env.local
+export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'
+goclaw upgrade
 ```
 
 > **Mẹo:** Chạy `goclaw upgrade --status` trước để kiểm tra xem có cần nâng cấp schema không, hoặc `goclaw upgrade --dry-run` để xem trước thay đổi.
@@ -529,11 +535,11 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml \
 
 ### Tự động nâng cấp khi khởi động
 
-Đặt biến môi trường `GOCLAW_AUTO_UPGRADE` để tự động chạy migration khi gateway khởi động — hữu ích cho CI/CD và Docker:
+Đặt biến môi trường `GOCLAW_AUTO_UPGRADE` để tự động chạy migration khi gateway khởi động — hữu ích cho triển khai CI/CD. Docker image đã tự nâng cấp mỗi lần khởi động nên không cần biến này:
 
 ```bash
-# .env hoặc .env.local
-GOCLAW_AUTO_UPGRADE=true
+# .env.local (cài trực tiếp)
+export GOCLAW_AUTO_UPGRADE=true
 ```
 
 Khi bật, GoClaw chạy SQL migration và data hooks đang chờ trong quá trình khởi động. Nếu muốn kiểm soát thủ công, không đặt biến này và chạy `goclaw upgrade` riêng.
@@ -544,7 +550,7 @@ Khi bật, GoClaw chạy SQL migration và data hooks đang chờ trong quá tr�
 |--------|-----------|
 | `database schema is dirty` | Migration trước đó thất bại. Chạy `goclaw migrate force <version-1>` rồi `goclaw upgrade` |
 | `schema is newer than this binary` | Binary cũ hơn database. Cập nhật binary trước |
-| `UPGRADE NEEDED` khi khởi động gateway | Chạy `goclaw upgrade` hoặc đặt `GOCLAW_AUTO_UPGRADE=true` |
+| `Database schema is outdated` khi khởi động gateway | Chạy `goclaw upgrade` hoặc đặt `GOCLAW_AUTO_UPGRADE=true` |
 
 ---
 
@@ -571,10 +577,10 @@ docker compose logs goclaw
 |--------|-----------|
 | `go: module requires Go >= 1.26` | Cập nhật Go: `go install golang.org/dl/go1.26@latest` |
 | `pgvector extension not found` | Chạy `CREATE EXTENSION vector;` trong database goclaw |
-| Port 18790 đã được dùng | Đặt `GOCLAW_PORT=18791` trong `.env` (Docker) hoặc `.env.local` (cài trực tiếp) |
+| Port 18790 đã được dùng | Đặt `GOCLAW_PORT=18791` trong `.env` (Docker) hoặc `export GOCLAW_PORT=18791` trong `.env.local` (cài trực tiếp) |
 | Docker build thất bại trên ARM Mac | Bật Rosetta trong Docker Desktop settings |
-| `no provider API key found` | Thêm LLM provider & API key qua Dashboard |
-| `encryption key not set` | Chạy `./goclaw onboard` (cài trực tiếp) hoặc `./prepare-env.sh` (Docker) |
+| `no providers configured for agent ...` | Thêm LLM provider & API key qua Dashboard |
+| `GOCLAW_ENCRYPTION_KEY not set` trong log | Chạy `./goclaw onboard` (cài trực tiếp) hoặc `./prepare-env.sh` (Docker) |
 | `Cannot connect to the Docker daemon` | Khởi động Docker Desktop trước: `open -a Docker` (macOS) hoặc `sudo systemctl start docker` (Linux) |
 
 ## Tiếp theo

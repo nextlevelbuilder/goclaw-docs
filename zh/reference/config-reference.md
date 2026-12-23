@@ -40,7 +40,7 @@ GoClaw 使用 JSON5 配置文件（支持注释和尾随逗号）。文件路径
 
 ## `agents`
 
-Agent 默认值与按 agent 覆盖。
+整个 gateway 范围的 agent 默认值与默认 agent 选择。Agent 本身存储在数据库中。
 
 ```json
 {
@@ -55,25 +55,27 @@ Agent 默认值与按 agent 覆盖。
 
 ### `agents.defaults`
 
+数据库中的每条 agent 记录都有自己的 `max_tokens`、`context_window`、`max_tool_iterations` 和 agent 类型；请在仪表盘中的 agent 上设置。对于此配置块，所有没有自身设置的 agent 都会使用 `contextPruning` 和 `sandbox`。`compaction` 仅适用于记录中没有压缩配置的 agent；在仪表盘中、通过 CLI 或 HTTP API 创建的 agent 都有自己的压缩配置，因此请在 agent 上修改压缩设置。`provider` 和 `model` 用于通过 WebSocket 创建且未指定它们的 agent、子 agent，并作为后台 worker 的回退值。Agent 运行始终使用 `0.7` 的 temperature。
+
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
 | `workspace` | string | `~/.goclaw/workspace` | 绝对路径或 `~` 相对工作区路径 |
-| `restrict_to_workspace` | boolean | `true` | 防止文件工具逃出工作区 |
+| `restrict_to_workspace` | boolean | `true` | 防止文件工具逃出工作区。Agent 运行始终受限，因此设为 `false` 不会为 agent 开放文件访问 |
 | `provider` | string | `anthropic` | 默认 LLM provider 名称 |
 | `model` | string | `claude-sonnet-4-5-20250929` | 默认模型 ID |
 | `max_tokens` | integer | `8192` | 每次 LLM 调用的最大输出 token |
 | `temperature` | float | `0.7` | 采样温度 |
-| `max_tool_iterations` | integer | `20` | 每次运行最大工具调用轮数 |
+| `max_tool_iterations` | integer | `30` | 每次运行最大工具调用轮数 |
 | `max_tool_calls` | integer | `25` | 每次运行最大工具调用总数（0 = 无限制）|
 | `context_window` | integer | `200000` | 模型上下文窗口（token）|
-| `agent_type` | string | `open` | `"open"`（按用户 context）或 `"predefined"`（共享）|
+| `agent_type` | string | — | 不应用于 agent。类型存储在 agent 记录中，新 agent 创建为 `predefined` |
 | `bootstrapMaxChars` | integer | `20000` | 每个 bootstrap 文件截断前的最大字符数 |
 | `bootstrapTotalMaxChars` | integer | `24000` | 所有 bootstrap 文件的总字符预算 |
 | `subagents` | object | 见下方 | 子 agent 并发限制 |
 | `sandbox` | object | `null` | Docker 沙箱配置（见 Sandbox）|
 | `memory` | object | `null` | 记忆系统配置（见 Memory）|
 | `compaction` | object | `null` | 会话压缩配置（见 Compaction）|
-| `contextPruning` | object | 自动 | Context 剪枝配置（见 Context Pruning）|
+| `contextPruning` | object | 启用 | Context 剪枝配置（见 Context Pruning）|
 
 ### `agents.defaults.subagents`
 
@@ -87,17 +89,18 @@ Agent 默认值与按 agent 覆盖。
 
 ### `agents.defaults.memory`
 
+`embedding_provider`、`embedding_model` 和 `max_chunk_len` 用于初始化 gateway 的 embedding 设置。其他字段在此处无效：请在每个 agent 自身的记忆配置中设置（仪表盘，或 agent API 中的 `memory_config`）。
+
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
 | `enabled` | boolean | `true` | 启用记忆（PostgreSQL 后端）|
-| `embedding_provider` | string | 自动 | `"openai"`、`"gemini"`、`"openrouter"` 或 `""`（自动检测）|
+| `embedding_provider` | string | 自动 | 在仪表盘中添加的 provider 名称，或 `""` 表示使用第一个启用了 embedding 的 provider |
 | `embedding_model` | string | `text-embedding-3-small` | Embedding 模型 ID |
-| `embedding_api_base` | string | — | 自定义 embedding 端点 URL |
 | `max_results` | integer | `6` | 最大记忆搜索结果数 |
 | `max_chunk_len` | integer | `1000` | 每个记忆 chunk 的最大字符数 |
 | `vector_weight` | float | `0.7` | 混合搜索向量权重 |
 | `text_weight` | float | `0.3` | 混合搜索全文搜索权重 |
-| `min_score` | float | `0.35` | 返回结果的最低相关性分数 |
+| `min_score` | float | — | 返回结果的最低相关性分数（未设置则无下限）|
 
 ### `agents.defaults.compaction`
 
@@ -105,9 +108,8 @@ Agent 默认值与按 agent 覆盖。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `reserveTokensFloor` | integer | `20000` | 压缩后保留的最少 token 数 |
+| `reserveTokensFloor` | integer | `0` | 在响应限制之外，从历史预算中额外预留的 token 数 |
 | `maxHistoryShare` | float | `0.85` | 历史超过此比例的上下文窗口时触发 |
-| `minMessages` | integer | `50` | 触发压缩所需的最少消息数 |
 | `keepLastMessages` | integer | `4` | 压缩后保留的消息数 |
 | `memoryFlush` | object | — | 压缩前记忆刷新配置 |
 
@@ -115,25 +117,24 @@ Agent 默认值与按 agent 覆盖。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `enabled` | boolean | `true` | 压缩前刷新记忆 |
-| `softThresholdTokens` | integer | `4000` | 距压缩触发点 N token 内时刷新 |
+| `enabled` | boolean | `true` | 每次触发压缩时刷新记忆 |
 | `prompt` | string | — | 刷新轮次的用户 prompt |
 | `systemPrompt` | string | — | 刷新轮次的系统 prompt |
 
 ### `agents.defaults.contextPruning`
 
-配置 Anthropic 时自动启用。剪除旧工具结果以释放上下文空间。
+剪除旧工具结果以释放上下文空间。默认对所有 agent 和 provider 启用；将 `mode` 设为 `"off"` 可禁用。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `mode` | string | `cache-ttl`（Anthropic）/ `off` | `"off"` 或 `"cache-ttl"` |
+| `mode` | string | `cache-ttl` | `"off"` 或 `"cache-ttl"` |
 | `keepLastAssistants` | integer | `3` | 保护最后 N 条 assistant 消息不被剪除 |
 | `softTrimRatio` | float | `0.3` | 上下文窗口达此比例时开始软修剪 |
 | `hardClearRatio` | float | `0.5` | 上下文窗口达此比例时开始硬清除 |
 | `minPrunableToolChars` | integer | `50000` | 执行操作所需的最少可剪除工具字符数 |
-| `softTrim.maxChars` | integer | `4000` | 修剪超过此长度的工具结果 |
-| `softTrim.headChars` | integer | `1500` | 保留修剪结果的前 N 个字符 |
-| `softTrim.tailChars` | integer | `1500` | 保留修剪结果的后 N 个字符 |
+| `softTrim.maxChars` | integer | `6000` | 修剪超过此长度的工具结果 |
+| `softTrim.headChars` | integer | `3000` | 保留修剪结果的前 N 个字符 |
+| `softTrim.tailChars` | integer | `3000` | 保留修剪结果的后 N 个字符 |
 | `hardClear.enabled` | boolean | `true` | 用占位符替换旧工具结果 |
 | `hardClear.placeholder` | string | `[Old tool result content cleared]` | 替换文本 |
 
@@ -143,10 +144,10 @@ Agent 默认值与按 agent 覆盖。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `mode` | string | `off` | `"off"`、`"non-main"`（仅子 agent）、`"all"` |
+| `mode` | string | `off` | `"off"`、`"non-main"` 或 `"all"`。`"non-main"` 和 `"all"` 都会对所有 agent 启用沙箱 |
 | `image` | string | `goclaw-sandbox:bookworm-slim` | Docker 镜像 |
 | `workspace_access` | string | `rw` | `"none"`、`"ro"`、`"rw"` |
-| `scope` | string | `session` | `"session"`、`"agent"`、`"shared"` |
+| `scope` | string | `session` | `"session"`、`"agent"` 或 `"shared"`。无论取哪个值，每个会话都有自己的容器 |
 | `memory_mb` | integer | `512` | 内存限制（MB）|
 | `cpus` | float | `1.0` | CPU 限制 |
 | `timeout_sec` | integer | `300` | 执行超时（秒）|
@@ -162,58 +163,45 @@ Agent 默认值与按 agent 覆盖。
 
 ### `agents.defaults` — Evolution
 
-Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通过仪表盘设置），而非 `config.json`。在此记录以供参考。
+Agent evolution 设置存储在 agent 记录自身的列中（通过仪表盘设置，或作为 agent API 的顶层字段），而非 `config.json`。在此记录以供参考。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
 | `self_evolve` | boolean | `false` | 允许 agent 重写自身的 `SOUL.md`（风格/语气演变）。仅对有 agent 级 context 文件写入权限的 `predefined` agent 有效 |
 | `skill_evolve` | boolean | `false` | 启用 `skill_manage` 工具——agent 可在运行期间创建、修改和删除 skill |
-| `skill_nudge_interval` | integer | `15` | 触发 skill 提示前的最少工具调用次数（0 = 禁用）。鼓励在复杂运行后创建 skill |
+| `skill_nudge_interval` | integer | `15` | 触发 skill 提示前的最少工具调用次数（`0` = 使用默认值；要停止提示，请关闭 `skill_evolve`）。鼓励在复杂运行后创建 skill |
 
 ### `agents.list`
 
-按 agent 的覆盖配置。所有字段可选——零值继承自 `defaults`。
+选择默认 agent，它处理尚未关联到任何 agent 且没有 binding 匹配的消息。条目不会创建或配置 agent：请在仪表盘中或使用 `goclaw agent add` 创建 agent，并在 agent 本身上设置其模型、工具、skill、工作区和沙箱。
 
 ```json
 {
   "agents": {
     "list": {
       "researcher": {
-        "displayName": "Research Assistant",
-        "provider": "openrouter",
-        "model": "anthropic/claude-opus-4",
-        "max_tokens": 16000,
-        "agent_type": "open",
-        "workspace": "~/.goclaw/workspace-researcher",
-        "default": false
+        "default": true
       }
     }
   }
 }
 ```
 
+条目的键是数据库中已存在的 agent 的 key。
+
 | 字段 | 类型 | 说明 |
 |-------|------|-------------|
-| `displayName` | string | UI 中显示的人类可读名称 |
-| `provider` | string | LLM provider 覆盖 |
-| `model` | string | 模型 ID 覆盖 |
-| `max_tokens` | integer | 输出 token 限制覆盖 |
-| `temperature` | float | 温度覆盖 |
-| `max_tool_iterations` | integer | 工具迭代限制覆盖 |
-| `context_window` | integer | 上下文窗口覆盖 |
+| `displayName` | string | 在 key 为 `default` 的条目上："access approved" 配对消息中使用的 bot 名称 |
+| `provider` | string | 在 key 为 `default` 的条目上：子 agent 的默认 provider |
+| `model` | string | 在 key 为 `default` 的条目上：子 agent 的默认模型 |
 | `max_tool_calls` | integer | 总工具调用限制覆盖 |
-| `agent_type` | string | `"open"` 或 `"predefined"` |
-| `skills` | string[] | Skill 白名单（null = 全部，`[]` = 无）|
-| `workspace` | string | 工作区目录覆盖 |
-| `default` | boolean | 标记为默认 agent |
-| `sandbox` | object | 按 agent 的沙箱覆盖 |
-| `identity` | object | `{name, emoji}` persona 配置 |
+| `default` | boolean | 标记为默认 agent。若没有标记的条目，则使用 key 为 `default` 的 agent |
 
 ---
 
 ## `channels`
 
-消息 channel 配置。
+消息 channel 设置。Channel 从存储在数据库中的 channel 实例运行：请在仪表盘中或使用 `goclaw channels add` 创建它们并填写 token。Gateway 不会根据 `config.json` 的此部分或 `GOCLAW_TELEGRAM_TOKEN` 之类的 token 变量启动 channel。下表列出每种 channel 的设置及其默认值；对于仪表盘中提供的设置，请在 channel 实例上设置。Gateway 仍会从 `config.json` 读取 `channels.pending_compaction` 和 `stt_*` 代理设置。
 
 ### `channels.telegram`
 
@@ -224,14 +212,14 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 | `proxy` | string | — | HTTP 代理 URL |
 | `allow_from` | string[] | — | 用户 ID 白名单 |
 | `dm_policy` | string | `pairing` | `"pairing"`、`"allowlist"`、`"open"`、`"disabled"` |
-| `group_policy` | string | `open` | `"open"`、`"allowlist"`、`"disabled"` |
+| `group_policy` | string | `pairing` | `"open"`、`"pairing"`、`"allowlist"`、`"disabled"` |
 | `require_mention` | boolean | `true` | 群组中需要 @bot 提及 |
-| `history_limit` | integer | `50` | 上下文待处理群组消息最大数（0 = 禁用）|
+| `history_limit` | integer | `200` | 上下文待处理群组消息最大数（`0` = 使用默认值）|
 | `dm_stream` | boolean | `false` | 私信渐进式流式传输 |
 | `group_stream` | boolean | `false` | 群组渐进式流式传输 |
 | `draft_transport` | boolean | `true` | 私信流式传输使用草稿消息 API（隐形预览，无逐次编辑通知）|
 | `reasoning_stream` | boolean | `true` | provider 发出 thinking 事件时将扩展思考作为单独消息显示 |
-| `reaction_level` | string | `full` | `"off"`、`"minimal"`、`"full"` — 状态 emoji 反应 |
+| `reaction_level` | string | `off` | `"off"`、`"minimal"`、`"full"` — 状态 emoji 反应 |
 | `media_max_bytes` | integer | `20971520` | 最大媒体下载大小（默认 20 MB）|
 | `link_preview` | boolean | `true` | 启用 URL 预览 |
 | `force_ipv4` | boolean | `false` | 所有 Telegram API 请求强制使用 IPv4（IPv6 路由异常时使用）|
@@ -245,10 +233,10 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 |-------|------|---------|-------------|
 | `enabled` | boolean | `false` | 启用 Discord channel |
 | `token` | string | — | Bot token（放在环境变量中）|
-| `dm_policy` | string | `open` | `"open"`、`"allowlist"`、`"disabled"` |
-| `group_policy` | string | `open` | `"open"`、`"allowlist"`、`"disabled"` |
+| `dm_policy` | string | `pairing` | `"pairing"`、`"allowlist"`、`"open"`、`"disabled"` |
+| `group_policy` | string | `pairing` | `"open"`、`"pairing"`、`"allowlist"`、`"disabled"` |
 | `require_mention` | boolean | `true` | 需要 @bot 提及 |
-| `history_limit` | integer | `50` | 上下文待处理消息最大数 |
+| `history_limit` | integer | `200` | 上下文待处理消息最大数（`0` = 使用默认值）|
 
 ### `channels.zalo`
 
@@ -277,9 +265,9 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 | `enabled` | boolean | `false` | 启用 WhatsApp channel |
 | `allow_from` | string[] | — | 用户/群组 JID 白名单 |
 | `dm_policy` | string | `"pairing"` | `"pairing"`、`"open"`、`"allowlist"`、`"disabled"` |
-| `group_policy` | string | `"pairing"`（DB）/ `"open"`（配置） | `"open"`、`"pairing"`、`"allowlist"`、`"disabled"` |
+| `group_policy` | string | `pairing` | `"open"`、`"pairing"`、`"allowlist"`、`"disabled"` |
 | `require_mention` | boolean | `false` | 仅在群组中被 @提及时回复 |
-| `history_limit` | int | `200` | 群组上下文最大待处理消息数（0=禁用） |
+| `history_limit` | int | `200` | 群组上下文最大待处理消息数（`0` = 使用默认值） |
 | `block_reply` | boolean | — | 覆盖 gateway block_reply（nil=继承） |
 
 ### `channels.slack`
@@ -292,9 +280,9 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 | `user_token` | string | — | 可选的 User OAuth Token（`xoxp-...`），用于自定义 bot 身份 |
 | `allow_from` | string[] | — | 用户 ID 白名单 |
 | `dm_policy` | string | `pairing` | `"pairing"`、`"allowlist"`、`"open"`、`"disabled"` |
-| `group_policy` | string | `open` | `"open"`、`"pairing"`、`"allowlist"`、`"disabled"` |
+| `group_policy` | string | `pairing` | `"open"`、`"pairing"`、`"allowlist"`、`"disabled"` |
 | `require_mention` | boolean | `true` | 频道中需要 @bot 提及 |
-| `history_limit` | integer | `50` | 上下文待处理消息最大数（0 = 禁用）|
+| `history_limit` | integer | `200` | 上下文待处理消息最大数（`0` = 使用默认值）|
 | `dm_stream` | boolean | `false` | 私信渐进式流式传输 |
 | `group_stream` | boolean | `false` | 群组渐进式流式传输 |
 | `native_stream` | boolean | `false` | 如可用则使用 Slack ChatStreamer API |
@@ -310,10 +298,10 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 |-------|------|---------|-------------|
 | `enabled` | boolean | `false` | 启用 Zalo 个人 channel |
 | `allow_from` | string[] | — | 用户 ID 白名单 |
-| `dm_policy` | string | `pairing` | `"pairing"`、`"allowlist"`、`"open"`、`"disabled"` |
-| `group_policy` | string | `open` | `"open"`、`"allowlist"`、`"disabled"` |
+| `dm_policy` | string | `allowlist` | `"pairing"`、`"allowlist"`、`"open"`、`"disabled"` |
+| `group_policy` | string | `allowlist` | `"open"`、`"pairing"`、`"allowlist"`、`"disabled"` |
 | `require_mention` | boolean | `true` | 群组中需要 @bot 提及 |
-| `history_limit` | integer | `50` | 上下文待处理群组消息最大数（0 = 禁用）|
+| `history_limit` | integer | `200` | 上下文待处理群组消息最大数（`0` = 使用默认值）|
 | `credentials_path` | string | — | 已保存的会话 cookie JSON 路径 |
 | `block_reply` | boolean | — | 覆盖 gateway 的 `block_reply`（未设置 = 继承）|
 
@@ -333,6 +321,8 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 
 ## `gateway`
 
+此处的大多数值在启动时会复制到数据库表 `system_configs`（表中已有的键保持不变），此后数据库中的值会覆盖 `config.json`。这适用于 `rate_limit_rpm`、`max_message_chars`、`injection_action`、`inbound_debounce_ms`、`block_reply`、`tool_status`、`task_recovery_interval_sec`、`background_provider` 和 `background_model`，以及其他部分的少数键：默认的 provider、模型、`context_window` 和 `max_tool_iterations`；embedding 设置；`agents.defaults.allowed_paths`；`tools.profile`、`tools.rate_limit_per_hour`、`tools.scrub_credentials` 和 `tools.browser.*`；通用的 `tts.*` 设置；`cron.default_timezone`；以及 `channels.pending_compaction`。首次启动后，请通过仪表盘或 `config.patch` RPC 方法修改它们。
+
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
 | `host` | string | `0.0.0.0` | 监听主机 |
@@ -342,7 +332,7 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 | `allowed_origins` | string[] | `[]` | 允许的 WebSocket CORS 来源（空 = 允许所有）|
 | `max_message_chars` | integer | `32000` | 最大传入消息长度 |
 | `inbound_debounce_ms` | integer | `0` | 静默窗口（毫秒），合并来自同一发送者/会话的快速到达的 channel/Web Chat 消息。`0` 对文本禁用防抖，但带媒体的消息仍遵循内置的媒体下限，使多附件突发合并为一次运行。Agent 可通过每个 agent 的 `agent_config.inbound_debounce_ms` 覆盖 |
-| `rate_limit_rpm` | integer | `20` | WebSocket 速率限制（每分钟请求数）|
+| `rate_limit_rpm` | integer | `20` | 每分钟请求数的速率限制，WebSocket 聊天按用户计数，HTTP 聊天 API 按 token 计数（0 = 禁用）|
 | `injection_action` | string | `warn` | `"off"`、`"log"`、`"warn"`、`"block"` — 提示注入响应方式 |
 | `block_reply` | boolean | `false` | 工具迭代期间向用户传送中间文本 |
 | `tool_status` | boolean | `true` | 工具执行期间在流式预览中显示工具名称 |
@@ -365,11 +355,11 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 
 ### `tools.shellDenyGroups`
 
-按名称启用或禁用各 shell deny-group，作用于全局。此配置支持运行时热重载——修改后通过 `bus.TopicConfigChanged` 立即生效，无需重启 gateway。Per-agent 覆盖优先级高于此全局值。
+在全局级别启用或禁用各 shell deny-group。默认所有 group 均启用（其命令被拦截）。此配置支持运行时热重载——从仪表盘或使用 `config.patch` 保存的更改立即生效，无需重启 gateway。Per-agent 覆盖优先级高于此全局值。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `tools.shellDenyGroups` | `map[string]bool` | `{}` （不禁用任何 group） | 按名称启用/禁用 deny-group。示例：`{"package_install": true, "env_dump": true}` 可屏蔽包安装和环境变量 dump 命令 |
+| `tools.shellDenyGroups` | `map[string]bool` | `{}` （拦截所有 group） | 按 group 名称覆盖：`false` 允许该 group，`true` 拦截该 group。示例：`{"package_install": false}` 允许包安装命令，并继续拦截其他所有 group |
 
 **常用 deny-group：**
 
@@ -413,22 +403,16 @@ Agent evolution 设置存储在 agent 的 `other_config` JSONB 字段中（通�
 
 ---
 
-### `tools.web`
-
-| 字段 | 类型 | 默认值 | 说明 |
-|-------|------|---------|-------------|
-| `web.brave.enabled` | boolean | `false` | 启用 Brave Search |
-| `web.brave.api_key` | string | — | Brave Search API key |
-| `web.duckduckgo.enabled` | boolean | `true` | 启用 DuckDuckGo 回退 |
-| `web.duckduckgo.max_results` | integer | `5` | 最大搜索结果数 |
-
 ### `tools.web_search`
 
-Web 搜索 provider 配置。这些设置属于内置工具的 4 层租户设置覆盖系统 — 可在 system、tenant、agent 或 user 级别设置。
+Web 搜索不在 `config.json` 中配置。其设置属于内置工具 `web_search`，存储在数据库中：一个全局设置，以及一个优先于它的可选 tenant 覆盖。请在仪表盘中编辑，或使用 `PUT /v1/tools/builtin/web_search`（全局）和 `PUT /v1/tools/builtin/web_search/tenant-config`（tenant）。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `provider_order` | string[] | — | 按优先级排列的搜索 provider 列表。GoClaw 依次尝试每个 provider，失败时回退到下一个。示例：`["exa", "tavily", "brave", "duckduckgo"]` |
+| `<provider>.enabled` | boolean | `true` | 设为 `false` 可跳过 `exa`、`tavily` 或 `brave` |
+| `<provider>.max_results` | integer | `5` | 该 provider 的最大搜索结果数 |
+| `<provider>.api_key` | string | — | `exa`、`tavily` 或 `brave` 的 API key。保存设置时会移至 `config_secrets` 表 |
 
 **可用 provider：**
 
@@ -445,9 +429,9 @@ Web 搜索 provider 配置。这些设置属于内置工具的 4 层租户设置
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `policy` | string | — | `"allow"` 或 `"block"` 默认策略 |
-| `allowed_domains` | string[] | — | 始终允许的域名 |
-| `blocked_domains` | string[] | — | 始终封锁的域名（SSRF 防护）|
+| `policy` | string | `allow_all` | `"allow_all"` 或 `"allowlist"`（仅允许 `allowed_domains` 中的域名）|
+| `allowed_domains` | string[] | — | `policy` 为 `"allowlist"` 时允许的域名，例如 `["github.com", "*.example.com"]` |
+| `blocked_domains` | string[] | — | 始终封锁的域名，与策略无关 |
 
 ### `tools.browser`
 
@@ -457,26 +441,25 @@ Web 搜索 provider 配置。这些设置属于内置工具的 4 层租户设置
 | `headless` | boolean | `true` | 无头模式运行浏览器 |
 | `remote_url` | string | — | 连接到远程浏览器（Chrome DevTools Protocol URL）|
 
-### `tools.exec_approval`
+### `tools.execApproval`
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `security` | string | `full` | `"full"`（黑名单激活）、`"none"` |
-| `ask` | string | `off` | `"off"`、`"always"`、`"risky"` — 何时请求用户审批 |
-| `allowlist` | string[] | — | 额外安全命令白名单 |
+| `security` | string | `full` | `"deny"`、`"allowlist"`（使用 `allowlist` 中的模式）或 `"full"`|
+| `ask` | string | `off` | `"off"`、`"on-miss"`（命令不在 allowlist 中时询问）或 `"always"` |
+| `allowlist` | string[] | — | 允许命令的 glob 模式 |
 
 ### `tools.mcp_servers`
 
-MCP server 配置数组。每个条目：
+MCP server 配置对象，以唯一的 server 名称为键（例如 `{"filesystem": { ... }}`）。每个条目：
 
 | 字段 | 类型 | 说明 |
 |-------|------|-------------|
-| `name` | string | 唯一 server 名称 |
 | `transport` | string | `"stdio"`、`"sse"`、`"streamable-http"` |
 | `command` | string | Stdio：要执行的命令 |
 | `args` | string[] | Stdio：命令参数 |
 | `url` | string | SSE/HTTP：server URL |
-| `headers` | object | SSE/HTTP：额外 HTTP 请求头 |
+| `headers` | object | SSE/HTTP：额外 HTTP 请求头，按原样发送 |
 | `env` | object | Stdio：额外环境变量 |
 | `tool_prefix` | string | 可选的工具名称前缀 |
 | `timeout_sec` | integer | 请求超时（默认 60）|
@@ -490,7 +473,7 @@ MCP server 配置数组。每个条目：
 
 | Field | Type | 默认值 | 描述 |
 |-------|------|--------|------|
-| `storage_dir` | string | `{dataDir}/skills-store/` | 技能内容目录 |
+| `storage_dir` | string | `{dataDir}/skills-store/` | 不生效：技能内容始终存储在 `{dataDir}/skills-store/` |
 | `max_upload_size_mb` | integer | `20` | 每个技能 ZIP 上传的大小上限（MB）。限制在 1–500 范围内；超出范围的值会贴到最近的边界。也可通过 `GOCLAW_SKILLS_MAX_UPLOAD_SIZE_MB` 或 system config 键 `skills.max_upload_size_mb` 设置 |
 
 ### `skills.slash_commands`
@@ -508,7 +491,7 @@ MCP server 配置数组。每个条目：
 
 ## `providers`
 
-静态 provider 配置。API key 也可通过环境变量设置（如 `GOCLAW_NOVITA_API_KEY`）。
+静态 provider 配置。大多数 provider 的 API key 也可通过环境变量设置（如 `GOCLAW_OPENAI_API_KEY`）——参见[环境变量](/env-vars)。Novita 没有对应的环境变量：请在此处设置其 key，或在仪表盘中添加该 provider。
 
 ### `providers.novita`
 
@@ -533,19 +516,21 @@ Novita AI — OpenAI 兼容端点。
 
 ## `sessions`
 
+会话范围是固定的。这些设置已弃用；其他值会被忽略，并在启动时给出警告。
+
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `scope` | string | `per-sender` | 会话范围：`"per-sender"`（每个用户独立会话）或 `"global"`（所有用户共享）|
-| `dm_scope` | string | `per-channel-peer` | 私信会话隔离：`"main"`、`"per-peer"`、`"per-channel-peer"`、`"per-account-channel-peer"` |
-| `main_key` | string | `main` | 主会话 key 后缀（`dm_scope` 为 `"main"` 时使用）|
+| `scope` | string | `per-sender` | 始终为 `"per-sender"`（每个用户独立会话）|
+| `dm_scope` | string | `per-channel-peer` | 始终为 `"per-channel-peer"`（私信按 channel 和对端分开）|
 
 ### 按会话队列并发
 
-每个会话通过独立队列运行。`max_concurrent` 字段控制单个会话（私信或群组）可同时执行的 agent 运行数。在 DB 中按 agent-link 配置（通过仪表盘），而非 `config.json`，底层 `QueueConfig` 默认值为：
+每个会话通过独立队列运行，该队列限制单个会话可同时执行的 agent 运行数。Channel 消息的限制是固定的，无法配置：
 
-| 字段 | 类型 | 默认值 | 说明 |
-|-------|------|---------|-------------|
-| `max_concurrent` | integer | `1` | 每个会话队列最大并发运行数（1 = 串行，不重叠）。群组通常适合串行处理；私信可以设置更高以支持交互工作负载 |
+| 会话 | 最大并发运行数 |
+|---------|-----------------------|
+| 私信 | `1`（串行，不重叠）|
+| 群组 | `3`（多名成员可同时聊天）|
 
 ---
 
@@ -555,7 +540,7 @@ Novita AI — OpenAI 兼容端点。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `provider` | string | — | TTS provider：`"openai"`、`"elevenlabs"`、`"edge"`、`"minimax"` |
+| `provider` | string | — | TTS provider：`"openai"`、`"elevenlabs"`、`"edge"`、`"minimax"`、`"gemini"` |
 | `auto` | string | `off` | 自动朗读时机：`"off"`、`"always"`、`"inbound"`（仅回复语音）、`"tagged"` |
 | `mode` | string | `final` | 朗读哪些响应：`"final"`（仅完整回复）或 `"all"`（每个流式 chunk）|
 | `max_length` | integer | `1500` | 截断前的最大文本长度 |
@@ -581,11 +566,10 @@ Novita AI — OpenAI 兼容端点。
 
 ### `tts.edge`
 
-Microsoft Edge TTS——免费，无需 API key。
+Microsoft Edge TTS——免费，无需 API key，始终可用。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `enabled` | boolean | `false` | 启用 Edge TTS provider |
 | `voice` | string | `en-US-MichelleNeural` | 声音名称（SSML 兼容）|
 | `rate` | string | `+0%` | 语速调整（如 `"+10%"`、`"-5%"`）|
 
@@ -599,16 +583,26 @@ Microsoft Edge TTS——免费，无需 API key。
 | `model` | string | `speech-02-hd` | TTS 模型 |
 | `voice_id` | string | `Wise_Woman` | 声音 ID |
 
+### `tts.gemini`
+
+| 字段 | 类型 | 默认值 | 说明 |
+|-------|------|---------|-------------|
+| `api_key` | string | — | Google Gemini API key |
+| `api_base` | string | — | 自定义端点 URL |
+| `voice` | string | `Kore` | 声音名称 |
+| `model` | string | `gemini-3.1-flash-tts-preview` | TTS 模型 |
+| `speakers` | string | — | 用于多说话人输出的 JSON 编码说话人列表 |
+
 ---
 
 ## `cron`
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `max_retries` | integer | `3` | 任务失败时的最大重试次数（0 = 不重试）|
-| `retry_base_delay` | string | `2s` | 初始重试退避（Go duration，如 `"2s"`）|
-| `retry_max_delay` | string | `30s` | 最大重试退避 |
 | `default_timezone` | string | — | 未按任务设置时 cron 表达式的 IANA 时区（如 `"Asia/Shanghai"`、`"America/New_York"`）|
+| `job_timeout` | string | `10m` | 单次任务运行的最长时间（Go duration）|
+
+失败的任务最多重试 3 次，退避时间从 2 秒开始，上限为 30 秒。`max_retries`、`retry_base_delay` 和 `retry_max_delay` 字段会被接受，但不会改变这一行为。
 
 ---
 
@@ -662,7 +656,7 @@ Tailscale tsnet 监听器。需要构建标签 `tsnet`（`go build -tags tsnet`�
 
 | 字段 | 类型 | 说明 |
 |-------|------|-------------|
-| `agentId` | string | 目标 agent ID |
+| `agentId` | string | 目标 agent 的 key |
 | `match.channel` | string | Channel 名称：`"telegram"`、`"discord"`、`"slack"` 等 |
 | `match.accountId` | string | Bot 账户 ID（可选）|
 | `match.peer.kind` | string | `"direct"` 或 `"group"` |
@@ -704,38 +698,37 @@ Tailscale tsnet 监听器。需要构建标签 `tsnet`（`go build -tags tsnet`�
 
 ## v3 配置键
 
-以下配置项在 v3 中新增或正式化。大多数通过 dashboard 或 `other_config` JSONB 管理，而非直接在 `config.json` 中设置。
+以下配置项在 v3 中新增或正式化。大多数通过 dashboard 管理，而非直接在 `config.json` 中设置。
 
 ### 知识库（Knowledge Vault）
 
-Vault 设置按 agent 存储在 agent 的 `other_config` JSONB 中。
+知识库没有按 agent 的开关。异步丰富（自动摘要 + 语义关联）对整个 gateway 运行，自动关联的相似度阈值固定为 `0.7`。你可以在 `gateway` 部分选择它使用的 LLM：
 
 | 字段 | 类型 | 默认值 | 描述 |
 |-------|------|---------|-------------|
-| `vault_enabled` | boolean | `false` | 为该 agent 启用知识库 |
-| `vault_enrich` | boolean | `false` | 启用异步丰富（自动摘要 + 语义关联） |
-| `vault_enrich_threshold` | float | `0.7` | 自动关联的相似度阈值（0–1） |
-| `vault_enrich_top_k` | integer | `5` | 每个文档自动关联的最大邻居数 |
+| `gateway.background_provider` | string | — | 后台 worker（包括知识库丰富）使用的 LLM provider（空 = 默认 agent provider） |
+| `gateway.background_model` | string | — | 后台 worker 使用的模型 |
 
 ### 进化（Evolution）
 
-Agent 进化设置按 agent 存储（`other_config`）。
+Agent 进化设置按 agent 存储。两个 `self_evolution_*` 标志存储在 agent 的 `other_config` 中；其他是 agent 记录自身的字段。
 
 | 字段 | 类型 | 默认值 | 描述 |
 |-------|------|---------|-------------|
-| `evolution_metrics` | boolean | `false` | 为该 agent 启用进化 cron（分析 + 评估） |
+| `self_evolution_metrics` | boolean | `false` | 为该 agent 记录进化指标 |
+| `self_evolution_suggestions` | boolean | `false` | 为该 agent 运行进化 cron（分析 + 评估）。还需要启用 `self_evolution_metrics` |
 | `self_evolve` | boolean | `false` | 允许 agent 重写自己的 `SOUL.md` |
 | `skill_evolve` | boolean | `false` | 启用 `skill_manage` 工具进行技能创建/修补 |
-| `skill_nudge_interval` | integer | `15` | 触发技能提示前的工具调用次数（0 = 关闭） |
+| `skill_nudge_interval` | integer | `15` | 触发技能提示前的工具调用次数（`0` = 使用默认值） |
 
 ### 版本（Edition，多租户）
 
-Edition 控制每 tenant 的子 agent 限制。通过 `editions` 表设置，不在 `config.json` 中。
+Edition 是整个 gateway 进程的预设，取值为 `standard` 或 `lite`，不是 `config.json` 或按 tenant 的设置。通过 `GOCLAW_EDITION` 环境变量选择；未设置时，GoClaw 在使用 PostgreSQL 时采用 `standard`，使用 SQLite 时采用 `lite`。除其他限制外，它设定：
 
-| 字段 | 类型 | 描述 |
-|-------|------|-------------|
-| `MaxSubagentConcurrent` | integer | 该 tenant 的最大并发子 agent 会话数 |
-| `MaxSubagentDepth` | integer | 该 tenant 的最大子 agent 嵌套深度 |
+| 限制 | `standard` | `lite` |
+|-------|------------|--------|
+| 最大并发子 agent 会话数 | 无 edition 限制 | `2` |
+| 最大子 agent 嵌套深度 | 无 edition 限制 | `1` |
 
 ---
 
@@ -748,15 +741,12 @@ Edition 控制每 tenant 的子 agent 限制。通过 `editions` 表设置，不
       "workspace": "~/.goclaw/workspace",
       "provider": "openrouter",
       "model": "anthropic/claude-sonnet-4-5-20250929",
-      "max_tool_iterations": 20
+      "max_tool_iterations": 30
     }
   },
   "gateway": {
     "host": "0.0.0.0",
     "port": 18790
-  },
-  "channels": {
-    "telegram": { "enabled": true }
   }
 }
 ```

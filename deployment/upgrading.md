@@ -197,7 +197,7 @@ Only do this if you understand what the failed migration was doing. When in doub
 ```bash
 ./goclaw migrate up              # Apply pending migrations
 ./goclaw migrate down            # Roll back one step
-./goclaw migrate down 3          # Roll back 3 steps
+./goclaw migrate down -n 3       # Roll back 3 steps
 ./goclaw migrate version         # Show current version + dirty state
 ./goclaw migrate force <version> # Force version (recovery only)
 ./goclaw migrate goto <version>  # Migrate to a specific version
@@ -240,10 +240,10 @@ Migrations `000074`–`000080` are applied automatically on next startup (`./goc
 - fix(migrations): `000057_heartbeat_provider_fk_set_null` — defensive orphan cleanup; drops existing FK by constraint-name lookup (handles auto-generated name drift), re-adds with `ON DELETE SET NULL`. Brief `ACCESS EXCLUSIVE` lock on `agent_heartbeats` during `ALTER TABLE` (sub-second on small tables; heartbeat workers may pause briefly).
 - SQLite: schema v25 → v26 — full table rebuild for `agent_heartbeats` with updated FK clause; explicit 25-column `INSERT … SELECT` preserves all existing rows. `idx_heartbeats_due` recreated.
 
-**Docker users:** MUST pull `ghcr.io/nextlevelbuilder/goclaw:v3.11.3` AND run `goclaw upgrade`. A stale v3.11.2 image fails on boot with:
+**Docker users:** MUST pull `ghcr.io/nextlevelbuilder/goclaw:v3.11.3` AND run `goclaw upgrade`. Once the schema is upgraded, a stale v3.11.2 image fails on boot with:
 
 ```
-schema version mismatch: required 57, current 56
+Database schema (v57) is newer than this binary (requires v56).
 ```
 
 **Bare-metal users:** rebuild binary and run `./goclaw upgrade`.
@@ -302,7 +302,7 @@ Migrations 048–056 introduce the vault media linking, vault scope consistency 
 | 048 | `vault_media_linking` — adds `base_name` generated column on `team_task_attachments`, `metadata JSONB` on `vault_links`, fixes CASCADE FK constraints |
 | 049 | `vault_path_prefix_index` — adds concurrent index `idx_vault_docs_path_prefix` with `text_pattern_ops` for fast prefix queries |
 | 050 | Seeds the `stt` (Speech-to-Text) tool into `builtin_tools`. See [TTS & Voice](/advanced/tts-voice) for configuration. `ON CONFLICT DO NOTHING` — customized settings are preserved. |
-| 051 | Backfills `mode: "cache-ttl"` into `agents.context_pruning` for agents that already had a custom `context_pruning` object but were missing the `mode` field. **Pruning remains opt-in globally** — this migration only sets `mode` for agents that had custom config without it; no agents are silently enrolled into pruning. |
+| 051 | Backfills `mode: "cache-ttl"` into `agents.context_pruning` for agents that already had a custom `context_pruning` object but were missing the `mode` field. This migration only sets `mode` for agents that had custom config without it. Pruning is on by default for every agent; set `mode` to `"off"` to turn it off. |
 | 052 | New agent hooks system: creates `agent_hooks`, `hook_executions`, and `tenant_hook_budget` tables. See [Hooks & Quality Gates](/advanced/hooks-quality-gates). |
 | 053 | Extends `agent_hooks`: adds `script` handler type (goja-backed inline scripts) and `builtin` source marker; drops per-scope uniqueness indexes to allow multiple hooks per event. |
 | 054 | Adds `name` column to `agent_hooks` for user-facing labels; introduces `agent_hook_agents` N:M junction table (replaces single `agent_id` FK); migrates existing agent assignments; renames tables `agent_hooks` → `hooks` and `agent_hook_agents` → `hook_agents`. |
@@ -389,7 +389,7 @@ Before each upgrade, check the release notes for:
 | `DIRTY` status | Previous migration failed mid-way | `./goclaw migrate force <version-1>` then retry |
 | `BINARY TOO OLD` | Running old binary against newer schema | Download or build the latest binary |
 | Upgrade hangs | DB unreachable or locked | Check DB connectivity; look for long-running transactions |
-| Data hooks not running | Schema already at required version | Data hooks only run if schema was just migrated or pending |
+| Data hooks not running | Startup auto-upgrade skips data hooks when the schema is already at the required version | Run `./goclaw upgrade`, which always runs pending data hooks |
 
 ## What's Next
 

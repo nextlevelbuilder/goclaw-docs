@@ -31,7 +31,7 @@ source .env.local && ./goclaw          # with secrets loaded
 GOCLAW_CONFIG=/etc/goclaw.json ./goclaw
 ```
 
-On first run (no config file), the setup wizard launches automatically.
+If there is no config file, the gateway starts with default settings. It needs a gateway token (`GOCLAW_GATEWAY_TOKEN`) and `GOCLAW_POSTGRES_DSN`, so run `goclaw onboard` first.
 
 The `gateway` command is internally decomposed into focused files for maintainability:
 
@@ -61,31 +61,30 @@ goclaw version
 
 ## `onboard`
 
-Interactive setup wizard — configure provider, model, gateway port, channels, features, and database.
+Quick setup — configure the database connection, generate keys, and run migrations.
 
 ```bash
 goclaw onboard
 ```
 
 Steps:
-1. AI provider + API key (OpenRouter, Anthropic, OpenAI, Groq, DeepSeek, Gemini, Mistral, xAI, MiniMax, Cohere, Perplexity, Claude CLI, Custom)
-2. Gateway port (default: 18790)
-3. Channels (Telegram, Zalo OA, Feishu/Lark)
-4. Features (memory, browser automation)
-5. TTS provider
-6. PostgreSQL DSN
+1. PostgreSQL connection — prompts for the details only if `GOCLAW_POSTGRES_DSN` is not set
+2. Connection test
+3. Gateway token and encryption key — generated unless already set
+4. Database migrations
+5. Placeholder providers, so the dashboard has entries to fill in
 
-Saves `config.json` (no secrets) and `.env.local` (secrets only).
+Saves `config.json` (no secrets) and `.env.local` (secrets only: the PostgreSQL DSN, gateway token, and encryption key).
 
-**Environment-based auto-onboard** — if the required env vars are set, the wizard is skipped and setup runs non-interactively (useful for Docker/CI).
+If `GOCLAW_POSTGRES_DSN` is already set, onboard asks no questions.
 
-A TUI-based onboard is available when the terminal supports it (`tui_onboard.go`). Falls back to plain interactive mode automatically.
+To add providers, agents, and channels afterwards, start the gateway and run `goclaw setup` or open the dashboard.
 
 ---
 
 ## `agent`
 
-Manage agents — add, list, delete, and chat.
+Manage agents — add, list, delete, and chat. Requires the gateway to be running.
 
 ### `agent list`
 
@@ -108,22 +107,22 @@ Interactive wizard to add a new agent.
 goclaw agent add
 ```
 
-Prompts: agent name, display name, provider (or inherit), model (or inherit), workspace directory. Saves to `config.json`. Restart gateway to activate.
+Prompts: agent key, display name, agent type, provider, and model. The agent is created in the database through the gateway and is active at once. Add at least one provider first (`goclaw providers add`).
 
 ### `agent delete`
 
-Delete an agent from config.
+Delete an agent.
 
 ```bash
 goclaw agent delete <agent-id>
-goclaw agent delete researcher --force
+goclaw agent delete <agent-id> --force
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--force` | Skip confirmation prompt |
 
-Also removes bindings referencing the deleted agent.
+`<agent-id>` is the agent's UUID, shown by `goclaw agent list --json`. Bindings in `config.json` that point to the agent are not removed.
 
 ### `agent chat`
 
@@ -158,7 +157,7 @@ goclaw migrate [--migrations-dir <path>] <subcommand>
 
 | Flag | Description |
 |------|-------------|
-| `--migrations-dir <path>` | Path to migrations directory (default: `./migrations`) |
+| `--migrations-dir <path>` | Path to migrations directory (default: `$GOCLAW_MIGRATIONS_DIR`, then the `migrations` directory next to the `goclaw` executable) |
 
 ### `migrate up`
 
@@ -254,32 +253,63 @@ goclaw backup --output /path/to/backup.tar.gz
 
 ## `restore`
 
-Restore from a backup archive.
+Restore from a backup archive. **This overwrites the database** — stop the gateway first. Without `--force` or `--dry-run`, the command refuses to run.
 
 ```bash
-goclaw restore /path/to/backup.tar.gz
+goclaw restore /path/to/backup.tar.gz --dry-run   # preview, no changes
+goclaw restore /path/to/backup.tar.gz --force
+goclaw restore --list-s3                          # list backups in S3
+goclaw restore --from-s3 <key> --force
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--force` | Confirm the destructive restore (required unless `--dry-run`) |
+| `--dry-run` | Inspect the archive and show the restore plan without executing |
+| `--skip-db` | Skip the database (restore files only) |
+| `--skip-files` | Skip the files (restore the database only) |
+| `--from-s3 <key>` | Download the archive from this S3 key and restore it |
+| `--list-s3` | List available backups in S3 and exit |
 
 ---
 
-## `tenant_backup`
+## `tenant-backup`
 
-Back up a single tenant's data.
+Back up a single tenant's data (PostgreSQL only).
 
 ```bash
-goclaw tenant_backup --tenant <tenant-id>
-goclaw tenant_backup --tenant <tenant-id> --output /path/to/backup.tar.gz
+goclaw tenant-backup --tenant <tenant-slug>
+goclaw tenant-backup --tenant <tenant-slug> --output /path/to/backup.tar.gz
+goclaw tenant-backup --tenant-id <tenant-uuid>
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--tenant <slug>` | Tenant slug |
+| `--tenant-id <uuid>` | Tenant UUID (alternative to `--tenant`) |
+| `-o`, `--output <path>` | Output archive path (default: timestamped file in current dir) |
+| `--upload-s3` | Upload the archive to S3 after creation |
 
 ---
 
-## `tenant_restore`
+## `tenant-restore`
 
-Restore a single tenant from a backup archive.
+Restore a single tenant from a backup archive (PostgreSQL only).
 
 ```bash
-goclaw tenant_restore --tenant <tenant-id> /path/to/backup.tar.gz
+goclaw tenant-restore --tenant <tenant-slug> /path/to/backup.tar.gz
+goclaw tenant-restore --tenant <tenant-slug> --mode replace --force /path/to/backup.tar.gz
+goclaw tenant-restore --mode new --new-tenant-slug <new-slug> /path/to/backup.tar.gz
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--tenant <slug>` | Target tenant slug (`upsert` and `replace` modes) |
+| `--tenant-id <uuid>` | Target tenant UUID (alternative to `--tenant`) |
+| `--mode <mode>` | `upsert` (default) adds missing rows and keeps existing ones; `replace` wipes the tenant's data first; `new` creates a new tenant from the archive |
+| `--new-tenant-slug <slug>` | Slug for the new tenant (required for `--mode new`) |
+| `--force` | Required for `--mode replace` |
+| `--dry-run` | Inspect the archive without making changes |
 
 ---
 
@@ -549,11 +579,11 @@ goclaw config validate
 
 ## `channels`
 
-List and manage messaging channels.
+List and manage messaging channel instances. Requires the gateway to be running.
 
 ### `channels list`
 
-List configured channels and their status.
+List channel instances and their status.
 
 ```bash
 goclaw channels list
@@ -564,7 +594,30 @@ goclaw channels list --json
 |------|-------------|
 | `--json` | Output as JSON |
 
-Output columns: `CHANNEL`, `ENABLED`, `CREDENTIALS` (ok/missing).
+Output columns: `ID`, `NAME`, `TYPE`, `ENABLED`, `STATUS`. Only channel instances stored in the database are listed.
+
+### `channels add`
+
+Add a channel instance interactively. Use it for Telegram and Discord. The prompt also offers Slack but does not ask for the app token (`xapp-...`) that Slack needs, so add Slack and the other channel types in the dashboard.
+
+```bash
+goclaw channels add
+```
+
+Prompts: channel type, instance name, credentials, and the agent to bind to.
+
+### `channels delete <id>`
+
+Delete a channel instance.
+
+```bash
+goclaw channels delete <id>
+goclaw channels delete <id> --force
+```
+
+| Flag | Description |
+|------|-------------|
+| `--force` | Skip confirmation prompt |
 
 ---
 
@@ -645,8 +698,8 @@ List and inspect skills.
 **Store directories** (searched in order):
 
 1. `{workspace}/skills/` — agent-specific skills (workspace is per-agent, file-based)
-2. `~/.goclaw/skills/` — global skills shared across all agents (file-based)
-3. `~/.goclaw/skills-store/` — managed skills uploaded via API/dashboard (file content stored here, metadata in PostgreSQL)
+2. `~/.goclaw/data/skills/` — global skills shared across all agents (file-based; override with `GOCLAW_SKILLS_DIR`)
+3. `~/.goclaw/data/skills-store/` — managed skills uploaded via API/dashboard (file content stored here, metadata in PostgreSQL)
 
 ### `skills list`
 
@@ -801,25 +854,6 @@ goclaw skills revoke user <skill-id> <user-id>
 
 ---
 
-## `models`
-
-List configured AI models and providers.
-
-### `models list`
-
-```bash
-goclaw models list
-goclaw models list --json
-```
-
-| Flag | Description |
-|------|-------------|
-| `--json` | Output as JSON |
-
-Shows default model, per-agent overrides, and which providers have API keys configured.
-
----
-
 ## `auth`
 
 Manage OAuth authentication for LLM providers. Requires the gateway to be running.
@@ -832,7 +866,7 @@ Show OAuth authentication status (currently: OpenAI OAuth).
 goclaw auth status
 ```
 
-Uses `GOCLAW_GATEWAY_URL`, `GOCLAW_HOST`, `GOCLAW_PORT`, and `GOCLAW_TOKEN` env vars to connect.
+The gateway URL comes from `--server`, then `GOCLAW_SERVER`, then `GOCLAW_GATEWAY_URL`, then the configured host and port (`GOCLAW_HOST`, `GOCLAW_PORT`). The token comes from `--token`, then `GOCLAW_GATEWAY_TOKEN`, then the config file.
 
 ### `auth logout [provider]`
 
@@ -847,51 +881,18 @@ goclaw auth logout openai
 
 ## `setup` commands
 
-Guided setup wizards for individual components. Each runs interactively and writes to `config.json`.
-
-### `setup agent`
-
-Add or reconfigure an agent interactively.
-
-```bash
-goclaw setup agent
-```
-
-### `setup channel`
-
-Configure a messaging channel (Telegram, Zalo OA, Feishu/Lark, etc.).
-
-```bash
-goclaw setup channel
-```
-
-### `setup provider`
-
-Add or reconfigure an LLM provider.
-
-```bash
-goclaw setup provider
-```
-
-### `setup` (general)
-
-Run the full setup flow (equivalent to `onboard` for an existing install).
+Guided setup wizard for providers, agents, and channels. Requires the gateway to be running, and saves everything to the database.
 
 ```bash
 goclaw setup
 ```
 
----
+The wizard always runs these steps in order; there are no separate subcommands:
+1. **Providers** — add one or more LLM providers
+2. **Agent** — create an agent with a provider and model
+3. **Channel** (optional) — connect Telegram or Discord (add Slack and other channels in the dashboard)
 
-## TUI commands
-
-Terminal UI versions of the setup and onboard flows. Available when the terminal supports interactive TUI rendering. Falls back to plain CLI automatically on unsupported terminals.
-
-```bash
-goclaw tui           # launch TUI app
-goclaw tui onboard   # TUI-based onboarding wizard
-goclaw tui setup     # TUI-based setup wizard
-```
+It does not replace `goclaw onboard`, which prepares the database and keys and must run first. To add a single item later, use `goclaw providers add`, `goclaw agent add`, or `goclaw channels add`.
 
 ---
 

@@ -10,7 +10,7 @@
 
 ## 第一步：打开 Dashboard 并完成初始设置
 
-打开 `http://localhost:3000`（Docker）或 `http://localhost:5173`（裸机开发服务器）并登录：
+打开 `http://localhost:18790` 并登录。在 `latest` 和 `full` Docker 镜像、预构建二进制文件以及带 `embedui` 标签的构建中，gateway 直接在自己的端口上提供 dashboard。（如果添加了 selfservice overlay，请使用 `http://localhost:3000`；如果运行 UI 开发服务器，请使用 `http://localhost:5173`。）
 
 - **用户 ID：** `system`
 - **Gateway Token：** 在 `.env.local`（或 Docker 的 `.env`）中查找 `GOCLAW_GATEWAY_TOKEN`
@@ -35,7 +35,7 @@
 
 ## 第三步：开始聊天
 
-> **注意：** 在发起 API 或 WebSocket 调用前，确保在设置向导（第一步）中至少添加了一个 provider。没有 provider 时请求会返回 `no provider API key found`。
+> **注意：** 在发起 API 或 WebSocket 调用前，确保在设置向导（第一步）中至少添加了一个 provider。没有 provider 时，`chat.send` 会失败并返回 `no providers configured for agent ...`，HTTP API 则会提示找不到该 agent。
 
 > **提示：** 验证 GoClaw 是否运行：`curl http://localhost:18790/health`
 
@@ -62,7 +62,7 @@ curl -X POST http://localhost:18790/v1/chat/completions \
 
 将 `YOUR_GATEWAY_TOKEN` 替换为 `.env.local`（裸机）或 `.env`（Docker）中的值，`your-agent-key` 替换为 Agents 页面显示的 agent key（例如 `goclaw:my-assistant`）。
 
-> **Agent 标识符提示：** Dashboard 为每个 agent 显示两个标识符——`agent_key`（可读的显示名称）和 `id`（UUID）。HTTP API 调用在 `model` 字段使用 `agent_key`；WebSocket `chat.send` 使用 agent 的 `id`（UUID）作为 `agentId`。两者都在 Agents 页面可见。
+> **Agent 标识符提示：** Dashboard 为每个 agent 显示两个标识符——`agent_key`（唯一的 slug，例如 `my-assistant`，与显示名称不同）和 `id`（UUID）。HTTP API 调用在 `model` 字段使用 `agent_key`；WebSocket `chat.send` 的 `agentId` 两者均可接受。两者都在 Agents 页面可见。
 
 ### 通过 WebSocket
 
@@ -97,7 +97,7 @@ websocat ws://localhost:18790/ws
   "payload": {
     "runId": "uuid-string",
     "content": "Hello! How can I help you today?",
-    "usage": { "input_tokens": 150, "output_tokens": 25 }
+    "usage": { "prompt_tokens": 150, "completion_tokens": 25, "total_tokens": 175 }
   }
 }
 ```
@@ -108,9 +108,9 @@ websocat ws://localhost:18790/ws
 
 | 问题 | 解决方案 |
 |------|----------|
-| `no provider API key found` | 在 Dashboard 中添加 provider 和 API key |
+| `no providers configured for agent ...` | 在 Dashboard 中添加 provider 和 API key |
 | WebSocket 提示 `unauthorized` | 检查 `connect` 帧中的 `token` 是否与 `GOCLAW_GATEWAY_TOKEN` 匹配 |
-| Dashboard 显示空白页 | 确保 Web UI 服务正在运行 |
+| 无法在 `http://localhost:18790` 打开 Dashboard | 二进制构建时未加 `embedui` 标签；请加上该标签重新构建，或在端口 5173 上运行 UI 开发服务器 |
 
 ## 下一步
 

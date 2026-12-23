@@ -18,8 +18,8 @@ Checklist này bao gồm các bước quan trọng để hardening, bảo mật,
 - [ ] Connection pool database dùng tối đa 25 kết nối mở / 10 kết nối nhàn rỗi (cố định) — đảm bảo `max_connections` của PostgreSQL đủ chỗ cho số này cộng với các client khác
 - [ ] Backup tự động đã cấu hình (tối thiểu hàng ngày, test restore mỗi quý)
 - [ ] Schema đã cập nhật: `./goclaw upgrade --status` hiển thị `UP TO DATE`
-- [ ] **Nâng cấp v3:** Migration 37–44 đã được áp dụng (subagent tasks, vault tables, evolution tables, edition tables). Chạy `./goclaw upgrade` trước khi khởi động binary mới
-- [ ] **Nâng cấp v3:** Vault tables đã tồn tại (`vault_documents`, `vault_links`) — cần thiết nếu bất kỳ agent nào có bật vault
+- [ ] **Nâng cấp v3:** Tất cả migration đến schema **80** đã được áp dụng (bao gồm các bảng vault, episodic memory và evolution). Chạy `./goclaw upgrade` trước khi khởi động binary mới
+- [ ] **Nâng cấp v3:** Vault tables đã tồn tại (`vault_documents`, `vault_links`) — Knowledge Vault cần các bảng này
 - [ ] **Nâng cấp v3:** Backup database trước khi nâng cấp từ v2 lên v3
 
 ```bash
@@ -82,13 +82,15 @@ export GOCLAW_GATEWAY_TOKEN=$(openssl rand -hex 32)
 }
 ```
 
+> Đặt các giá trị này trong `config.json` trước lần khởi động đầu tiên. Sau đó, các giá trị lưu trong database sẽ ghi đè file, nên hãy thay đổi chúng từ dashboard. Điều này cũng áp dụng cho hầu hết các cài đặt ở mục 11, Điều chỉnh Gateway.
+
 ---
 
 ## 5. Cấu hình Sandbox
 
 Nếu agent thực thi code, review cài đặt sandbox:
 
-- [ ] `sandbox.mode` đã đặt: `"off"` (không sandbox), `"non-main"` (chỉ sandbox subagent), hoặc `"all"` (sandbox tất cả)
+- [ ] `sandbox.mode` đã đặt: `"off"` (không sandbox), `"non-main"`, hoặc `"all"` (cả hai đều sandbox mọi agent)
 - [ ] `sandbox.memory_mb` và `sandbox.cpus` đã điều chỉnh phù hợp workload (mặc định: 512 MB, 1 CPU)
 - [ ] `sandbox.network_enabled` là `false` trừ khi agent thực sự cần truy cập mạng
 - [ ] `sandbox.read_only_root` là `true` (mặc định) để root filesystem container không thể ghi
@@ -118,7 +120,7 @@ Nếu agent thực thi code, review cài đặt sandbox:
 ## 6. Cài đặt bảo mật
 
 - [ ] `gateway.injection_action` đặt `"warn"` (mặc định) hoặc `"block"` — không bao giờ dùng `"off"` trong production
-- [ ] `tools.exec_approval.security` là `"full"` (mặc định) — chặn các shell pattern nguy hiểm
+- [ ] `tools.execApproval.security` là `"allowlist"`, hoặc `"full"` (mặc định) và giữ nguyên các shell deny group
 - [ ] `agents.defaults.restrict_to_workspace` là `true` (mặc định) — ngăn path traversal ra ngoài workspace
 - [ ] Review `tools.web_fetch` domain allow/deny lists nếu agent duyệt web
 
@@ -126,7 +128,7 @@ Nếu agent thực thi code, review cài đặt sandbox:
 
 ## 7. Monitoring và Alerting
 
-- [ ] Log output được thu thập (stdout/stderr) — GoClaw dùng structured JSON logging qua `slog`
+- [ ] Log output được thu thập (stdout/stderr) — GoClaw ghi log dạng text có cấu trúc `key=value` qua `slog` (không có tùy chọn định dạng JSON)
 - [ ] Alert khi có nhiều log `slog.Warn("security.*")` — dấu hiệu tấn công bị chặn hoặc anomaly
 - [ ] Alert khi có `tracing: span buffer full` — collector đang bị lag dưới tải cao
 - [ ] Uptime monitoring đã cấu hình (ví dụ ping `/health` hoặc gateway port)
@@ -147,7 +149,7 @@ Nếu agent thực thi code, review cài đặt sandbox:
 ## 9. Quản lý API Key
 
 - [ ] Cân nhắc tạo scoped API key thay vì chia sẻ gateway token
-- [ ] API key hỗ trợ scope chi tiết: `operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.pairing`
+- [ ] API key hỗ trợ scope chi tiết: `operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.pairing`, `operator.provision`
 - [ ] Key được hash (SHA-256) trước khi lưu — plaintext chỉ hiển thị một lần khi tạo
 - [ ] Thiết lập chính sách rotation key — từng key có thể thu hồi độc lập mà không ảnh hưởng key khác
 
@@ -170,7 +172,7 @@ GoClaw dùng lane-based scheduling để giới hạn số lượng agent chạy
 |----------------|---------|---------|
 | `GOCLAW_LANE_MAIN` | `30` | Số lượng main agent chạy đồng thời tối đa |
 | `GOCLAW_LANE_SUBAGENT` | `50` | Số lượng subagent chạy đồng thời tối đa |
-| `GOCLAW_LANE_DELEGATE` | `100` | Số lượng delegated run đồng thời tối đa |
+| `GOCLAW_LANE_TEAM` | `100` | Số lượng team run chạy đồng thời tối đa (task được giao cho thành viên team) |
 | `GOCLAW_LANE_CRON` | `30` | Số lượng cron job chạy đồng thời tối đa |
 
 Điều chỉnh các giá trị này dựa trên tài nguyên server và tải dự kiến. Giá trị thấp hơn giảm áp lực bộ nhớ; giá trị cao hơn cải thiện throughput.
@@ -185,7 +187,7 @@ Review các cài đặt gateway sau cho deployment của bạn:
 |---------|---------|-------|
 | `gateway.owner_ids` | `[]` | User ID có quyền owner — giữ danh sách này ở mức tối thiểu |
 | `gateway.max_message_chars` | `32000` | Kích thước tối đa tin nhắn người dùng trước khi cắt bớt |
-| `gateway.inbound_debounce_ms` | `1000` | Gộp các tin nhắn liên tiếp nhanh (ms) |
+| `gateway.inbound_debounce_ms` | `0` | Gộp các tin nhắn liên tiếp nhanh (ms); `0` = tắt với tin nhắn văn bản |
 | `gateway.task_recovery_interval_sec` | `300` | Tần suất kiểm tra recovery cho team task |
 
 - [ ] `gateway.owner_ids` chỉ chứa các user ID admin đáng tin
@@ -197,13 +199,13 @@ Review các cài đặt gateway sau cho deployment của bạn:
 
 ### Cài đặt lần đầu
 
-Với cài đặt mới, lệnh `onboard` xử lý quá trình thiết lập ban đầu một cách tương tác:
+Với cài đặt mới, lệnh `onboard` chuẩn bị database và secrets:
 
 ```bash
 ./goclaw onboard
 ```
 
-Nó tạo encryption và gateway token, chạy database migration, và hướng dẫn bạn qua cấu hình cơ bản. Bạn cũng có thể chạy `prepare-env.sh` để tạo secret không tương tác.
+Nó tạo encryption key và gateway token, rồi chạy database migration. Sau đó khởi động gateway và chạy `./goclaw setup` (hoặc mở dashboard) để thêm provider, agent và channel. Bạn cũng có thể chạy `prepare-env.sh` để tạo secret không tương tác.
 
 ### Kiểm tra sức khỏe hệ thống
 
@@ -234,8 +236,8 @@ curl http://localhost:18790/health
 | Gateway từ chối khởi động | Schema lỗi thời | Chạy `./goclaw upgrade` |
 | Encrypted API key không đọc được | Sai `GOCLAW_ENCRYPTION_KEY` | Restore key đúng từ backup |
 | WebSocket connection bị reject | `allowed_origins` quá hạn chế | Thêm dashboard origin vào danh sách |
-| Rate limit quá chặt | Mặc định 20 RPM cho high-traffic | Tăng `gateway.rate_limit_rpm` |
-| Agent thoát khỏi workspace | `restrict_to_workspace` đã tắt | Đặt `true` trong config |
+| Rate limit quá chặt | Mặc định 20 RPM cho high-traffic | Tăng `gateway.rate_limit_rpm` từ dashboard |
+| Agent không truy cập được đường dẫn ngoài workspace | Agent luôn bị giới hạn trong workspace của mình | Thêm đường dẫn vào `agents.defaults.allowed_paths` |
 
 ## Tiếp theo
 
