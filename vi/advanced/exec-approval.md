@@ -206,39 +206,30 @@ Ngoài luồng phê duyệt, GoClaw áp dụng **deny groups** — các tập pa
 | `process_control` | Thao tác tiến trình | `kill -9`, `killall`, `pkill` |
 | `env_dump` | Dump biến môi trường | `printenv`, `env \| ...`, đọc secret `GOCLAW_` |
 
+`package_install` hoạt động khác với các nhóm còn lại: lệnh cài đặt bị chặn không bị từ chối ngay mà tạo một yêu cầu phê duyệt, kể cả khi `ask` là `"off"`. Nếu bạn chấp thuận, lệnh tiếp tục qua bước kiểm tra `security` và `ask` thông thường; nếu bạn từ chối hoặc không phản hồi trong 2 phút, lệnh bị từ chối.
+
 ### Ghi Đè Deny Group Theo Agent
 
-Mỗi agent có thể bật/tắt riêng từng deny group qua `shell_deny_groups` trong config. Đây là `map[string]bool` trong đó `true` nghĩa là deny (chặn) và `false` nghĩa là allow (cho phép).
+Mỗi agent có thể bật/tắt riêng từng deny group qua `shell_deny_groups`. Cài đặt này được lưu trên agent, không nằm trong `config.json`: thay đổi nó qua agents API (`PUT /v1/agents/{id}`, trong đó `{id}` là UUID của agent, hoặc `agents.update` qua WebSocket). Đây là `map[string]bool` trong đó `true` nghĩa là deny (chặn) và `false` nghĩa là allow (cho phép).
 
 Tất cả nhóm mặc định là `true` (bị chặn). Đặt một nhóm thành `false` để cho phép các lệnh đó với agent cụ thể.
 
-**Ví dụ: cho phép cài package nhưng giữ các nhóm khác bị chặn**
+**Ví dụ: cho phép cài package không cần phê duyệt nhưng giữ các nhóm khác bị chặn**
 
-```json
-{
-  "agents": {
-    "my-agent": {
-      "shell_deny_groups": {
-        "package_install": false
-      }
-    }
-  }
-}
+```bash
+curl -X PUT http://localhost:18790/v1/agents/{id} \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"shell_deny_groups": {"package_install": false}}'
 ```
 
 **Ví dụ: cho phép SSH/tunnel cho agent DevOps, nhưng vẫn chặn đào tiền mã hóa**
 
-```json
-{
-  "agents": {
-    "devops-agent": {
-      "shell_deny_groups": {
-        "network_recon": false,
-        "crypto_mining": true
-      }
-    }
-  }
-}
+```bash
+curl -X PUT http://localhost:18790/v1/agents/{id} \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"shell_deny_groups": {"network_recon": false, "crypto_mining": true}}'
 ```
 
 Deny group và luồng exec approval hoạt động độc lập — một lệnh có thể qua kiểm tra deny group nhưng vẫn bị giữ để con người phê duyệt tùy theo cài đặt `ask` của bạn.
@@ -260,7 +251,7 @@ GoClaw chặn truy cập shell vào thư mục dữ liệu nội bộ `.goclaw/`
 | Không có prompt phê duyệt xuất hiện | `ask` là `"off"` (mặc định) | Đặt `ask` thành `"on-miss"` hoặc `"always"` |
 | Lệnh bị từ chối mà không có prompt | `security = "allowlist"`, lệnh không trong allowlist, `ask = "off"` | Thêm vào `allowlist` hoặc đổi `ask` thành `"on-miss"` |
 | Yêu cầu phê duyệt hết hạn | Operator không phản hồi trong 2 phút | Lệnh tự động bị từ chối; agent có thể thử lại hoặc nhờ bạn chạy lại |
-| `exec approval is not enabled` | Không có block `execApproval` trong config, method vẫn được gọi | Thêm phần `tools.execApproval` vào config |
+| Cài package vẫn chờ phê duyệt dù `ask` là `"off"` | Lệnh thuộc `package_install` luôn hỏi khi nhóm này đang bị deny | Chấp thuận hoặc từ chối yêu cầu, hoặc đặt `package_install` thành `false` cho agent đó |
 | Lỗi `id is required` | Gọi approve/deny mà không truyền `id` phê duyệt | Thêm `"id": "exec-N"` trong params (từ phản hồi list) |
 
 ---
@@ -268,7 +259,7 @@ GoClaw chặn truy cập shell vào thư mục dữ liệu nội bộ `.goclaw/`
 ## Tiếp theo
 
 - [Sandbox](/sandbox) — chạy lệnh exec trong container Docker cô lập
-- [Custom Tools](/custom-tools) — định nghĩa tool backed bởi lệnh shell
+- [Custom Tools](/custom-tools) — mở rộng agent bằng MCP server, skill và CLI credential
 - [Security Hardening](/deploy-security) — tổng quan bảo mật năm lớp đầy đủ
 
 <!-- goclaw-source: fabe86b3 | cập nhật: 2026-06-30 -->

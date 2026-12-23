@@ -8,7 +8,7 @@
 
 一个 AI 助理实例，拥有自己的身份、LLM 配置、工作区和上下文文件。每个 agent 都有唯一的 `agent_key`（如 `researcher`）、显示名称、provider/模型对和类型（`open` 或 `predefined`）。
 
-Agent 存储在 `agents` 表中。运行时，gateway 通过合并 `config.json` 中的 `agents.defaults` 与每 agent 的 `agents.list` 覆盖设置来解析 agent 配置，然后应用数据库级覆盖。
+Agent 存储在 `agents` 表中。运行时，gateway 根据数据库中的行构建每个 agent；`config.json` 中的 `agents.defaults` 为该行留空的设置（如 compaction 和上下文修剪）提供回退值。`agents.list` 中的条目不会定义或覆盖这些 agent。
 
 参见：[Open vs Predefined Agents](/open-vs-predefined)
 
@@ -16,17 +16,17 @@ Agent 存储在 `agents` 表中。运行时，gateway 通过合并 `config.json`
 
 ## Open Agent
 
-上下文**按用户**隔离的 agent。每个与 open agent 聊天的用户都有自己的私有会话历史和 USER.md 上下文文件。系统提示文件（SOUL.md、IDENTITY.md）是共享的，但对话和用户特定的记忆是隔离的。
+上下文**按用户**隔离的 agent。每个与 open agent 聊天的用户都有自己的私有会话历史，以及每个上下文文件的独立副本，包括 SOUL.md 和 IDENTITY.md。用户没有副本的文件会回退到 agent 级文件。
 
-这是默认的 agent 类型（`agent_type: "open"`）。
+此类型（`agent_type: "open"`）已弃用：现有的 open agent 继续可用，但以空类型或 `open` 类型创建 agent 时，得到的是 predefined agent。
 
 ---
 
 ## Predefined Agent
 
-**核心上下文在所有用户间共享**的 agent。所有用户与同一 SOUL.md、IDENTITY.md 和系统提示交互。只有 USER_PREDEFINED.md 是按用户的。预定义 agent 专为特定用途的 bot 设计（如 FAQ bot 或编程助理），在这类场景中一致的人设比按用户隔离更重要。
+**核心上下文在所有用户间共享**的 agent。所有用户与同一 SOUL.md、IDENTITY.md 和系统提示交互。只有 USER.md 和 BOOTSTRAP.md 是按用户的；USER_PREDEFINED.md 保存所有用户共享的用户处理规则。预定义 agent 专为特定用途的 bot 设计（如 FAQ bot 或编程助理），在这类场景中一致的人设比按用户隔离更重要。
 
-通过 `agent_type: "predefined"` 设置。
+这是默认的 agent 类型（`agent_type: "predefined"`）。
 
 ---
 
@@ -42,7 +42,7 @@ Agent 存储在 `agents` 表中。运行时，gateway 通过合并 `config.json`
 
 ## Bootstrap
 
-在每次 agent 运行开始时**加载到系统提示中的一组上下文文件**。Bootstrap 文件包括 SOUL.md（个性）、IDENTITY.md（能力）以及可选的 USER.md 或 USER_PREDEFINED.md（用户特定上下文）。
+在每次 agent 运行开始时**加载到系统提示中的一组上下文文件**。Bootstrap 文件包括 SOUL.md（个性）、IDENTITY.md（能力）以及可选的 USER.md（用户特定上下文）或 USER_PREDEFINED.md（所有用户共享的用户处理规则）。
 
 对于 open agent，bootstrap 文件按 agent 存储在 `agent_context_files` 中，按用户存储在 `user_context_files` 中。Gateway 加载并连接它们，应用字符限制（`bootstrapMaxChars`、`bootstrapTotalMaxChars`）后插入 LLM 的系统提示。
 
@@ -50,7 +50,7 @@ Agent 存储在 `agents` 表中。运行时，gateway 通过合并 `config.json`
 
 ## Compaction（会话压缩）
 
-当会话的 token 使用量超过阈值（默认：上下文窗口的 75%）时触发的**自动会话历史摘要**。压缩期间，gateway：
+当会话的 token 使用量超过阈值（默认：上下文窗口的 85%）时触发的**自动会话历史摘要**。压缩期间，gateway：
 
 1. 可选地将最近对话刷新到记忆（记忆刷新）。
 2. 使用 LLM 对现有历史进行摘要。
@@ -69,7 +69,7 @@ Compaction 使会话无限期存活而不触及上下文限制。通过 `session
 - **软修剪** — 将过大的工具结果截断为 `headChars + tailChars`。
 - **硬清除** — 用占位字符串替换非常旧的工具结果。
 
-当上下文超过上下文窗口的 `softTrimRatio` 或 `hardClearRatio` 时激活修剪。配置 Anthropic 时自动启用（模式：`cache-ttl`）。
+当上下文超过上下文窗口的 `softTrimRatio` 或 `hardClearRatio` 时激活修剪。默认对所有 provider 启用（模式：`cache-ttl`）；将 `mode` 设为 `"off"` 可禁用。
 
 通过 `config.json` 中的 `agents.defaults.contextPruning` 配置。
 
@@ -77,17 +77,15 @@ Compaction 使会话无限期存活而不触及上下文限制。通过 `session
 
 ## Delegation（委托）
 
-一个 agent **将任务移交给另一个 agent** 并等待结果。调用（父）agent 调用 `delegate` 或 `spawn` 工具，创建子 agent 会话。子 agent 完成并回报后，父 agent 恢复。
+一个 agent **将任务移交给另一个 agent** 并取回结果。调用（父）agent 使用目标的 `agent_key` 调用 `delegate` 工具。默认情况下（`mode: "async"`）父 agent 继续运行，结果稍后通知给它；使用 `mode: "sync"` 时则等待结果。
 
-委托需要两个 agent 之间有 **Agent Link**。`traces` 表通过 `parent_trace_id` 记录委托。活跃委托出现在 `delegations` 表中，并发出 `delegation.*` WebSocket 事件。
+委托需要两个 agent 之间有 **Agent Link**。`spawn` 工具不需要 link，因为它以[子 agent](#subagent子-agent) 的形式运行调用方 agent 的副本。`traces` 表通过 `parent_trace_id` 记录委托。
 
 ---
 
 ## Handoff（移交）
 
-从一个 agent 到另一个 agent 的单向**对话所有权转移**，通常在对话中途触发，当用户的请求更适合由其他 agent 处理时。与委托（返回结果给调用者）不同，移交永久将会话路由到新 agent。
-
-发出 `handoff` WebSocket 事件，payload 中包含 `from_agent`、`to_agent` 和 `reason`。
+GoClaw 无法将**对话永久转移**给另一个 agent：没有 handoff 工具或事件。要让其他 agent 参与，请使用[委托](#delegation委托)（结果返回给调用方 agent），或将 channel 实例连接到其他 agent。
 
 ---
 
@@ -105,13 +103,14 @@ Agent 循环反复运行的**思考 → 行动 → 观察**周期：
 
 ## Lane（调度通道）
 
-调度器中的**命名执行队列**。GoClaw 使用三个内置通道：
+调度器中的**命名执行队列**。GoClaw 使用四个内置通道：
 
 | 通道 | 用途 |
 |------|---------|
 | `main` | 来自 channel 的用户发起的聊天消息 |
-| `subagent` | 来自父 agent 的委托任务 |
-| `cron` | 定时 cron 任务运行 |
+| `subagent` | 父 agent 处理子 agent 和团队成员所通知结果的运行 |
+| `team` | Agent 团队任务运行 |
+| `cron` | 定时 cron 任务和 heartbeat 运行 |
 
 通道提供**背压**和**自适应限流**——当会话接近摘要阈值时，降低每会话并发以防止并发运行和 compaction 之间的竞争。
 
@@ -129,10 +128,12 @@ channel 用户的**信任建立流程**。当 Telegram（或其他 channel）用
 
 注册到 gateway 的 **LLM 后端**。Provider 存储在 `llm_providers` 表中，API key 经过加密。运行时，gateway 解析每个 agent 的有效 provider 并发起认证 API 调用。
 
-支持的 provider 类型：
+常见的 `provider_type` 值：
 - `openai_compat` — 任何 OpenAI 兼容 API（OpenAI、Groq、DeepSeek、Mistral、OpenRouter、xAI 等）
-- `anthropic` — 支持流式 SSE 的 Anthropic 原生 API
-- `claude-cli` — 本地 `claude` CLI 二进制（无需 API key）
+- `anthropic_native` — 支持流式 SSE 的 Anthropic 原生 API
+- `claude_cli` — 本地 `claude` CLI 二进制（无需 API key）
+
+其他值对应特定厂商，例如 `gemini_native`、`openrouter`、`chatgpt_oauth`、`ollama` 和 `vertex`。
 
 Provider 也可以通过 Web 仪表盘或 `POST /v1/providers` 添加。
 
@@ -160,13 +161,13 @@ Provider 也可以通过 Web 仪表盘或 `POST /v1/providers` 添加。
 
 agent 读写文件的**文件系统目录**。`read_file`、`write_file`、`list_files` 和 `exec` 等工具相对于工作区运行。当 `restrict_to_workspace` 为 `true`（默认）时，agent 无法逃出此目录。
 
-每个 agent 在 `agents.defaults.workspace` 或每 agent 覆盖设置中配置工作区路径。路径支持 `~` 展开。
+每个 agent 都有自己的工作区路径，存储在 agent 上。未设置时，它是 `agents.defaults.workspace` 下该 agent 的专属文件夹。路径支持 `~` 展开。
 
 ---
 
 ## Subagent（子 agent）
 
-由另一个 agent **派生以处理并行或委托子任务**的 agent 会话。子 agent 通过 `spawn` 工具创建，在 `subagent` 通道中运行。通过 `AnnounceQueue` 向父 agent 报告结果，该队列批量并防抖通知。
+由另一个 agent **派生以处理并行或委托子任务**的 agent 会话。子 agent 通过 `spawn` 工具创建，在后台运行。通过 `AnnounceQueue` 向父 agent 报告结果，该队列批量并防抖通知；随后父 agent 在 `subagent` 通道上的一次运行中处理这些结果。
 
 子 agent 并发由 `agents.defaults.subagents`（`maxConcurrent`、`maxSpawnDepth`、`maxChildrenPerAgent`）控制。
 
@@ -177,8 +178,9 @@ agent 读写文件的**文件系统目录**。`read_file`、`write_file`、`list
 **在共享任务列表上协作的命名 agent 群组**。一个 agent 被指定为 `lead`，其他为 `members`。团队使用：
 
 - **任务列表** — 共享的 `team_tasks` 表，agent 在其中认领、处理和完成任务。
-- **点对点消息** — agent 间通信的 `team_messages` 邮箱。
-- **Agent links** — 在团队成员间自动创建以启用委托。
+- **任务评论和附件** — 成员在任务上分享进度、阻碍和文件的地方。
+
+团队成员通过任务列表协作，无需 agent link。若要让成员相互调用 `delegate`，请自行创建 [agent link](#agent-link)。
 
 团队发出 `team.*` WebSocket 事件，实时展示协作情况。
 
@@ -186,7 +188,7 @@ agent 读写文件的**文件系统目录**。`read_file`、`write_file`、`list
 
 ## Agent Link
 
-授权一个 agent 向另一个 agent 委托任务的**权限记录**。Link 存储在 `agent_links` 中，包含 `source_agent_id` → `target_agent_id`。可通过 `POST /v1/agents/links` 手动创建，或在组建团队时自动创建。
+授权一个 agent 向另一个 agent 委托任务的**权限记录**。Link 存储在 `agent_links` 中，包含 `source_agent_id` → `target_agent_id`。可在 Web 仪表盘中创建，或使用 WebSocket 方法 `agents.links.create` 创建。组建团队不会自动创建 link。
 
 没有 link，agent 之间无法相互委托——即使他们共享一个团队。
 
@@ -203,7 +205,7 @@ MCP 服务器通过 `mcp_servers` 表和 `POST /v1/mcp/servers` 管理。访问�
 ## 下一步
 
 - [配置参考](/config-reference) — 配置 agent、compaction、上下文修剪、沙盒
-- [WebSocket 协议](/websocket-protocol) — 委托、移交和团队活动的事件名称
+- [WebSocket 协议](/websocket-protocol) — 委托和团队活动的事件名称
 - [数据库 Schema](/database-schema) — sessions、traces、teams 等表定义
 
 <!-- goclaw-source: 050aafc9 | 更新: 2026-04-09 -->

@@ -53,6 +53,7 @@ Thêm map `model_pricing` bên trong block `telemetry` trong `config.json`. Key 
 | `output_per_million` | Có | USD cho mỗi 1M completion token |
 | `cache_read_per_million` | Không | USD cho mỗi 1M cache-read token (Anthropic prompt caching) |
 | `cache_create_per_million` | Không | USD cho mỗi 1M cache-creation token (Anthropic prompt caching) |
+| `reasoning_per_million` | Không | USD cho mỗi 1M reasoning/thinking token. Khi không đặt, chúng được tính theo giá output |
 
 ---
 
@@ -66,6 +67,8 @@ cost = (prompt_tokens × input_per_million / 1_000_000)
      + (cache_read_tokens × cache_read_per_million / 1_000_000)   // nếu > 0
      + (cache_creation_tokens × cache_create_per_million / 1_000_000)  // nếu > 0
 ```
+
+Khi đặt `reasoning_per_million`, thinking token được tách khỏi `completion_tokens` và tính theo mức giá đó thay vì giá output.
 
 Token count lấy trực tiếp từ API response của provider. Chi phí được ghi lên LLM call span và tổng hợp lên trace level. Các tool thực hiện LLM call nội bộ (ví dụ: `read_image`, `read_document`) cũng có chi phí được theo dõi riêng trên span của chúng.
 
@@ -81,7 +84,7 @@ Chi phí được bao gồm trong các usage endpoint tiêu chuẩn. Tất cả 
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/summary?period=30d"
+  "http://localhost:18790/v1/usage/summary?period=30d"
 ```
 
 ```json
@@ -111,21 +114,21 @@ Giá trị `period`: `24h` (mặc định), `today`, `7d`, `30d`.
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/breakdown?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=model"
+  "http://localhost:18790/v1/usage/breakdown?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=model"
 ```
 
 ```json
 {
   "rows": [
     {
-      "group": "claude-sonnet-4-5",
+      "key": "claude-sonnet-4-5",
       "input_tokens": 6100000,
       "output_tokens": 1400000,
       "total_cost": 35.10,
       "request_count": 820
     },
     {
-      "group": "gpt-4o",
+      "key": "gpt-4o",
       "input_tokens": 2320000,
       "output_tokens": 580000,
       "total_cost": 7.21,
@@ -141,7 +144,7 @@ Tùy chọn `group_by`: `provider` (mặc định), `model`, `channel`.
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/timeseries?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=hour"
+  "http://localhost:18790/v1/usage/timeseries?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=hour"
 ```
 
 ```json
@@ -205,18 +208,18 @@ Từ v3 (#600), chi phí token được tích lũy theo từng sub-agent và đ�
 
 - Mỗi sub-agent được spawn tích lũy `input_tokens` và `output_tokens` độc lập
 - Khi sub-agent hoàn thành, tổng token được đưa vào announce message gửi đến LLM context của agent cha
-- Chi phí token được lưu vào bảng `subagent_tasks` (migration 000034) để truy vấn billing và observability
-- Chi phí sub-agent rollup vào chi phí trace cha qua phân cấp trace span hiện có
+- Token count được lưu vào bảng `subagent_tasks` (migration 000034) để truy vấn billing và observability
+- LLM span của sub-agent được ghi vào trace của agent cha kèm token count, nhưng không có chi phí USD
 
-Chi phí sub-agent xuất hiện trong cùng REST endpoint (`/v1/usage/timeseries`, `/v1/usage/breakdown`) dưới `agent_id` của sub-agent. Để xem tổng chi phí của workflow nhiều agent, hãy tổng hợp chi phí trên tất cả `agent_id` có cùng root trace.
+Token của sub-agent xuất hiện trong cùng REST endpoint (`/v1/usage/timeseries`, `/v1/usage/breakdown`) dưới `agent_id` của agent cha. Chi phí USD của chúng không nằm trong `cost` hay `total_cost`; để ước tính, hãy nhân token count trong `subagent_tasks` với giá của model bạn dùng.
 
 ---
 
 ## Giới Hạn Ngân Sách Hàng Tháng
 
-Bạn có thể giới hạn chi tiêu hàng tháng của một agent bằng cách đặt `budget_monthly_cents` trên agent record. Khi được đặt, GoClaw truy vấn chi phí tích lũy trong tháng hiện tại trước mỗi lần chạy và chặn thực thi nếu vượt ngân sách.
+Bạn có thể giới hạn chi tiêu hàng tháng của một agent bằng cách đặt `budget_monthly_cents` trên agent record. Khi được đặt qua agents API hoặc dashboard, GoClaw mirror giá trị này vào hệ thống [AI Budget Usage Caps](/usage-quota) dưới dạng một cost-cap policy `month`-window được quản lý (managed), và chặn các lần gọi LLM sẽ làm vượt giới hạn. Không đặt giá trị hoặc đặt bằng `0` nghĩa là không giới hạn. Tính năng này cần PostgreSQL; bản build SQLite không thực thi ngân sách.
 
-Đặt qua agents API hoặc trực tiếp trong bảng `agents`:
+Đặt qua agents API:
 
 ```json
 {
@@ -224,15 +227,15 @@ Bạn có thể giới hạn chi tiêu hàng tháng của một agent bằng cá
 }
 ```
 
-Ví dụ này đặt giới hạn $5.00/tháng. Khi agent đạt giới hạn, nó trả về lỗi:
+Ví dụ này đặt giới hạn $5.00/tháng. Khi một lần gọi LLM sẽ khiến agent vượt giới hạn, lần gọi đó thất bại với lỗi:
 
 ```
-monthly budget exceeded ($5.02 / $5.00)
+usage cap exceeded
 ```
 
-Kiểm tra chạy một lần mỗi request, trước bất kỳ lần gọi LLM nào. Sub-agent delegation chạy dưới agent record riêng với ngân sách riêng.
+Kiểm tra chạy trước mỗi lần gọi LLM có tính phí. Các provider được miễn usage cap, như ChatGPT OAuth, Claude CLI và Ollama, không bị kiểm tra. Sub-agent khởi động bằng `spawn` được tính vào ngân sách của agent cha; agent được gọi qua `delegate` chạy dưới agent record riêng với ngân sách riêng.
 
-> `budget_monthly_cents` của agent cũng được mirror vào hệ thống [AI Budget Usage Caps](/usage-quota) dưới dạng một cost-cap policy `month`-window được quản lý (managed), nên giới hạn tương tự cũng được thực thi ở đó.
+> Ngân sách cần có giá cho từng model mà agent dùng, lấy từ pricing catalog hoặc override (xem mục Model Pricing bên dưới), không phải từ `telemetry.model_pricing`. Nếu cả hai đều không có giá cho model, mọi lần gọi có tính phí của agent đó sẽ bị chặn với lý do `pricing_unknown`. Hãy đồng bộ catalog OpenRouter hoặc thêm override trước khi đặt ngân sách.
 
 ---
 
@@ -246,7 +249,7 @@ GoClaw có thể kéo toàn bộ danh sách giá model từ [OpenRouter](https:/
 
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/sync-openrouter"
+  "http://localhost:18790/v1/model-pricing/sync-openrouter"
 ```
 
 Endpoint này yêu cầu **master scope** (nó cập nhật catalog toàn cục dùng chung). Catalog được upsert theo `model_id`, nên chạy lại sync sẽ refresh giá tại chỗ.
@@ -258,24 +261,24 @@ Khi bạn muốn giá khác cho một tổ hợp tenant + provider + model cụ 
 ```bash
 # Liệt kê catalog đã sync (tùy chọn lọc theo model)
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing?model=claude-sonnet-4-5"
+  "http://localhost:18790/v1/model-pricing?model=claude-sonnet-4-5"
 
 # Đặt override cho tenant
 curl -X PUT -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/model-pricing/overrides" \
+  "http://localhost:18790/v1/model-pricing/overrides" \
   -d '{
     "provider_id": "22222222-2222-2222-2222-222222222222",
-    "provider_type": "anthropic",
+    "provider_type": "anthropic_native",
     "model_id": "claude-sonnet-4-5",
     "pricing": { "input": "0.000003", "output": "0.000015" }
   }'
 
 # Liệt kê / xóa override
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/overrides"
+  "http://localhost:18790/v1/model-pricing/overrides"
 curl -X DELETE -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/overrides/{id}"
+  "http://localhost:18790/v1/model-pricing/overrides/{id}"
 ```
 
 | Method & path | Scope | Mô tả |
@@ -303,9 +306,10 @@ Nếu không tìm thấy cái nào, một lần gọi bị cost-cap sẽ bị ch
 |--------|-------------|----------|
 | `cost` luôn là `0` trong API response | `model_pricing` chưa được cấu hình | Thêm pricing vào `telemetry.model_pricing` trong `config.json` |
 | Chi phí chỉ ghi nhận cho một số model | Key không khớp trong pricing map | Dùng key `"provider/model"` chính xác (ví dụ: `"anthropic/claude-sonnet-4-5"`) hoặc tên model đơn giản |
-| Budget check chặn tất cả lần chạy | Chi phí tháng đã vượt `budget_monthly_cents` | Tăng ngân sách hoặc reset; chi phí tự reset vào đầu tháng mới |
+| Ngân sách chặn tất cả lần chạy với `usage cap exceeded` | Mức sử dụng tháng này đã chạm `budget_monthly_cents` | Tăng hoặc bỏ ngân sách; window reset vào đầu mỗi tháng theo UTC |
+| Ngân sách chặn tất cả lần chạy với `usage pricing unknown` | Không có giá cho model trong pricing catalog hoặc override | Chạy `POST /v1/model-pricing/sync-openrouter` hoặc thêm override |
 | Timeseries/breakdown trả về rỗng | `from`/`to` bị thiếu hoặc nằm ngoài phạm vi snapshot | Snapshot là theo giờ; dữ liệu cũ hơn thời gian lưu trữ có thể đã bị xóa |
-| `costToday` trong `quota.usage` bị trễ | Snapshot được tổng hợp trước theo giờ | Giờ hiện tại chưa hoàn thành sẽ được gap-fill trực tiếp từ traces |
+| `costToday` trong `quota.usage` khác với các usage endpoint | `quota.usage` cộng trực tiếp các trace của hôm nay từ 00:00 UTC, còn usage endpoint đọc snapshot theo giờ (chỉ `timeseries` bổ sung giờ hiện tại trực tiếp) | Đây là hành vi bình thường; hãy so sánh cùng một khoảng thời gian, theo UTC |
 
 ---
 

@@ -2,25 +2,26 @@
 
 # Workstations
 
-> 通过 SSH 或 Docker 在远程机器上运行 agent 命令,每个 workstation 有独立的 allowlist 和完整审计日志。
+> 通过 SSH 在远程机器上运行 agent 命令,每个 workstation 有独立的 allowlist 和完整审计日志。
 
 ## 概述
 
 **Workstation** 是注册到 GoClaw 中的远程执行目标。当 agent 调用内置工具 `workstation_exec` 时,gateway 会向已链接的 workstation 建立会话,执行命令,将 stdout/stderr 作为 event-bus chunks 流式返回,并在活动日志中写入一行记录。
 
-Workstations 是 tenant-scoped 的,且仅在 Standard edition 中可用。GoClaw 支持两种 backend:
+Workstations 是 tenant-scoped 的,且仅在 Standard edition 中可用。GoClaw 支持一种 backend:
 
 | Backend | `backendType` | Transport | 说明 |
 |---------|---------------|-----------|------|
 | SSH | `ssh` | OpenSSH 客户端 + 会话池 | 内联 PEM 私钥或密码。TOFU host-key 指纹 |
-| Docker | `docker` | Docker engine API | 镜像 + 容器名;适合临时沙盒目标 |
+
+API 也接受 `backendType: "docker"`,但目前没有可用的 Docker backend:该行会被创建,但在其上执行的每条命令都会失败,并返回 `backend not registered: docker`。
 
 连接池在每个 workstation 内共享,因此重复的 `workstation_exec` 调用会复用已经热起来的 SSH 客户端,而不是每次都重新做 TCP+TLS 握手。
 
 ## 生命周期
 
 1. **创建** workstation — `POST /v1/workstations`,提供 `workstationKey`、`name`、`backendType` 和 `metadata`。
-2. **测试** 连接 — `POST /v1/workstations/{id}/test`。SSH backend 会拨号、运行 `echo ok`,并在 5 秒内拆除连接。
+2. **测试** 连接 — 完成第 3 步和第 4 步后,让已链接的 agent 通过 `workstation_exec` 运行 `echo ok`。`/test` endpoint 尚未实现,会返回 `501`。
 3. **种子 allowlist** — 创建时自动完成。参见 [权限模型](#权限模型)。
 4. **链接 agent** — 通过 WebSocket:`workstations.linkAgent`,参数为 `{agentId, workstationId, isDefault}`。
 5. **使用** — agent 调用 `workstation_exec` 工具。每次调用都经过权限检查,并记录到 `workstation_activity`。
@@ -38,7 +39,7 @@ Workstations 是 tenant-scoped 的,且仅在 Standard edition 中可用。GoClaw
 | `GET` | `/v1/workstations/{id}` | 获取详情(sanitized 视图) |
 | `PUT` | `/v1/workstations/{id}` | 局部更新 |
 | `DELETE` | `/v1/workstations/{id}` | 硬删除(tenant-scoped) |
-| `POST` | `/v1/workstations/{id}/test` | Backend 健康检查 |
+| `POST` | `/v1/workstations/{id}/test` | 尚未实现;返回 `501` |
 | `GET` | `/v1/workstations/{id}/permissions` | 列出 allowlist 模式 |
 | `POST` | `/v1/workstations/{id}/permissions` | 添加模式(默认启用) |
 | `DELETE` | `/v1/workstations/{id}/permissions/{permId}` | 删除模式 |
@@ -100,6 +101,8 @@ Response(201 Created)返回 **sanitized 视图** —— 私钥和密码绝不会
 | `connectTimeoutSec` | 否 | 覆盖默认 10s 的拨号超时 |
 
 ### Docker metadata
+
+创建 `docker` 行时会校验这些字段,但目前还不能在其上运行命令(参见 [概述](#概述))。
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
@@ -222,6 +225,7 @@ curl ".../v1/workstations/<id>/activity?limit=200" \
 | 现象 | 原因 | 解决办法 |
 |------|------|---------|
 | `/test` 返回 `501 not implemented` | Test connection 还是 stub | 用一次小的 `echo` exec 调用来验证 |
+| `backend not registered: docker` | 只有 `ssh` backend 可用 | 使用 `backendType: "ssh"` 重新创建 workstation |
 | `invalid slug: workstationKey` | Key 含大写字母、下划线,或长度 >100 | 使用 kebab-case ASCII,例如 `build-vm-west` |
 | `invalid metadata shape: ssh: privateKey or password is required` | 凭据为空 | 提供内联 PEM 或密码 |
 | `binary 'curl' not allowed` 的 `deny` 行 | 二进制不在 allowlist 中 | 通过 `POST /v1/workstations/{id}/permissions` 添加模式 |

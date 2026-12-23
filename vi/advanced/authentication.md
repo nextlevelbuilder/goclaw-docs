@@ -6,25 +6,22 @@
 
 ## Tổng quan
 
-GoClaw hỗ trợ xác thực OAuth 2.0 PKCE cho provider OpenAI/Codex. Điều này cho phép bạn dùng ChatGPT (provider `openai-codex`) mà không cần API key trả phí bằng cách xác thực qua tài khoản OpenAI của bạn qua trình duyệt. Token được lưu an toàn trong database và tự động làm mới trước khi hết hạn.
+GoClaw hỗ trợ xác thực OAuth 2.0 PKCE cho provider OpenAI/Codex. Điều này cho phép bạn dùng ChatGPT (loại provider `chatgpt_oauth`, tên mặc định là `openai-codex`) mà không cần API key trả phí bằng cách xác thực qua tài khoản OpenAI của bạn qua trình duyệt. Token được lưu an toàn trong database và tự động làm mới trước khi hết hạn.
 
-Luồng này khác với các provider API key tiêu chuẩn — chỉ cần thiết nếu bạn muốn dùng loại provider `openai-codex`.
+Luồng này khác với các provider API key tiêu chuẩn — chỉ cần thiết nếu bạn muốn dùng loại provider `chatgpt_oauth`.
 
 ---
 
 ## Định tuyến OAuth Provider (v3)
 
-GoClaw hỗ trợ định tuyến OAuth token đến nhiều loại provider ngoài OpenAI/Codex. Trong v3, loại provider `media` bao gồm các dịch vụ như **Suno** (nhạc AI) và **DashScope** (tạo media của Alibaba) sử dụng OAuth hoặc session token thay vì API key thông thường.
+Luồng OAuth qua trình duyệt áp dụng cho một loại provider duy nhất là `chatgpt_oauth` (ChatGPT qua Responses API). Bạn có thể kết nối nhiều tài khoản ChatGPT, mỗi tài khoản được lưu thành một dòng riêng trong `llm_providers` với tên provider (alias) khác nhau. `openai-codex` là alias mặc định.
 
-### Các loại Media Provider
+| Tài khoản | Endpoint |
+|---------|-----------|
+| Mặc định (`openai-codex`) | `/v1/auth/openai/...` hoặc `/v1/auth/chatgpt/openai-codex/...` |
+| Alias bất kỳ khác | `/v1/auth/chatgpt/{provider}/...` |
 
-| Loại provider | Dịch vụ | Phương thức xác thực |
-|---------------|----------|---------------------|
-| `openai-codex` | ChatGPT qua Responses API | OAuth 2.0 PKCE |
-| `suno` | Suno AI music generation | Session token |
-| `dashscope` | Alibaba DashScope (khi dùng OAuth) | OAuth hoặc API key |
-
-Các loại media provider được đăng ký trong bảng `llm_providers` với giá trị `provider_type` phù hợp. Gateway giải quyết nguồn token và logic refresh đúng dựa trên `provider_type` vào lúc request.
+Gateway xác định nguồn token và logic refresh của từng tài khoản theo tên provider. Nếu tên đó đã thuộc về một provider loại khác, các endpoint OAuth trả về `409`.
 
 ---
 
@@ -84,26 +81,29 @@ Subcommand `./goclaw auth` giao tiếp với gateway đang chạy để kiểm t
 Đầu ra khi đã xác thực:
 
 ```
-OpenAI OAuth: active (provider: openai-codex)
-Use model prefix 'openai-codex/' in agent config (e.g. openai-codex/gpt-4o).
+ChatGPT OAuth account: active (alias: openai-codex)
+Use model prefix 'openai-codex/' in agent config (e.g. openai-codex/gpt-5.5).
 ```
 
 Đầu ra khi chưa xác thực:
 
 ```
-No OAuth tokens found.
-Use the web UI to authenticate with ChatGPT OAuth.
+No ChatGPT OAuth tokens found for alias 'openai-codex'.
+Use the web UI to authenticate this ChatGPT OAuth account.
 ```
 
-Lệnh này gọi `GET /v1/auth/openai/status` trên gateway đang chạy. URL gateway được giải quyết từ biến môi trường:
+Để kiểm tra tài khoản khác, truyền alias của tài khoản đó: `./goclaw auth status my-chatgpt`.
+
+Lệnh này gọi `GET /v1/auth/chatgpt/{provider}/status` trên gateway đang chạy. URL gateway được lấy từ flag `--server` nếu có, sau đó từ biến môi trường, rồi từ `gateway.host` và `gateway.port` trong file config:
 
 | Biến | Mặc định |
 |----------|---------|
-| `GOCLAW_GATEWAY_URL` | — (ghi đè host+port) |
+| `GOCLAW_SERVER` | — (ghi đè host+port) |
+| `GOCLAW_GATEWAY_URL` | — (ghi đè host+port, dùng khi `GOCLAW_SERVER` chưa được đặt) |
 | `GOCLAW_HOST` | `127.0.0.1` |
-| `GOCLAW_PORT` | `3577` |
+| `GOCLAW_PORT` | `18790` |
 
-Đặt `GOCLAW_TOKEN` để xác thực request CLI nếu gateway yêu cầu token.
+CLI xác thực bằng flag `--token`, sau đó là `GOCLAW_GATEWAY_TOKEN`, rồi `gateway.token` trong file config.
 
 ### Đăng xuất
 
@@ -111,19 +111,21 @@ Lệnh này gọi `GET /v1/auth/openai/status` trên gateway đang chạy. URL g
 ./goclaw auth logout
 # hoặc rõ ràng:
 ./goclaw auth logout openai
+# tài khoản khác, theo alias:
+./goclaw auth logout my-chatgpt
 ```
 
-Lệnh này gọi `POST /v1/auth/openai/logout`, sẽ:
+Khi không có tham số, hoặc với `openai`, alias là `openai-codex`. Lệnh này gọi `POST /v1/auth/chatgpt/{provider}/logout`, sẽ:
 
-1. Xóa toàn bộ dòng provider `openai-codex` khỏi `llm_providers`
-2. Xóa refresh token khỏi `config_secrets`
-3. Hủy đăng ký provider `openai-codex` khỏi registry trong bộ nhớ
+1. Xóa dòng provider của tài khoản đó khỏi `llm_providers`
+2. Xóa refresh token của tài khoản đó khỏi `config_secrets`
+3. Hủy đăng ký provider khỏi registry trong bộ nhớ
 
 ---
 
 ## Endpoint OAuth Gateway
 
-Tất cả endpoint yêu cầu `Authorization: Bearer <GOCLAW_TOKEN>`.
+Tất cả endpoint yêu cầu role admin: gửi `Authorization: Bearer <token>` với gateway token hoặc một API key có `operator.admin`. Các path dưới đây áp dụng cho tài khoản mặc định `openai-codex`; với tài khoản khác, thay `/v1/auth/openai/` bằng `/v1/auth/chatgpt/{provider}/`.
 
 | Method | Path | Mô tả |
 |--------|------|-------------|
@@ -141,7 +143,7 @@ GoClaw lưu OAuth token qua hai bảng:
 | Lưu trữ | Nội dung lưu |
 |---------|---------------|
 | `llm_providers` | Access token (dưới dạng `api_key`), timestamp hết hạn trong `settings` JSONB |
-| `config_secrets` | Refresh token dưới key `oauth.openai-codex.refresh_token` |
+| `config_secrets` | Refresh token dưới key `oauth.openai-codex.refresh_token` (tài khoản khác: `oauth.<name>.refresh_token`) |
 
 `DBTokenSource` xử lý toàn bộ vòng đời:
 
@@ -162,18 +164,17 @@ openid profile email offline_access api.connectors.read api.connectors.invoke
 
 ## Dùng Provider trong Agent Config
 
-Sau khi xác thực, tham chiếu provider với prefix `openai-codex/`:
+Sau khi xác thực, đặt tên provider và model trên agent, ví dụ trong body của `POST /v1/agents`:
 
 ```json
 {
-  "agent": {
-    "key": "my-agent",
-    "provider": "openai-codex/gpt-4o"
-  }
+  "agent_key": "my-agent",
+  "provider": "openai-codex",
+  "model": "gpt-5.5"
 }
 ```
 
-Tên provider `openai-codex` là cố định — khớp với hằng số `DefaultProviderName` trong gói oauth.
+`openai-codex` là alias mặc định. Nếu bạn đã kết nối tài khoản dưới tên khác, hãy dùng tên đó làm `provider`. Giữ hai trường tách biệt: không đặt tên provider trước tên model, dù `auth status` in ra gợi ý làm như vậy.
 
 ---
 
@@ -199,11 +200,11 @@ source .env.local
 
 | Vấn đề | Nguyên nhân | Giải pháp |
 |-------|-------|-----|
-| `cannot reach gateway at http://127.0.0.1:3577` | Gateway không chạy | Khởi động gateway trước: `./goclaw` |
+| `cannot reach gateway at http://127.0.0.1:18790` | Gateway không chạy | Khởi động gateway trước: `./goclaw` |
 | `failed to start OAuth flow (is port 1455 available?)` | Cổng 1455 đang được dùng | Dừng thứ đang dùng cổng 1455 |
 | Callback thất bại trên server từ xa | Trình duyệt không thể đến cổng 1455 của server | Dùng luồng manual redirect URL (dán URL vào web UI) |
 | `token invalid or expired` từ endpoint status | Làm mới thất bại | Chạy `./goclaw auth logout` rồi xác thực lại |
-| `unknown provider: xyz` từ logout | Tên provider không được hỗ trợ | Chỉ `openai` được hỗ trợ: `./goclaw auth logout openai` |
+| `provider "xyz" already exists as type "..."` | Tên này thuộc về một provider không phải tài khoản ChatGPT OAuth | Dùng alias của một tài khoản ChatGPT OAuth, ví dụ `./goclaw auth logout openai` |
 | Agent nhận 401 từ ChatGPT | Token hết hạn và làm mới thất bại | Xác thực lại qua web UI |
 
 ---

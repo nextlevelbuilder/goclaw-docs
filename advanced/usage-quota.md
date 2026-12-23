@@ -121,14 +121,14 @@ Starting with v3 (#600), the active **edition** enforces tenant-scoped sub-agent
 
 | Edition field | Lite default | Standard default | Description |
 |---|---|---|---|
-| `MaxSubagentConcurrent` | 2 | unlimited (0) | Max sub-agents running in parallel per tenant |
+| `MaxSubagentConcurrent` | 2 | uses config default (0) | Max sub-agents running in parallel per tenant |
 | `MaxSubagentDepth` | 1 | uses config default | Max spawn nesting depth (1 = no sub-agents spawning sub-agents) |
 
-A value of `0` means unlimited. Lite edition is the constrained preset; Standard edition ships with no concurrency caps.
+A value of `0` means the edition adds no ceiling of its own; the limits in `agents.defaults.subagents` still apply. Their defaults are `maxConcurrent` 20 per tenant, `maxSpawnDepth` 1, and `maxChildrenPerAgent` 5, so by default a sub-agent cannot spawn its own sub-agents in either edition.
 
-When a spawn request would exceed `MaxSubagentConcurrent`, GoClaw rejects the spawn and returns an error to the parent agent. When `MaxSubagentDepth` is exceeded, nested delegation via `team_tasks` is blocked (`SubagentDenyAlways`).
+When a spawn request would exceed the concurrency limit, GoClaw rejects the spawn and returns an error to the parent agent. Sub-agents at the maximum depth lose the `spawn` tool, and a spawn attempt beyond it returns `spawn depth limit reached`. `team_tasks` is unavailable to sub-agents at every depth (`SubagentDenyAlways`).
 
-These limits are edition-level — they apply to every tenant on that GoClaw instance regardless of per-agent budget settings.
+The edition ceilings apply to every tenant on that GoClaw instance regardless of per-agent budget settings.
 
 ---
 
@@ -167,7 +167,7 @@ All limits are optional — a value of `0` (or omitting the field) means unlimit
 | Field | Key format | Description |
 |-------|-----------|-------------|
 | `default` | — | Fallback for any user not matched by a more specific rule |
-| `channels` | Channel name, e.g. `"telegram"` | Applies to all users on that channel |
+| `channels` | Channel instance name, e.g. `"telegram"` | Applies to all users on that channel |
 | `providers` | Provider name, e.g. `"anthropic"` | Applies when that LLM provider is used |
 | `groups` | User/group ID, e.g. `"group:telegram:-100123"` | Per-user or per-group override |
 
@@ -176,7 +176,7 @@ All limits are optional — a value of `0` (or omitting the field) means unlimit
 The channel layer checks quota before dispatching a message to the agent. If the user is over limit, the agent never runs and the user receives an error message. The response includes which window was exceeded and the current counts:
 
 ```
-Quota exceeded: 10/10 requests this hour. Try again later.
+⚠️ Hourly request limit reached (10/10). Please try again later.
 ```
 
 ### `quota.usage` — dashboard view
@@ -229,7 +229,7 @@ A cap policy answers: *for this scope, in this time window, how many tokens and/
 | `tenant_id` | Always set — every policy belongs to one tenant |
 | `agent_id` | Limit one agent (unset = all agents in the tenant) |
 | `provider_id` | Limit one configured LLM provider record |
-| `provider_type` | Limit a provider family, e.g. `anthropic`, `openai` |
+| `provider_type` | Limit a provider type. Must equal the provider's `provider_type` exactly, e.g. `anthropic_native`, `openai_compat` |
 | `model_id` | Limit one model, e.g. `claude-sonnet-4-5` |
 
 **Window types** (`window`): `hour`, `day`, `week`, or `month`. Windows are aligned to UTC calendar boundaries — `day` starts at 00:00 UTC, `week` starts Monday, `month` starts on the 1st.
@@ -284,9 +284,9 @@ When a reservation is rejected, GoClaw returns a `usage cap exceeded` error from
 
 ### Decision tracing
 
-Every cap decision is recorded in two places:
+Cap decisions are recorded in two places:
 
-- **`usage_cap_events`** — an append-only audit log of `allow` / `block` / `skip` decisions with the policy, reservation key, estimated/actual tokens and cost, and reason. Queryable via the events endpoint.
+- **`usage_cap_events`** — an append-only audit log of `block` decisions and of `skip` decisions for exempt providers (reason `provider_not_billable_api`), with the policy, reservation key, estimated tokens and cost, and reason. Allowed calls are not logged here. Queryable via the events endpoint.
 - **Trace metadata** — each agent trace carries a `usage_caps` block listing the decision, matched policy IDs, reservation key, and estimated vs. actual tokens/cost per LLM attempt, so you can see cap behavior inline with the rest of the trace.
 
 ### REST endpoints
@@ -307,7 +307,7 @@ All usage-cap endpoints require an admin Bearer token. Write operations (create/
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/usage-caps/policies" \
+  "http://localhost:18790/v1/usage-caps/policies" \
   -d '{
     "agent_id": "11111111-1111-1111-1111-111111111111",
     "window": "day",
@@ -320,9 +320,9 @@ curl -X POST -H "Authorization: Bearer your-token" \
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/usage-caps/policies" \
+  "http://localhost:18790/v1/usage-caps/policies" \
   -d '{
-    "provider_type": "anthropic",
+    "provider_type": "anthropic_native",
     "window": "month",
     "max_cost_usd": 20.00
   }'
@@ -332,7 +332,7 @@ curl -X POST -H "Authorization: Bearer your-token" \
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage-caps/utilization"
+  "http://localhost:18790/v1/usage-caps/utilization"
 ```
 
 Model pricing (which feeds the cost calculation behind cost caps) is configured through a separate set of endpoints — see [Cost Tracking → Model Pricing](/cost-tracking).
@@ -368,7 +368,7 @@ This index covers 89% of traces (top-level only) and makes hourly/daily/weekly w
 | `quota.usage` returns `enabled: false` | `quota.enabled` not set to `true` in config | Set `"enabled": true` in `gateway.quota` |
 | Users hit quota despite low usage | Cache TTL is 60s — counts lag by up to 1 minute | Expected behavior; the optimistic increment mitigates rapid bursts |
 | `requestsToday` is 0 even with activity | No traces written — tracing may be disabled | Ensure PostgreSQL is connected and `GOCLAW_POSTGRES_DSN` is set |
-| Quota not enforced on a channel | Channel name in config doesn't match actual channel key | Use exact channel name: `telegram`, `discord`, `feishu`, `zalo`, `whatsapp` |
+| Quota not enforced on a channel | Channel name in config doesn't match the channel instance name | Use the exact instance name shown in the dashboard. Channels configured in `config.json` are named after their type, e.g. `telegram`, `discord`, `feishu`, `whatsapp` |
 | Sub-agent messages count against user quota | They shouldn't — only top-level traces count | Verify `parent_trace_id IS NULL` filter; check if agent is delegating via subagent tool |
 
 ---

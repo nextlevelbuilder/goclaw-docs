@@ -28,8 +28,10 @@ graph LR
 | 模式 | 沙箱化的 agent |
 |---|---|
 | `off` | 无 — 所有命令在宿主机运行（默认） |
-| `non-main` | 除 `main` 和 `default` 之外的所有 agent |
+| `non-main` | 每个 agent，与 `all` 相同 |
 | `all` | 每个 agent |
+
+没有任何模式会豁免 `main` 或 `default` agent。
 
 ## 容器作用域
 
@@ -55,11 +57,11 @@ graph LR
 | 内存限制 | 512 MB |
 | CPU | 1.0 |
 | 执行超时 | 300 秒 |
-| 最大输出 | 1 MB（stdout + stderr 合计） |
+| 最大输出 | stdout 和 stderr 各 1 MB |
 | 容器前缀 | `goclaw-sbx-` |
 | 工作目录 | `/workspace` |
 
-如果命令输出超过 1 MB，输出将被截断并附加 `...[output truncated]`。
+如果命令在任一输出流上超过 1 MB，该流将被截断并附加 `...[output truncated]`。随后，无论 sandbox 限制是多少，`exec` 工具都会先将成功输出缩短到 30,000 个字符，再交给 agent。
 
 ## 配置
 
@@ -119,7 +121,7 @@ GOCLAW_SANDBOX_NETWORK=false
 | `read_only_root` | bool | true | 以只读方式挂载根文件系统 |
 | `tmpfs_size_mb` | int | 0 | tmpfs 挂载的默认大小（0 = Docker 默认） |
 | `user` | string | — | 容器用户，如 `1000:1000` 或 `nobody` |
-| `max_output_bytes` | int | 1048576 | 每次 exec 的最大 stdout+stderr 捕获（1 MB） |
+| `max_output_bytes` | int | 1048576 | 每次 exec 对 stdout 和 stderr 各自的最大捕获量（1 MB） |
 | `setup_command` | string | — | 容器创建后运行一次的 shell 命令 |
 | `env` | object | — | 注入容器的额外环境变量 |
 | `idle_hours` | int | 24 | 清理空闲超过 N 小时的容器 |
@@ -141,9 +143,9 @@ GOCLAW_SANDBOX_NETWORK=false
 1. **创建** — 第一次针对某个作用域键执行 exec 时，`docker run -d ... sleep infinity` 启动一个长期运行的容器。
 2. **执行** — 每条命令通过 `docker exec` 在运行中的容器内执行。
 3. **清理** — 后台 goroutine 每 `prune_interval_min` 分钟检查一次，销毁空闲超过 `idle_hours` 或存在超过 `max_age_days` 的容器。
-4. **销毁** — 清理、会话结束或关机时 `ReleaseAll` 调用 `docker rm -f <id>`。
+4. **销毁** — 清理时或关机执行 `ReleaseAll` 时调用 `docker rm -f <id>`。会话结束时不会移除容器。
 
-容器名称遵循 `goclaw-sbx-<sanitized-scope-key>` 模式，作用域键根据配置的作用域从会话键、agent ID 或 `"shared"` 派生。
+容器名称遵循 `goclaw-sbx-w<hash>-<sanitized-scope-key>` 模式，其中 `goclaw-sbx-` 之后的部分截断为 50 个字符。作用域键根据配置的作用域从会话键、agent ID 或 `"shared"` 派生。哈希涵盖工作空间路径、其访问模式和镜像，因此当同一个 `agent` 或 `shared` 作用域的多次运行使用不同工作空间时，可能存在多个容器。
 
 ## 通过 docker-compose 设置
 
@@ -185,22 +187,15 @@ services:
     cap_drop: []
     cap_add:
       - NET_BIND_SERVICE
-    security_opt: []
     group_add:
       - ${DOCKER_GID:-999}
 ```
 
+该 overlay 不改动 `security_opt`，因此基础 `docker-compose.yml` 中的 `no-new-privileges` 仍然有效。
+
 > **安全提示：** 挂载 Docker socket 会赋予 GoClaw 容器对宿主机 Docker daemon 的控制权。仅在你信任 GoClaw 进程本身的环境中使用 sandbox 模式。
 
 ## 示例
-
-### 仅对子 agent 沙箱化，不对主 agent
-
-```bash
-GOCLAW_SANDBOX_MODE=non-main
-```
-
-`main` 和 `default` agent 在宿主机运行命令，其他所有 agent（子 agent、专用 worker）被沙箱化。
 
 ### 只读工作空间加自定义设置命令
 
@@ -211,7 +206,9 @@ GOCLAW_SANDBOX_MODE=non-main
       "sandbox": {
         "mode": "all",
         "workspace_access": "ro",
-        "setup_command": "pip install -q pandas numpy",
+        "network_enabled": true,
+        "read_only_root": false,
+        "setup_command": "pip install -q --break-system-packages pandas numpy",
         "memory_mb": 1024,
         "timeout_sec": 120
       }
@@ -221,6 +218,8 @@ GOCLAW_SANDBOX_MODE=non-main
 ```
 
 `setup_command` 在容器创建后运行一次，预装依赖，后续每次 `exec` 都可使用。
+
+安装软件包需要 `network_enabled: true` 和 `read_only_root: false`：默认情况下容器没有网络，也无法写入其文件系统。这两项设置同样作用于 agent 自己的命令，因此若要保持默认隔离，请将软件包构建到自定义镜像中并改为设置 `image`。`GOCLAW_SANDBOX_*` 环境变量会覆盖 `config.json`，因此使用 compose overlay 时还需在其中设置 `GOCLAW_SANDBOX_NETWORK=true`。`setup_command` 失败时仅记录日志（`sandbox setup command failed`），容器仍会被使用。
 
 ### 检查活跃的 sandbox 容器
 
@@ -237,8 +236,8 @@ docker ps --filter "label=goclaw.sandbox=true"
 | 日志中出现 `docker not available` | Docker daemon 未运行或 socket 未挂载 | 启动 Docker；确保 socket 在 compose 中挂载 |
 | 命令因 sandbox 错误失败 | 执行时 Docker 不可用 | 启动 Docker；确保 socket 已挂载；sandbox 模式不回退到宿主机 |
 | 容器创建时 `docker run failed` | 镜像未找到或权限不足 | 构建 sandbox 镜像；检查 `DOCKER_GID` |
-| 输出在 1 MB 处被截断 | 命令产生了非常大的输出 | 增大 `max_output_bytes` 或将输出管道到文件 |
-| 会话结束后容器未清理 | 清理器未运行或 `idle_hours` 过高 | 降低 `idle_hours`；检查日志中的 `sandbox pruning started` |
+| 输出被截断 | 命令输出超过 30,000 个字符，即 `exec` 工具自身的限制 | 将输出写入文件并分段读取；增大 `max_output_bytes` 不会让 agent 获得更多输出 |
+| 会话结束后容器未清理 | 容器在会话结束后继续存在，直到被清理 | 降低 `idle_hours`；检查日志中的 `sandbox pruning started` |
 | 容器内写入失败 | `workspace_access: ro` 或 `read_only_root: true` 且无 tmpfs | 切换到 `rw` 或为目标路径添加 tmpfs 挂载 |
 
 ## Team-Root 工作区边界
@@ -257,7 +256,7 @@ docker ps --filter "label=goclaw.sandbox=true"
 
 ## 下一步
 
-- [自定义工具](/custom-tools) — 定义同样受益于 sandbox 隔离的 shell 工具
+- [自定义工具](/custom-tools) — 通过 MCP 服务器、skill 和 CLI 凭据扩展 agent
 - [Exec 审批](/exec-approval) — 在任何命令运行前要求人工审批，无论是否沙箱化
 - [定时任务与 Cron](/scheduling-cron) — 按计划运行沙箱化的 agent 轮次
 

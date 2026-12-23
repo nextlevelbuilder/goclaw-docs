@@ -204,39 +204,30 @@ In addition to the approval flow, GoClaw applies **deny groups** — named sets 
 | `process_control` | Process Manipulation | `kill -9`, `killall`, `pkill` |
 | `env_dump` | Environment Variable Dumping | `printenv`, `env \| ...`, reading `GOCLAW_` secrets |
 
+`package_install` works differently from the other groups: a blocked install command is not rejected outright but creates an approval request, even when `ask` is `"off"`. If you approve it, it goes on to the normal `security` and `ask` check; if you reject it or do not answer within 2 minutes, it is denied.
+
 ### Per-Agent Deny Group Overrides
 
-Each agent can selectively enable or disable specific deny groups via `shell_deny_groups` in its config. This is a `map[string]bool` where `true` means deny (block) and `false` means allow (unblock).
+Each agent can selectively enable or disable specific deny groups via `shell_deny_groups`. This setting is stored on the agent, not in `config.json`: change it through the agents API (`PUT /v1/agents/{id}`, where `{id}` is the agent's UUID, or `agents.update` over WebSocket). It is a `map[string]bool` where `true` means deny (block) and `false` means allow (unblock).
 
 All groups default to `true` (denied). Explicitly set a group to `false` to allow those commands for a specific agent.
 
-**Example: allow package installs but keep everything else blocked**
+**Example: allow package installs without approval but keep everything else blocked**
 
-```json
-{
-  "agents": {
-    "my-agent": {
-      "shell_deny_groups": {
-        "package_install": false
-      }
-    }
-  }
-}
+```bash
+curl -X PUT http://localhost:18790/v1/agents/{id} \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"shell_deny_groups": {"package_install": false}}'
 ```
 
 **Example: allow SSH/tunneling for a DevOps agent, but block crypto mining**
 
-```json
-{
-  "agents": {
-    "devops-agent": {
-      "shell_deny_groups": {
-        "network_recon": false,
-        "crypto_mining": true
-      }
-    }
-  }
-}
+```bash
+curl -X PUT http://localhost:18790/v1/agents/{id} \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"shell_deny_groups": {"network_recon": false, "crypto_mining": true}}'
 ```
 
 Deny groups and the exec approval flow operate independently — a command can pass the deny-group check but still be held for human approval based on your `ask` mode setting.
@@ -258,7 +249,7 @@ GoClaw blocks shell access to its internal `.goclaw/` data directory. The **GoCl
 | No approval prompt appears | `ask` is `"off"` (default) | Set `ask` to `"on-miss"` or `"always"` |
 | Command denied with no prompt | `security = "allowlist"`, command not in allowlist, `ask = "off"` | Add to `allowlist` or change `ask` to `"on-miss"` |
 | Approval request timed out | Operator didn't respond within 2 minutes | Command is auto-denied; agent may retry or ask you to re-run |
-| `exec approval is not enabled` | No `execApproval` block in config, method called anyway | Add `tools.execApproval` section to config |
+| Package install waits for approval although `ask` is `"off"` | `package_install` commands always ask while the group is denied | Approve or deny the request, or set `package_install` to `false` for that agent |
 | `id is required` error | Calling approve/deny without passing the approval `id` | Include `"id": "exec-N"` in params (from the list response) |
 
 ---
@@ -266,7 +257,7 @@ GoClaw blocks shell access to its internal `.goclaw/` data directory. The **GoCl
 ## What's Next
 
 - [Sandbox](/sandbox) — run exec commands inside an isolated Docker container
-- [Custom Tools](/custom-tools) — define tools backed by shell commands
+- [Custom Tools](/custom-tools) — extend agents with MCP servers, skills, and CLI credentials
 - [Security Hardening](/deploy-security) — full five-layer security overview
 
 <!-- goclaw-source: fabe86b3 | updated: 2026-06-30 -->

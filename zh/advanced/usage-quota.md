@@ -123,14 +123,14 @@ timeseries 端点通过直接查询实时 traces 来填补当前未完整小时�
 
 | 版本字段 | Lite 默认值 | Standard 默认值 | 描述 |
 |---|---|---|---|
-| `MaxSubagentConcurrent` | 2 | 无限制（0） | 每个 tenant 并行运行的最大子 agent 数 |
+| `MaxSubagentConcurrent` | 2 | 使用配置默认值（0） | 每个 tenant 并行运行的最大子 agent 数 |
 | `MaxSubagentDepth` | 1 | 使用配置默认值 | 最大嵌套深度（1 = 子 agent 不能再启动子 agent） |
 
-值为 `0` 表示无限制。Lite 版本是受限预设；Standard 版本不设并发上限。
+值为 `0` 表示该版本自身不附加上限；`agents.defaults.subagents` 中的限制仍然适用。其默认值为每个 tenant `maxConcurrent` 20、`maxSpawnDepth` 1、`maxChildrenPerAgent` 5，因此默认情况下，两个版本中的子 agent 都不能再启动自己的子 agent。
 
-当某次 spawn 请求超出 `MaxSubagentConcurrent` 时，GoClaw 拒绝该 spawn 并向父 agent 返回错误。当 `MaxSubagentDepth` 被超出时，通过 `team_tasks` 进行的嵌套委托将被阻止（`SubagentDenyAlways`）。
+当某次 spawn 请求超出并发限制时，GoClaw 拒绝该 spawn 并向父 agent 返回错误。处于最大深度的子 agent 不再拥有 `spawn` 工具，超出该深度的 spawn 尝试会返回 `spawn depth limit reached`。`team_tasks` 在任何深度都不对子 agent 开放（`SubagentDenyAlways`）。
 
-这些限制是版本级别的——适用于该 GoClaw 实例上的每个 tenant，与每 agent 的预算设置无关。
+版本上限适用于该 GoClaw 实例上的每个 tenant，与每 agent 的预算设置无关。
 
 ---
 
@@ -169,7 +169,7 @@ timeseries 端点通过直接查询实时 traces 来填补当前未完整小时�
 | 字段 | Key 格式 | 描述 |
 |-------|-----------|-------------|
 | `default` | — | 不匹配更具体规则的任何用户的回退 |
-| `channels` | Channel 名称，如 `"telegram"` | 适用于该 channel 上的所有用户 |
+| `channels` | Channel 实例名称，如 `"telegram"` | 适用于该 channel 上的所有用户 |
 | `providers` | Provider 名称，如 `"anthropic"` | 使用该 LLM provider 时适用 |
 | `groups` | 用户/群组 ID，如 `"group:telegram:-100123"` | 每用户或每群组覆盖 |
 
@@ -178,7 +178,7 @@ timeseries 端点通过直接查询实时 traces 来填补当前未完整小时�
 channel 层在将消息分发给 agent 前检查配额。如果用户超出限制，agent 永远不会运行，用户收到错误消息。响应包含超出的窗口和当前计数：
 
 ```
-Quota exceeded: 10/10 requests this hour. Try again later.
+⚠️ Hourly request limit reached (10/10). Please try again later.
 ```
 
 ### `quota.usage` — Dashboard 视图
@@ -231,7 +231,7 @@ Quota exceeded: 10/10 requests this hour. Try again later.
 | `tenant_id` | 始终设置 —— 每条策略属于一个租户 |
 | `agent_id` | 限制单个 agent（未设置 = 租户内所有 agent） |
 | `provider_id` | 限制单个已配置的 LLM provider 记录 |
-| `provider_type` | 限制一个 provider 系列，如 `anthropic`、`openai` |
+| `provider_type` | 限制一种 provider 类型。必须与 provider 的 `provider_type` 完全一致，如 `anthropic_native`、`openai_compat` |
 | `model_id` | 限制单个模型，如 `claude-sonnet-4-5` |
 
 **窗口类型**（`window`）：`hour`、`day`、`week` 或 `month`。窗口对齐到 UTC 日历边界 —— `day` 从 00:00 UTC 开始，`week` 从周一开始，`month` 从 1 号开始。
@@ -286,9 +286,9 @@ Quota exceeded: 10/10 requests this hour. Try again later.
 
 ### 决策追踪
 
-每个上限决策记录在两处：
+上限决策记录在两处：
 
-- **`usage_cap_events`** —— 一个仅追加（append-only）的审计日志，记录 `allow` / `block` / `skip` 决策，含策略、预留 key、估算/实际 token 和成本，以及原因。可通过 events 端点查询。
+- **`usage_cap_events`** —— 一个仅追加（append-only）的审计日志，记录 `block` 决策以及针对豁免 provider 的 `skip` 决策（原因为 `provider_not_billable_api`），含策略、预留 key、估算 token 和成本，以及原因。被允许的调用不会记录在此。可通过 events 端点查询。
 - **Trace 元数据** —— 每个 agent trace 携带一个 `usage_caps` 块，列出决策、匹配的策略 ID、预留 key，以及每次 LLM 尝试的估算与实际 token/成本，使你能在 trace 的其余部分内联看到上限行为。
 
 ### REST 端点
@@ -309,7 +309,7 @@ Quota exceeded: 10/10 requests this hour. Try again later.
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/usage-caps/policies" \
+  "http://localhost:18790/v1/usage-caps/policies" \
   -d '{
     "agent_id": "11111111-1111-1111-1111-111111111111",
     "window": "day",
@@ -322,9 +322,9 @@ curl -X POST -H "Authorization: Bearer your-token" \
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/usage-caps/policies" \
+  "http://localhost:18790/v1/usage-caps/policies" \
   -d '{
-    "provider_type": "anthropic",
+    "provider_type": "anthropic_native",
     "window": "month",
     "max_cost_usd": 20.00
   }'
@@ -334,7 +334,7 @@ curl -X POST -H "Authorization: Bearer your-token" \
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage-caps/utilization"
+  "http://localhost:18790/v1/usage-caps/utilization"
 ```
 
 模型定价（为成本上限背后的成本计算提供数据）通过一组独立的端点配置 —— 参见 [成本追踪 → 模型定价](/cost-tracking)。
@@ -370,7 +370,7 @@ WHERE parent_trace_id IS NULL AND user_id IS NOT NULL;
 | `quota.usage` 返回 `enabled: false` | `quota.enabled` 未在 config 中设为 `true` | 在 `gateway.quota` 中设置 `"enabled": true` |
 | 用量较低但用户仍触发配额 | 缓存 TTL 为 60 秒 — 计数最多滞后 1 分钟 | 预期行为；乐观增量缓解了快速突发 |
 | 即使有活动 `requestsToday` 仍为 0 | 未写入 trace — 追踪可能已禁用 | 确保 PostgreSQL 已连接且 `GOCLAW_POSTGRES_DSN` 已设置 |
-| 某 channel 未执行配额 | config 中的 channel 名称与实际 channel key 不匹配 | 使用精确 channel 名称：`telegram`、`discord`、`feishu`、`zalo`、`whatsapp` |
+| 某 channel 未执行配额 | config 中的 channel 名称与 channel 实例名称不匹配 | 使用 Dashboard 中显示的精确实例名称。在 `config.json` 中配置的 channel 以其类型命名，如 `telegram`、`discord`、`feishu`、`whatsapp` |
 | 子 agent 消息计入用户配额 | 不应该 — 只有顶层 trace 才计入 | 验证 `parent_trace_id IS NULL` 过滤；检查 agent 是否通过 subagent 工具委托 |
 
 ---

@@ -53,6 +53,7 @@ Add a `model_pricing` map inside the `telemetry` block in `config.json`. Keys ar
 | `output_per_million` | Yes | USD per 1M completion tokens |
 | `cache_read_per_million` | No | USD per 1M cache-read tokens (Anthropic prompt caching) |
 | `cache_create_per_million` | No | USD per 1M cache-creation tokens (Anthropic prompt caching) |
+| `reasoning_per_million` | No | USD per 1M reasoning/thinking tokens. When unset, they are priced at the output rate |
 
 ---
 
@@ -66,6 +67,8 @@ cost = (prompt_tokens × input_per_million / 1_000_000)
      + (cache_read_tokens × cache_read_per_million / 1_000_000)   // if > 0
      + (cache_creation_tokens × cache_create_per_million / 1_000_000)  // if > 0
 ```
+
+When `reasoning_per_million` is set, thinking tokens are taken out of `completion_tokens` and priced at that rate instead of the output rate.
 
 Token counts come directly from the provider's API response. Cost is recorded on the LLM call span and rolled up to the trace level. Tools that make internal LLM calls (e.g., `read_image`, `read_document`) also have their costs tracked separately on their own spans.
 
@@ -81,7 +84,7 @@ Cost is included in the standard usage endpoints. All endpoints require `Authori
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/summary?period=30d"
+  "http://localhost:18790/v1/usage/summary?period=30d"
 ```
 
 ```json
@@ -111,21 +114,21 @@ curl -H "Authorization: Bearer your-token" \
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/breakdown?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=model"
+  "http://localhost:18790/v1/usage/breakdown?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=model"
 ```
 
 ```json
 {
   "rows": [
     {
-      "group": "claude-sonnet-4-5",
+      "key": "claude-sonnet-4-5",
       "input_tokens": 6100000,
       "output_tokens": 1400000,
       "total_cost": 35.10,
       "request_count": 820
     },
     {
-      "group": "gpt-4o",
+      "key": "gpt-4o",
       "input_tokens": 2320000,
       "output_tokens": 580000,
       "total_cost": 7.21,
@@ -141,7 +144,7 @@ curl -H "Authorization: Bearer your-token" \
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/timeseries?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=hour"
+  "http://localhost:18790/v1/usage/timeseries?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=hour"
 ```
 
 ```json
@@ -205,18 +208,18 @@ As of v3 (#600), token costs are accumulated per sub-agent and included in annou
 
 - Each spawned sub-agent accumulates its own `input_tokens` and `output_tokens` independently
 - When a sub-agent completes, its token totals are included in the announce message sent to the parent agent's LLM context
-- Token costs are persisted to the `subagent_tasks` table (migration 000034) for billing and observability queries
-- Sub-agent token costs roll up to the parent trace's cost via the existing trace span hierarchy
+- Token counts are persisted to the `subagent_tasks` table (migration 000034) for billing and observability queries
+- Sub-agent LLM spans are recorded in the parent agent's trace with their token counts, but without a dollar cost
 
-Sub-agent costs appear in the same REST endpoints (`/v1/usage/timeseries`, `/v1/usage/breakdown`) under the sub-agent's own `agent_id`. To see the total cost of a multi-agent workflow, sum costs across all `agent_id` values that share the same root trace.
+Sub-agent tokens appear in the same REST endpoints (`/v1/usage/timeseries`, `/v1/usage/breakdown`) under the parent agent's `agent_id`. Their dollar cost is not part of `cost` or `total_cost`; to estimate it, multiply the token counts in `subagent_tasks` by your model's rates.
 
 ---
 
 ## Monthly Budget Enforcement
 
-You can cap an agent's monthly spend by setting `budget_monthly_cents` on the agent record. When set, GoClaw queries the current month's accumulated cost before each run and blocks execution if the budget is exceeded.
+You can cap an agent's monthly spend by setting `budget_monthly_cents` on the agent record. When set through the agents API or dashboard, GoClaw mirrors it into the [AI Budget Usage Caps](/usage-quota) system as a managed `month`-window cost-cap policy, and blocks LLM calls that would exceed it. Leaving the value unset or setting it to `0` means no limit. This needs PostgreSQL; the SQLite build does not enforce budgets.
 
-Set via the agents API or directly in the `agents` table:
+Set via the agents API:
 
 ```json
 {
@@ -224,15 +227,15 @@ Set via the agents API or directly in the `agents` table:
 }
 ```
 
-This example sets a $5.00/month limit. When the agent hits the limit, it returns an error:
+This example sets a $5.00/month limit. When an LLM call would push the agent over the limit, the call fails with this error:
 
 ```
-monthly budget exceeded ($5.02 / $5.00)
+usage cap exceeded
 ```
 
-The check runs once per request, before any LLM calls. Sub-agent delegations run under their own agent records with their own budgets.
+The check runs before every billable LLM call. Providers that are exempt from usage caps, such as ChatGPT OAuth, Claude CLI, and Ollama, are not checked. Sub-agents started with `spawn` count against the parent agent's budget; agents reached through `delegate` run under their own agent records with their own budgets.
 
-> The agent's `budget_monthly_cents` is also mirrored into the [AI Budget Usage Caps](/usage-quota) system as a managed `month`-window cost-cap policy, so the same limit is enforced there too.
+> A budget needs a price for each model the agent uses, taken from the pricing catalog or an override (see Model Pricing below), not from `telemetry.model_pricing`. If neither has a price for the model, every billable call of that agent is blocked with reason `pricing_unknown`. Sync the OpenRouter catalog or add an override before you set a budget.
 
 ---
 
@@ -246,7 +249,7 @@ GoClaw can pull a full model price list from [OpenRouter](https://openrouter.ai)
 
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/sync-openrouter"
+  "http://localhost:18790/v1/model-pricing/sync-openrouter"
 ```
 
 This endpoint requires **master scope** (it updates the shared global catalog). The catalog is upserted by `model_id`, so re-running the sync refreshes prices in place.
@@ -258,24 +261,24 @@ When you want different prices for a specific tenant + provider + model (e.g. a 
 ```bash
 # List the synced catalog (optionally filter by model)
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing?model=claude-sonnet-4-5"
+  "http://localhost:18790/v1/model-pricing?model=claude-sonnet-4-5"
 
 # Set a tenant override
 curl -X PUT -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/model-pricing/overrides" \
+  "http://localhost:18790/v1/model-pricing/overrides" \
   -d '{
     "provider_id": "22222222-2222-2222-2222-222222222222",
-    "provider_type": "anthropic",
+    "provider_type": "anthropic_native",
     "model_id": "claude-sonnet-4-5",
     "pricing": { "input": "0.000003", "output": "0.000015" }
   }'
 
 # List / delete overrides
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/overrides"
+  "http://localhost:18790/v1/model-pricing/overrides"
 curl -X DELETE -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/overrides/{id}"
+  "http://localhost:18790/v1/model-pricing/overrides/{id}"
 ```
 
 | Method & path | Scope | Description |
@@ -303,9 +306,10 @@ If neither is found, a cost-capped call is blocked with reason `pricing_unknown`
 |---------|-------|-----|
 | `cost` is always `0` in API responses | `model_pricing` not configured | Add pricing under `telemetry.model_pricing` in `config.json` |
 | Cost recorded for some models only | Key mismatch in pricing map | Use exact `"provider/model"` key (e.g., `"anthropic/claude-sonnet-4-5"`) or bare model name |
-| Budget check blocks all runs | Monthly cost already exceeds `budget_monthly_cents` | Increase the budget or reset it; costs reset automatically at month rollover |
+| Budget blocks all runs with `usage cap exceeded` | This month's usage has reached `budget_monthly_cents` | Increase or remove the budget; the window resets at the start of each UTC month |
+| Budget blocks all runs with `usage pricing unknown` | No price for the model in the pricing catalog or overrides | Run `POST /v1/model-pricing/sync-openrouter` or add an override |
 | Timeseries/breakdown returns empty | `from`/`to` missing or outside snapshot range | Snapshots are hourly; data older than retention period may be pruned |
-| `costToday` in `quota.usage` is stale | Snapshots are pre-aggregated hourly | The current incomplete hour is gap-filled live from traces |
+| `costToday` in `quota.usage` differs from the usage endpoints | `quota.usage` sums today's traces live from 00:00 UTC, while the usage endpoints read hourly snapshots (only `timeseries` adds the current hour live) | Expected; compare the same time range, in UTC |
 
 ---
 

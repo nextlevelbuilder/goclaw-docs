@@ -206,39 +206,30 @@ Agent goroutine 阻塞直到你响应。如果 2 分钟内无响应，请求自�
 | `process_control` | 进程操控 | `kill -9`、`killall`、`pkill` |
 | `env_dump` | 环境变量转储 | `printenv`、`env \| ...`、读取 `GOCLAW_` 密钥 |
 
+`package_install` 与其他组的处理方式不同：被拦截的安装命令不会直接被拒绝，而是创建一个审批请求，即使 `ask` 为 `"off"` 也是如此。如果你批准，命令会继续进入常规的 `security` 和 `ask` 检查；如果你拒绝或在 2 分钟内未响应，命令将被拒绝。
+
 ### 按 Agent 覆盖拒绝组
 
-每个 agent 可以通过其配置中的 `shell_deny_groups` 选择性地启用或禁用特定拒绝组。这是一个 `map[string]bool`，其中 `true` 表示拒绝（阻止），`false` 表示允许（放行）。
+每个 agent 可以通过 `shell_deny_groups` 选择性地启用或禁用特定拒绝组。此设置存储在 agent 上，而不在 `config.json` 中：通过 agents API 修改（`PUT /v1/agents/{id}`，其中 `{id}` 是 agent 的 UUID，或通过 WebSocket 的 `agents.update`）。这是一个 `map[string]bool`，其中 `true` 表示拒绝（阻止），`false` 表示允许（放行）。
 
 所有组默认为 `true`（被拒绝）。显式将某组设为 `false` 以允许该 agent 执行对应命令。
 
-**示例：允许安装包，但保持其他所有组阻止**
+**示例：允许无需审批安装包，但保持其他所有组阻止**
 
-```json
-{
-  "agents": {
-    "my-agent": {
-      "shell_deny_groups": {
-        "package_install": false
-      }
-    }
-  }
-}
+```bash
+curl -X PUT http://localhost:18790/v1/agents/{id} \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"shell_deny_groups": {"package_install": false}}'
 ```
 
 **示例：为 DevOps agent 允许 SSH/隧道，但阻止挖矿**
 
-```json
-{
-  "agents": {
-    "devops-agent": {
-      "shell_deny_groups": {
-        "network_recon": false,
-        "crypto_mining": true
-      }
-    }
-  }
-}
+```bash
+curl -X PUT http://localhost:18790/v1/agents/{id} \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"shell_deny_groups": {"network_recon": false, "crypto_mining": true}}'
 ```
 
 拒绝组与 exec 审批流程独立运作——命令可以通过拒绝组检查，但仍会根据你的 `ask` 模式设置被暂停等待人工审批。
@@ -260,7 +251,7 @@ GoClaw 阻止 shell 访问其内部 `.goclaw/` 数据目录。**GoClaw 托管的
 | 未出现审批提示 | `ask` 为 `"off"`（默认） | 将 `ask` 设为 `"on-miss"` 或 `"always"` |
 | 命令无提示被拒绝 | `security = "allowlist"`，命令不在允许列表，`ask = "off"` | 添加到 `allowlist` 或将 `ask` 改为 `"on-miss"` |
 | 审批请求超时 | 操作员 2 分钟内未响应 | 命令自动拒绝；agent 可能重试或请你重新运行 |
-| `exec approval is not enabled` | config 中无 `execApproval` 块但方法被调用 | 在 config 中添加 `tools.execApproval` 章节 |
+| `ask` 为 `"off"` 但包安装仍等待审批 | 只要该组处于拒绝状态，`package_install` 命令就始终需要审批 | 批准或拒绝该请求，或为该 agent 将 `package_install` 设为 `false` |
 | `id is required` 错误 | 调用 approve/deny 时未传入审批 `id` | 在 params 中包含 `"id": "exec-N"`（来自 list 响应） |
 
 ---
@@ -268,7 +259,7 @@ GoClaw 阻止 shell 访问其内部 `.goclaw/` 数据目录。**GoClaw 托管的
 ## 下一步
 
 - [Sandbox](/sandbox) — 在隔离的 Docker 容器中运行 exec 命令
-- [自定义工具](/custom-tools) — 定义由 shell 命令支持的工具
+- [自定义工具](/custom-tools) — 通过 MCP 服务器、skill 和 CLI 凭据扩展 agent
 - [安全加固](/deploy-security) — 完整的五层安全概览
 
 <!-- goclaw-source: fabe86b3 | 更新: 2026-06-30 -->

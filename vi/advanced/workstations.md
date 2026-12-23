@@ -2,25 +2,26 @@
 
 # Workstations
 
-> Chạy command của agent trên máy từ xa qua SSH hoặc Docker, với allowlist riêng cho từng workstation và audit đầy đủ.
+> Chạy command của agent trên máy từ xa qua SSH, với allowlist riêng cho từng workstation và audit đầy đủ.
 
 ## Tổng quan
 
 **Workstation** là một target thực thi từ xa được đăng ký trong GoClaw. Khi agent gọi tool có sẵn `workstation_exec`, gateway mở session tới workstation đã link, chạy command, stream stdout/stderr về dưới dạng event-bus chunks, và ghi một row vào log activity.
 
-Workstation tenant-scoped và chỉ có ở Standard edition. Hai backend được hỗ trợ:
+Workstation tenant-scoped và chỉ có ở Standard edition. Một loại backend được hỗ trợ:
 
 | Backend | `backendType` | Transport | Ghi chú |
 |---------|---------------|-----------|---------|
 | SSH | `ssh` | OpenSSH client + session pool | Inline PEM private key hoặc password. TOFU host-key fingerprint |
-| Docker | `docker` | Docker engine API | Image + tên container; phù hợp cho sandbox tạm thời |
+
+API cũng chấp nhận `backendType: "docker"`, nhưng không có Docker backend nào khả dụng: row vẫn được tạo, và mọi command trên đó đều thất bại với `backend not registered: docker`.
 
 Connection pool dùng chung trong từng workstation, nên các lần gọi `workstation_exec` lặp lại sẽ tái sử dụng SSH client đang ấm thay vì handshake lại TCP+TLS mỗi lần.
 
 ## Lifecycle
 
 1. **Tạo** workstation — POST `/v1/workstations` với `workstationKey`, `name`, `backendType`, và `metadata`.
-2. **Test** connection — `POST /v1/workstations/{id}/test`. SSH backend sẽ dial, chạy `echo ok`, và tear down trong vòng 5 giây.
+2. **Test** connection — cho agent đã link chạy `echo ok` qua `workstation_exec` sau khi hoàn tất bước 3 và 4. Endpoint `/test` chưa được implement và trả về `501`.
 3. **Seed allowlist** — diễn ra tự động khi create. Xem [Permission model](#permission-model).
 4. **Link agent** — qua WebSocket: `workstations.linkAgent` với `{agentId, workstationId, isDefault}`.
 5. **Sử dụng** — agent gọi tool `workstation_exec`. Mỗi call đều đi qua permission checker và được ghi vào `workstation_activity`.
@@ -38,7 +39,7 @@ Mọi endpoint HTTP đều yêu cầu gateway token tenant-admin (`Authorization
 | `GET` | `/v1/workstations/{id}` | Lấy chi tiết (sanitized view) |
 | `PUT` | `/v1/workstations/{id}` | Update từng phần |
 | `DELETE` | `/v1/workstations/{id}` | Xoá hẳn (tenant-scoped) |
-| `POST` | `/v1/workstations/{id}/test` | Health-check backend |
+| `POST` | `/v1/workstations/{id}/test` | Chưa được implement; trả về `501` |
 | `GET` | `/v1/workstations/{id}/permissions` | Liệt kê pattern allowlist |
 | `POST` | `/v1/workstations/{id}/permissions` | Thêm pattern (mặc định enabled) |
 | `DELETE` | `/v1/workstations/{id}/permissions/{permId}` | Xoá pattern |
@@ -100,6 +101,8 @@ Response (201 Created) trả về **sanitized view** — private key và passwor
 | `connectTimeoutSec` | không | Override timeout dial mặc định 10s |
 
 ### Docker metadata
+
+Các field này được validate khi tạo row `docker`, nhưng chưa thể chạy command trên đó (xem [Tổng quan](#tổng-quan)).
 
 | Field | Bắt buộc | Ghi chú |
 |-------|----------|---------|
@@ -222,6 +225,7 @@ curl ".../v1/workstations/<id>/activity?limit=200" \
 | Triệu chứng | Nguyên nhân | Cách khắc phục |
 |-------------|-------------|----------------|
 | `501 not implemented` từ `/test` | Test connection còn là stub | Validate bằng một call `echo` exec nhỏ |
+| `backend not registered: docker` | Chỉ có backend `ssh` khả dụng | Tạo lại workstation với `backendType: "ssh"` |
 | `invalid slug: workstationKey` | Key có chữ hoa, dấu gạch dưới, hoặc dài >100 | Dùng kebab-case ASCII, ví dụ `build-vm-west` |
 | `invalid metadata shape: ssh: privateKey or password is required` | Credential rỗng | Cung cấp inline PEM hoặc password |
 | Row `deny` với `binary 'curl' not allowed` | Allowlist chưa có binary | Thêm pattern qua `POST /v1/workstations/{id}/permissions` |

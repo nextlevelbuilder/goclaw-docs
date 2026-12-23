@@ -6,25 +6,22 @@
 
 ## 概述
 
-GoClaw 为 OpenAI/Codex provider 支持 OAuth 2.0 PKCE 认证。这让你可以无需付费 API key，通过浏览器中的 OpenAI 账号认证来使用 ChatGPT（`openai-codex` provider）。Token 安全存储在数据库中，并在过期前自动刷新。
+GoClaw 为 OpenAI/Codex provider 支持 OAuth 2.0 PKCE 认证。这让你可以无需付费 API key，通过浏览器中的 OpenAI 账号认证来使用 ChatGPT（`chatgpt_oauth` provider 类型，默认名称为 `openai-codex`）。Token 安全存储在数据库中，并在过期前自动刷新。
 
-此流程与标准 API key provider 不同 — 仅在你想使用 `openai-codex` provider 类型时才需要。
+此流程与标准 API key provider 不同 — 仅在你想使用 `chatgpt_oauth` provider 类型时才需要。
 
 ---
 
 ## OAuth Provider 路由（v3）
 
-GoClaw 支持将 OAuth token 路由到 OpenAI/Codex 之外的多种 provider 类型。在 v3 中，`media` provider 类型涵盖使用 OAuth 或 session token（而非普通 API key）的服务，如 **Suno**（AI 音乐）和 **DashScope**（阿里媒体生成）。
+浏览器 OAuth 流程只适用于一种 provider 类型：`chatgpt_oauth`（通过 Responses API 的 ChatGPT）。你可以连接多个 ChatGPT 账号，每个账号以不同的 provider 名称（alias）在 `llm_providers` 中各存一行。`openai-codex` 是默认 alias。
 
-### Media Provider 类型
+| 账号 | 端点 |
+|---------|-----------|
+| 默认（`openai-codex`） | `/v1/auth/openai/...` 或 `/v1/auth/chatgpt/openai-codex/...` |
+| 其他任意 alias | `/v1/auth/chatgpt/{provider}/...` |
 
-| Provider 类型 | 服务 | 认证方式 |
-|---------------|----------|-------------|
-| `openai-codex` | 通过 Responses API 的 ChatGPT | OAuth 2.0 PKCE |
-| `suno` | Suno AI 音乐生成 | Session token |
-| `dashscope` | 阿里 DashScope（OAuth 方式时） | OAuth 或 API key |
-
-Media provider 类型以适当的 `provider_type` 值注册在 `llm_providers` 表中。网关在请求时根据 `provider_type` 解析正确的 token 来源和刷新逻辑。
+网关根据 provider 名称解析每个账号的 token 来源和刷新逻辑。如果该名称已属于其他类型的 provider，OAuth 端点返回 `409`。
 
 ---
 
@@ -84,26 +81,29 @@ flowchart TD
 已认证时的输出：
 
 ```
-OpenAI OAuth: active (provider: openai-codex)
-Use model prefix 'openai-codex/' in agent config (e.g. openai-codex/gpt-4o).
+ChatGPT OAuth account: active (alias: openai-codex)
+Use model prefix 'openai-codex/' in agent config (e.g. openai-codex/gpt-5.5).
 ```
 
 未认证时的输出：
 
 ```
-No OAuth tokens found.
-Use the web UI to authenticate with ChatGPT OAuth.
+No ChatGPT OAuth tokens found for alias 'openai-codex'.
+Use the web UI to authenticate this ChatGPT OAuth account.
 ```
 
-此命令访问运行中网关的 `GET /v1/auth/openai/status`。网关 URL 从环境变量解析：
+要检查其他账号，传入其 alias：`./goclaw auth status my-chatgpt`。
+
+此命令访问运行中网关的 `GET /v1/auth/chatgpt/{provider}/status`。网关 URL 优先取自 `--server` 标志（如已设置），其次是环境变量，最后是配置文件中的 `gateway.host` 和 `gateway.port`：
 
 | 变量 | 默认值 |
 |----------|---------|
-| `GOCLAW_GATEWAY_URL` | —（覆盖 host+port） |
+| `GOCLAW_SERVER` | —（覆盖 host+port） |
+| `GOCLAW_GATEWAY_URL` | —（覆盖 host+port，未设置 `GOCLAW_SERVER` 时使用） |
 | `GOCLAW_HOST` | `127.0.0.1` |
-| `GOCLAW_PORT` | `3577` |
+| `GOCLAW_PORT` | `18790` |
 
-如果网关要求 token，设置 `GOCLAW_TOKEN` 以认证 CLI 请求。
+CLI 依次使用 `--token` 标志、`GOCLAW_GATEWAY_TOKEN`、配置文件中的 `gateway.token` 进行认证。
 
 ### 登出
 
@@ -111,19 +111,21 @@ Use the web UI to authenticate with ChatGPT OAuth.
 ./goclaw auth logout
 # 或明确指定：
 ./goclaw auth logout openai
+# 其他账号，按 alias 指定：
+./goclaw auth logout my-chatgpt
 ```
 
-这会调用 `POST /v1/auth/openai/logout`，执行：
+不带参数或参数为 `openai` 时，alias 为 `openai-codex`。这会调用 `POST /v1/auth/chatgpt/{provider}/logout`，执行：
 
-1. 从 `llm_providers` 中删除 `openai-codex` provider 行
-2. 从 `config_secrets` 中删除 refresh token
-3. 从内存注册表中注销 `openai-codex` provider
+1. 从 `llm_providers` 中删除该账号的 provider 行
+2. 从 `config_secrets` 中删除其 refresh token
+3. 从内存注册表中注销该 provider
 
 ---
 
 ## 网关 OAuth 端点
 
-所有端点需要 `Authorization: Bearer <GOCLAW_TOKEN>`。
+所有端点需要 admin 角色：发送 `Authorization: Bearer <token>`，使用网关 token 或具有 `operator.admin` 的 API key。以下路径作用于默认的 `openai-codex` 账号；对于其他账号，将 `/v1/auth/openai/` 替换为 `/v1/auth/chatgpt/{provider}/`。
 
 | 方法 | 路径 | 描述 |
 |--------|------|-------------|
@@ -141,7 +143,7 @@ GoClaw 将 OAuth token 存储在两张表中：
 | 存储位置 | 存储内容 |
 |---------|---------------|
 | `llm_providers` | Access token（作为 `api_key`）、`settings` JSONB 中的过期时间戳 |
-| `config_secrets` | Refresh token，键为 `oauth.openai-codex.refresh_token` |
+| `config_secrets` | Refresh token，键为 `oauth.openai-codex.refresh_token`（其他账号：`oauth.<name>.refresh_token`） |
 
 `DBTokenSource` 处理完整生命周期：
 
@@ -162,18 +164,17 @@ openid profile email offline_access api.connectors.read api.connectors.invoke
 
 ## 在 Agent 配置中使用 Provider
 
-认证后，使用 `openai-codex/` 前缀引用 provider：
+认证后，在 agent 上设置 provider 名称和 model，例如在 `POST /v1/agents` 的请求体中：
 
 ```json
 {
-  "agent": {
-    "key": "my-agent",
-    "provider": "openai-codex/gpt-4o"
-  }
+  "agent_key": "my-agent",
+  "provider": "openai-codex",
+  "model": "gpt-5.5"
 }
 ```
 
-`openai-codex` provider 名称是固定的 — 对应 oauth 包中的 `DefaultProviderName` 常量。
+`openai-codex` 是默认 alias。如果你以其他名称连接了账号，则将该名称用作 `provider`。两个字段要分开填写：不要在 model 前加上 provider 名称，即使 `auth status` 的输出提示这样做。
 
 ---
 
@@ -199,11 +200,11 @@ source .env.local
 
 | 问题 | 原因 | 解决方法 |
 |-------|-------|-----|
-| `cannot reach gateway at http://127.0.0.1:3577` | 网关未运行 | 先启动网关：`./goclaw` |
+| `cannot reach gateway at http://127.0.0.1:18790` | 网关未运行 | 先启动网关：`./goclaw` |
 | `failed to start OAuth flow (is port 1455 available?)` | 1455 端口被占用 | 停止占用 1455 端口的进程 |
 | 远程服务器上回调失败 | 浏览器无法访问服务器 1455 端口 | 使用手动重定向 URL 流程（将 URL 粘贴到 Web UI） |
 | status 端点返回 `token invalid or expired` | 刷新失败 | 运行 `./goclaw auth logout` 后重新认证 |
-| 登出时 `unknown provider: xyz` | 不支持的 provider 名称 | 仅支持 `openai`：`./goclaw auth logout openai` |
+| `provider "xyz" already exists as type "..."` | 该名称属于非 ChatGPT OAuth 账号的 provider | 使用 ChatGPT OAuth 账号的 alias，例如 `./goclaw auth logout openai` |
 | Agent 从 ChatGPT 收到 401 | Token 已过期且刷新失败 | 通过 Web UI 重新认证 |
 
 ---

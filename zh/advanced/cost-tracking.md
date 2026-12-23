@@ -55,6 +55,7 @@
 | `output_per_million` | 是 | 每百万完成 token 的 USD |
 | `cache_read_per_million` | 否 | 每百万缓存读取 token 的 USD（Anthropic 提示词缓存） |
 | `cache_create_per_million` | 否 | 每百万缓存创建 token 的 USD（Anthropic 提示词缓存） |
+| `reasoning_per_million` | 否 | 每百万推理/思考 token 的 USD。未设置时按输出费率计价 |
 
 ---
 
@@ -68,6 +69,8 @@ cost = (prompt_tokens × input_per_million / 1_000_000)
      + (cache_read_tokens × cache_read_per_million / 1_000_000)   // 如果 > 0
      + (cache_creation_tokens × cache_create_per_million / 1_000_000)  // 如果 > 0
 ```
+
+设置 `reasoning_per_million` 后，思考 token 会从 `completion_tokens` 中扣除，并按该费率而非输出费率计价。
 
 Token 计数直接来自 provider 的 API 响应。成本记录在 LLM 调用 span 上，并汇总到 trace 级别。进行内部 LLM 调用的工具（如 `read_image`、`read_document`）的成本也在其自己的 span 上单独追踪。
 
@@ -83,7 +86,7 @@ Token 计数直接来自 provider 的 API 响应。成本记录在 LLM 调用 sp
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/summary?period=30d"
+  "http://localhost:18790/v1/usage/summary?period=30d"
 ```
 
 ```json
@@ -113,21 +116,21 @@ curl -H "Authorization: Bearer your-token" \
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/breakdown?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=model"
+  "http://localhost:18790/v1/usage/breakdown?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=model"
 ```
 
 ```json
 {
   "rows": [
     {
-      "group": "claude-sonnet-4-5",
+      "key": "claude-sonnet-4-5",
       "input_tokens": 6100000,
       "output_tokens": 1400000,
       "total_cost": 35.10,
       "request_count": 820
     },
     {
-      "group": "gpt-4o",
+      "key": "gpt-4o",
       "input_tokens": 2320000,
       "output_tokens": 580000,
       "total_cost": 7.21,
@@ -143,7 +146,7 @@ curl -H "Authorization: Bearer your-token" \
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage/timeseries?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=hour"
+  "http://localhost:18790/v1/usage/timeseries?from=2026-03-01T00:00:00Z&to=2026-03-16T00:00:00Z&group_by=hour"
 ```
 
 ```json
@@ -207,18 +210,18 @@ curl -H "Authorization: Bearer your-token" \
 
 - 每个 spawn 的子 agent 独立累积自己的 `input_tokens` 和 `output_tokens`
 - 子 agent 完成时，其 token 总计包含在发送给父 agent LLM context 的通知消息中
-- Token 成本持久化到 `subagent_tasks` 表（迁移 000034），用于计费和可观测性查询
-- 子 agent token 成本通过现有 trace span 层级汇总到父 trace 的成本中
+- Token 计数持久化到 `subagent_tasks` 表（迁移 000034），用于计费和可观测性查询
+- 子 agent 的 LLM span 连同 token 计数记录在父 agent 的 trace 中，但不含美元成本
 
-子 agent 成本出现在相同的 REST 端点（`/v1/usage/timeseries`、`/v1/usage/breakdown`）下，使用子 agent 自己的 `agent_id`。要查看多 agent 工作流的总成本，需汇总所有共享同一根 trace 的 `agent_id` 的成本。
+子 agent 的 token 出现在相同的 REST 端点（`/v1/usage/timeseries`、`/v1/usage/breakdown`）下，归属于父 agent 的 `agent_id`。其美元成本不计入 `cost` 或 `total_cost`；如需估算，请将 `subagent_tasks` 中的 token 计数乘以所用模型的费率。
 
 ---
 
 ## 月度预算执行
 
-你可以通过在 agent 记录上设置 `budget_monthly_cents` 来限制 agent 的月度支出。设置后，GoClaw 在每次运行前查询当月累计成本，如超出预算则阻止执行。
+你可以通过在 agent 记录上设置 `budget_monthly_cents` 来限制 agent 的月度支出。通过 agents API 或 Dashboard 设置后，GoClaw 会将其镜像到 [AI 预算用量上限](/usage-quota) 系统中，作为一个受管理（managed）的 `month` 窗口成本上限策略，并阻止会超出上限的 LLM 调用。不设置该值或设为 `0` 表示不限制。此功能需要 PostgreSQL；SQLite 构建不执行预算限制。
 
-通过 agents API 或直接在 `agents` 表中设置：
+通过 agents API 设置：
 
 ```json
 {
@@ -226,15 +229,15 @@ curl -H "Authorization: Bearer your-token" \
 }
 ```
 
-此示例设置每月 $5.00 的限制。当 agent 达到限制时，返回错误：
+此示例设置每月 $5.00 的限制。当某次 LLM 调用会使 agent 超出限制时，该调用失败并返回以下错误：
 
 ```
-monthly budget exceeded ($5.02 / $5.00)
+usage cap exceeded
 ```
 
-检查在每次请求时、所有 LLM 调用之前运行一次。子 agent 委托在其自己的 agent 记录下运行，有各自的预算。
+检查在每次计费的 LLM 调用之前运行。不受用量上限约束的 provider（如 ChatGPT OAuth、Claude CLI 和 Ollama）不做检查。通过 `spawn` 启动的子 agent 计入父 agent 的预算；通过 `delegate` 调用的 agent 在其自己的 agent 记录下运行，有各自的预算。
 
-> agent 的 `budget_monthly_cents` 也会被镜像到 [AI 预算用量上限](/usage-quota) 系统中，作为一个受管理（managed）的 `month` 窗口成本上限策略，因此相同的限制在那里也会被执行。
+> 预算要求 agent 使用的每个模型都有价格，价格取自定价目录或覆盖（见下文“模型定价”），而不是 `telemetry.model_pricing`。如果两者都没有该模型的价格，该 agent 的所有计费调用都会被阻止，原因为 `pricing_unknown`。请在设置预算之前同步 OpenRouter 目录或添加覆盖。
 
 ---
 
@@ -248,7 +251,7 @@ GoClaw 可以从 [OpenRouter](https://openrouter.ai) 拉取完整的模型价格
 
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/sync-openrouter"
+  "http://localhost:18790/v1/model-pricing/sync-openrouter"
 ```
 
 此端点需要 **master scope**（它更新共享的全局目录）。目录按 `model_id` upsert，因此重新运行同步会就地刷新价格。
@@ -260,24 +263,24 @@ curl -X POST -H "Authorization: Bearer your-token" \
 ```bash
 # 列出已同步的目录（可选按模型过滤）
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing?model=claude-sonnet-4-5"
+  "http://localhost:18790/v1/model-pricing?model=claude-sonnet-4-5"
 
 # 设置租户覆盖
 curl -X PUT -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/model-pricing/overrides" \
+  "http://localhost:18790/v1/model-pricing/overrides" \
   -d '{
     "provider_id": "22222222-2222-2222-2222-222222222222",
-    "provider_type": "anthropic",
+    "provider_type": "anthropic_native",
     "model_id": "claude-sonnet-4-5",
     "pricing": { "input": "0.000003", "output": "0.000015" }
   }'
 
 # 列出 / 删除覆盖
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/overrides"
+  "http://localhost:18790/v1/model-pricing/overrides"
 curl -X DELETE -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/model-pricing/overrides/{id}"
+  "http://localhost:18790/v1/model-pricing/overrides/{id}"
 ```
 
 | 方法与路径 | Scope | 描述 |
@@ -305,9 +308,10 @@ curl -X DELETE -H "Authorization: Bearer your-token" \
 |---------|-------|-----|
 | API 响应中 `cost` 始终为 `0` | 未配置 `model_pricing` | 在 `config.json` 的 `telemetry.model_pricing` 下添加定价 |
 | 只有部分模型记录了成本 | 定价映射中 key 不匹配 | 使用精确的 `"provider/model"` key（如 `"anthropic/claude-sonnet-4-5"`）或裸模型名 |
-| 预算检查阻止所有运行 | 月度成本已超过 `budget_monthly_cents` | 增加预算或重置；成本在月份交替时自动重置 |
+| 预算阻止所有运行并返回 `usage cap exceeded` | 本月用量已达到 `budget_monthly_cents` | 增加或移除预算；窗口在每个 UTC 月初重置 |
+| 预算阻止所有运行并返回 `usage pricing unknown` | 定价目录或覆盖中没有该模型的价格 | 运行 `POST /v1/model-pricing/sync-openrouter` 或添加覆盖 |
 | Timeseries/breakdown 返回空 | `from`/`to` 缺失或超出快照范围 | 快照是按小时的；超出保留期的数据可能已被清理 |
-| `quota.usage` 中的 `costToday` 陈旧 | 快照按小时预聚合 | 当前未完整小时从 traces 实时补充 |
+| `quota.usage` 中的 `costToday` 与用量端点不一致 | `quota.usage` 从 00:00 UTC 起实时汇总今日的 traces，而用量端点读取按小时的快照（只有 `timeseries` 会实时补充当前小时） | 属于正常现象；请比较相同的时间范围（UTC） |
 
 ---
 

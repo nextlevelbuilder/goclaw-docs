@@ -33,20 +33,20 @@ graph LR
 **设置：**
 
 ```bash
-# 构建并初始化
-go build -o goclaw . && ./goclaw onboard
+# 构建并包含 Web dashboard（需要 Go、Node.js 和 pnpm），然后初始化
+make build-full && ./goclaw onboard
 
 # 启动 gateway
 source .env.local && ./goclaw
 
-# 在 http://localhost:3777 打开 dashboard
+# 在 http://localhost:18790 打开 dashboard
 # 用你的 gateway token + 用户 ID "system" 登录
 ```
 
 **身份传播：** GoClaw 不自行认证用户。你的应用在 `X-GoClaw-User-Id` 请求头中传入用户 ID——GoClaw 将所有数据范围限定到该 ID。每个用户拥有隔离的 session、记忆、上下文文件和工作空间：
 
 ```bash
-curl -X POST http://localhost:3777/v1/chat/completions \
+curl -X POST http://localhost:18790/v1/chat/completions \
   -H "Authorization: Bearer YOUR_GATEWAY_TOKEN" \
   -H "X-GoClaw-User-Id: user-123" \
   -H "Content-Type: application/json" \
@@ -104,7 +104,7 @@ sequenceDiagram
     Admin->>GC: tenants.users.add {tenant_id, user_id: "user-123", role: "admin"}
 
     Admin->>GC: api_keys.create {tenant_id, scopes: ["operator.read", "operator.write"]}
-    GC-->>Admin: {key: "goclaw_sk_abc123..."}
+    GC-->>Admin: {key: "goclaw_abc123..."}
 
     Note over Admin: 将 API key 存储在你的后端配置/密钥中
 ```
@@ -126,7 +126,7 @@ GoClaw 从连接使用的凭证确定租户：
 | **API key**（租户绑定） | 从 key 的 `tenant_id` 自动解析 | 普通 SaaS 集成 |
 | **API key**（系统级）+ `X-GoClaw-Tenant-Id` | 请求头值（UUID 或 slug） | 跨租户管理工具 |
 | **浏览器配对** | 配对的租户 | Dashboard 操作员 |
-| **无凭证** | Master 租户 | 开发/单用户模式 |
+| **无凭证** | Master 租户，仅当未配置 gateway token 时（否则请求被拒绝或启动浏览器配对） | 本地开发 |
 
 **所有者 ID：** 通过 `GOCLAW_OWNER_IDS`（逗号分隔）配置。只有所有者才能用 gateway token 获得跨租户访问。默认：`system`。
 
@@ -150,7 +150,7 @@ GoClaw 从连接使用的凭证确定租户：
 
 ```bash
 curl -X POST https://goclaw.example.com/v1/chat/completions \
-  -H "Authorization: Bearer goclaw_sk_abc123..." \
+  -H "Authorization: Bearer goclaw_abc123..." \
   -H "X-GoClaw-User-Id: user-456" \
   -H "Content-Type: application/json" \
   -d '{
@@ -194,11 +194,11 @@ API key 使用 scope 控制访问级别：
 
 | Scope | 角色 | 权限 |
 |-------|------|------|
-| `operator.admin` | admin | 完全访问——agent、配置、API key、租户 |
-| `operator.read` | viewer | 只读——列出 agent、session、配置 |
-| `operator.write` | operator | 读写——聊天、创建 session、管理 agent |
+| `operator.admin` | admin | 管理员访问——agent、配置、API key、skill（创建租户还需要 `operator.provision`，或使用带所有者 ID 的 gateway token） |
+| `operator.read` | viewer | 只读——列出 agent、session、skill |
+| `operator.write` | operator | 读写——聊天、管理 session、cron 任务和团队任务 |
 | `operator.approvals` | operator | 批准/拒绝执行请求 |
-| `operator.provision` | operator | 创建租户和管理租户用户 |
+| `operator.provision` | viewer | 通过 WebSocket 创建租户并向其添加用户。仅在与 `operator.admin` 同时使用时有效 |
 | `operator.pairing` | operator | 管理设备配对 |
 
 带 `["operator.read", "operator.write"]` 的 key 获得 `operator` 角色。带 `["operator.admin"]` 的 key 获得 `admin` 角色。
@@ -282,15 +282,15 @@ GoClaw 提供两个版本，按部署限制资源。版本在启动时设置，�
 | 最大 agent 数 | 无限 | 5 |
 | 最大团队数 | 无限 | 1 |
 | 最大团队成员数 | 无限 | 5 |
-| 最大子 agent 并发数 | 无限 | 2 |
-| 最大子 agent 深度 | 无限 | 1 |
+| 最大子 agent 并发数 | 配置值（默认 20） | 2 |
+| 最大子 agent 深度 | 配置值（默认 1） | 1 |
 | 知识图谱 | ✓ | ✗ |
 | RBAC | ✓ | ✗ |
 | 向量搜索 | ✓ | ✗ |
 
-**`MaxSubagentConcurrent`** — 限制每次请求并行运行的子 agent 数。Lite 版本为 2，防止自托管部署资源峰值。
+**`MaxSubagentConcurrent`** — 限制每个租户并行运行的子 agent 数，涵盖该租户的所有 agent 和请求。Lite 版本为 2，防止自托管部署资源峰值。Standard 版本自身不附加上限，因此适用 `agents.defaults.subagents.maxConcurrent`（默认 20）。
 
-**`MaxSubagentDepth`** — 限制 spawn 递归深度。Lite 版本中子 agent 不能继续 spawn 子 agent（深度=1）。
+**`MaxSubagentDepth`** — 限制 spawn 递归深度。Lite 版本中子 agent 不能继续 spawn 子 agent（深度=1）。Standard 版本使用 `agents.defaults.subagents.maxSpawnDepth`，其默认值同样为 1。
 
 ---
 
@@ -308,7 +308,7 @@ Agent 提示（预算警告、skill 进化建议、团队进度提醒）均通�
 |------|--------|------|
 | `GOCLAW_OWNER_IDS` | `system` | 具有跨租户访问权限的逗号分隔用户 ID |
 | `GOCLAW_LOG_LEVEL` | `info` | 日志级别：`debug`、`info`、`warn`、`error` |
-| `GOCLAW_CONFIG` | `config.json5` | Gateway 配置文件路径 |
+| `GOCLAW_CONFIG` | `config.json` | Gateway 配置文件路径 |
 
 ---
 
