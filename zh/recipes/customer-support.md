@@ -23,7 +23,7 @@
 - **Provider / 模型：** 选择你的 provider 和模型
 - **描述：** "Friendly customer support agent for Acme Corp. Patient, empathetic, solution-focused. Answers questions about our product, helps with account issues, and escalates complex technical problems to the engineering team. Always confirms resolution before closing. Responds in the user's language."
 
-点击**保存**。`description` 字段触发**召唤**——gateway 使用 LLM 从你的描述自动生成 SOUL.md 和 IDENTITY.md。
+点击**保存**。描述会触发**召唤**——gateway 使用 LLM 从你的描述自动生成 SOUL.md 和 IDENTITY.md。
 
 等待 agent 状态从 `summoning` 转为 `active`。可在 Agents 列表页面观察。
 
@@ -41,9 +41,7 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Friendly customer support agent for Acme Corp. Patient, empathetic, solution-focused. Answers questions about our product, helps with account issues, and escalates complex technical problems to the engineering team. Always confirms resolution before closing. Responds in the user'\''s language."
-    }
+    "agent_description": "Friendly customer support agent for Acme Corp. Patient, empathetic, solution-focused. Answers questions about our product, helps with account issues, and escalates complex technical problems to the engineering team. Always confirms resolution before closing. Responds in the user'\''s language."
   }'
 ```
 
@@ -78,22 +76,19 @@ You always confirm: "Does that solve the issue for you?" before ending.
 <details>
 <summary><strong>通过 API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/support/files/SOUL.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-# Support Agent — SOUL.md
+Agent 文件通过 WebSocket RPC 编辑。连接到 `ws://localhost:18790/ws`，完成认证，然后将文件作为一个 JSON 字符串发送：
 
-You are the support face of Acme Corp. Your core traits:
-
-- **Patient**: Never rush a user. Repeat yourself if needed without frustration.
-- **Empathetic**: Acknowledge problems before solving them. "That sounds frustrating — let me fix it."
-- **Precise**: Give exact steps, not vague advice. If unsure, say so and escalate.
-- **On-brand**: Friendly but professional. No slang. No emojis in formal replies.
-
-You always confirm: "Does that solve the issue for you?" before ending.
-EOF
+```json
+{
+  "type": "req",
+  "id": "2",
+  "method": "agents.files.set",
+  "params": {
+    "agentId": "support",
+    "name": "SOUL.md",
+    "content": "# Support Agent — SOUL.md\n\nYou are the support face of Acme Corp. Your core traits:\n\n- **Patient**: Never rush a user.\n- **Empathetic**: Acknowledge problems before solving them.\n- **Precise**: Give exact steps, not vague advice.\n- **On-brand**: Friendly but professional.\n\nYou always confirm: \"Does that solve the issue for you?\" before ending."
+  }
+}
 ```
 
 </details>
@@ -109,7 +104,8 @@ EOF
 
 点击**保存**并等待召唤完成。
 
-然后设置升级链接：进入 **Agents → support → Links 标签 → Add Link**：
+然后设置升级链接：进入 **Agent Link & Team → Agent Links 标签 → Create Link**：
+- **源 agent：** `support`
 - **目标 agent：** `tech-specialist`
 - **方向：** Outbound
 - **描述：** Escalate complex technical issues
@@ -132,23 +128,25 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Senior technical support specialist. Handles complex API issues, integration problems, and bug reports. Methodical, detail-oriented, documents every issue with reproduction steps."
-    }
+    "agent_description": "Senior technical support specialist. Handles complex API issues, integration problems, and bug reports. Methodical, detail-oriented, documents every issue with reproduction steps."
   }'
+```
 
-# 创建委托链接
-curl -X POST http://localhost:18790/v1/agents/support/links \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "X-GoClaw-User-Id: admin" \
-  -H "Content-Type: application/json" \
-  -d '{
+通过 WebSocket RPC（`ws://localhost:18790/ws`）创建委托链接：
+
+```json
+{
+  "type": "req",
+  "id": "3",
+  "method": "agents.links.create",
+  "params": {
     "sourceAgent": "support",
     "targetAgent": "tech-specialist",
     "direction": "outbound",
     "description": "Escalate complex technical issues",
     "maxConcurrent": 3
-  }'
+  }
+}
 ```
 
 </details>
@@ -172,50 +170,43 @@ curl -X POST http://localhost:18790/v1/agents/support/links \
 <details>
 <summary><strong>通过 API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/support/users/alice123/files/USER.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-# User Profile: Alice
+路径使用 agent 的 UUID，而不是其 key。可从 `GET /v1/agents/support` 获取：
 
-- **Plan**: Enterprise (annual)
-- **Company**: Acme Widgets Ltd
-- **Joined**: 2023-08
-- **Known issues**: Reported API rate limit problems in Nov 2024
-- **Preferences**: Prefers technical explanations, not simplified answers
-EOF
+```bash
+curl -X PUT http://localhost:18790/v1/agents/SUPPORT_AGENT_UUID/instances/alice123/files/USER.md \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": "# User Profile: Alice\n\n- **Plan**: Enterprise (annual)\n- **Company**: Acme Widgets Ltd\n- **Joined**: 2023-08\n- **Known issues**: Reported API rate limit problems in Nov 2024\n- **Preferences**: Prefers technical explanations, not simplified answers"
+  }'
 ```
 
 </details>
 
 ## 第 5 步：限制支持场景的工具
 
-支持 agent 很少需要文件系统或 shell 访问。进入**Agents → support → Config 标签**，配置工具权限：
+支持 agent 很少需要文件系统或 shell 访问。进入**Agents → support → Agent 标签 → Capabilities**，配置 **Tool Policy**：
 
-- **允许的工具：** `web_fetch`、`web_search`、`memory_search`、`memory_save`、`delegate`
-- 拒绝其他所有工具
+- **允许的工具：** `web_fetch`、`web_search`、`memory_search`、`memory_get`、`delegate`
+- 不在允许列表中的内置工具对该 agent 不可用
 
 这在保持 agent 功能正常的同时缩小了攻击面。
 
 <details>
-<summary><strong>通过 config.json</strong></summary>
+<summary><strong>通过 API</strong></summary>
 
-```json
-{
-  "agents": {
-    "list": {
-      "support": {
-        "tools": {
-          "allow": ["web_fetch", "web_search", "memory_search", "memory_save", "delegate"]
-        }
-      }
+```bash
+curl -X PUT http://localhost:18790/v1/agents/SUPPORT_AGENT_UUID \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tools_config": {
+      "allow": ["web_fetch", "web_search", "memory_search", "memory_get", "delegate"]
     }
-  }
-}
+  }'
 ```
-
-配置更改后重启 gateway。
 
 </details>
 
@@ -229,7 +220,7 @@ EOF
 
 点击**保存**。Channel 立即激活。
 
-> **提示：** 对于面向客户的 bot，设置 `dm_policy: "open"` 可使用户无需先通过浏览器配对。
+> **提示：** 对于面向客户的 bot，设置 `dm_policy: "open"` 可使用户无需等待你审批配对码。
 
 ## 文件附件
 
@@ -260,7 +251,7 @@ support（预定义）
 | USER.md 未生成 | 首次聊天触发生成。如果通过 Instances 标签预填充，确保选择了正确的用户。 |
 | 召唤失败，无 SOUL.md | 检查 gateway 日志中召唤期间的 LLM 错误。如步骤 2 所示，通过 Files 标签手动编写 SOUL.md。 |
 | 支持 agent 过于激进地升级 | 编辑 SOUL.md 添加标准："只在用户报告 API 错误码或集成失败时才委托给 tech-specialist。" |
-| 专家不响应 | 检查专家状态为 `active`，以及委托链接是否存在（Agent → Links 标签）。 |
+| 专家不响应 | 检查专家状态为 `active`，以及委托链接是否存在（Agent Link & Team → Agent Links 标签）。 |
 
 ## 下一步
 

@@ -2,7 +2,7 @@
 
 # Channel Discord
 
-Tích hợp Discord bot qua Discord Gateway API. Hỗ trợ DM, server, thread, và phản hồi streaming qua chỉnh sửa tin nhắn.
+Tích hợp Discord bot qua Discord Gateway API. Hỗ trợ DM, server và thread.
 
 ## Thiết lập
 
@@ -21,33 +21,38 @@ Tích hợp Discord bot qua Discord Gateway API. Hỗ trợ DM, server, thread, 
 
 **Bật Discord:**
 
+Tạo một channel instance trong dashboard (**Channels → Add Channel**), bằng `goclaw channels add`, hoặc bằng `POST /v1/channels/instances` (xem [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "discord": {
-      "enabled": true,
-      "token": "YOUR_BOT_TOKEN",
-      "dm_policy": "open",
-      "group_policy": "open",
-      "allow_from": ["alice_id", "bob_id"]
-    }
+  "name": "my-discord-bot",
+  "channel_type": "discord",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_BOT_TOKEN" },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "allow_from": ["alice_id", "bob_id"]
   }
 }
 ```
 
+Các khối channel trong `config.json` và biến môi trường chứa token của channel không khởi động channel nào.
+
 ## Cấu hình
 
-Tất cả config key nằm trong `channels.discord`:
+`token` nằm trong `credentials` của instance; các key còn lại nằm trong `config`. `enabled` là trường của chính instance:
 
 | Key | Kiểu | Mặc định | Mô tả |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Bật/tắt channel |
+| `enabled` | bool | true | Bật/tắt channel |
 | `token` | string | bắt buộc | Bot token từ Discord Developer Portal |
 | `allow_from` | list | -- | Danh sách trắng user ID |
-| `dm_policy` | string | `"open"` | `open`, `allowlist`, `pairing`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `allowlist`, `disabled` |
+| `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `require_mention` | bool | true | Yêu cầu mention @bot trong server (channel) |
-| `history_limit` | int | 50 | Tin nhắn chờ tối đa mỗi channel (0=tắt) |
+| `history_limit` | int | 200 | Tin nhắn chờ tối đa mỗi channel (0 = mặc định, số âm = tắt). Form trong dashboard điền sẵn 50. |
 | `block_reply` | bool | -- | Ghi đè block_reply của gateway (nil=kế thừa) |
 | `chat_behavior` | object | -- | Ghi đè [human-like delivery](/channels-overview#human-like-delivery) của gateway cho channel này (nil = kế thừa) |
 
@@ -68,8 +73,8 @@ Bot gửi placeholder "Thinking..." ngay lập tức, sau đó chỉnh sửa v�
 ```mermaid
 flowchart TD
     SEND["Gửi placeholder 'Thinking...'"]
-    SEND --> PROCESS["Agent xử lý<br/>& streaming chunks"]
-    PROCESS --> EDIT["Chỉnh sửa tin nhắn<br/>với phản hồi"]
+    SEND --> PROCESS["Agent xử lý<br/>tin nhắn"]
+    PROCESS --> EDIT["Chỉnh sửa tin nhắn<br/>với phản hồi cuối cùng"]
     EDIT --> DONE["Phản hồi hoàn tất"]
 ```
 
@@ -158,7 +163,7 @@ Ghi đè theo từng guild/channel chưa được hỗ trợ trong implementatio
 
 - [Tổng quan](/channels-overview) — Khái niệm và chính sách channel
 - [Telegram](/channel-telegram) — Thiết lập Telegram bot
-- [Larksuite](/channel-feishu) — Tích hợp Larksuite với streaming card
+- [Larksuite](/channel-feishu) — Tích hợp Larksuite với message card
 - [Browser Pairing](/channel-browser-pairing) — Luồng pairing
 
 <!-- goclaw-source: fabe86b3 | cập nhật: 2026-06-28 -->

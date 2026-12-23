@@ -1,6 +1,6 @@
 # Kênh Feishu
 
-Tích hợp nhắn tin [Feishu](https://www.feishu.cn/) (飞书) dành cho người dùng tại Trung Quốc — hỗ trợ DM, nhóm, streaming card và cập nhật thời gian thực qua WebSocket hoặc webhook.
+Tích hợp nhắn tin [Feishu](https://www.feishu.cn/) (飞书) dành cho người dùng tại Trung Quốc — hỗ trợ DM, nhóm và message card qua WebSocket hoặc webhook.
 
 ## Cài đặt
 
@@ -15,56 +15,59 @@ Tích hợp nhắn tin [Feishu](https://www.feishu.cn/) (飞书) dành cho ngư�
 
 **Bật Feishu:**
 
+Tạo một channel instance trong dashboard (**Channels → Add Channel**) hoặc bằng `POST /v1/channels/instances` (xem [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "feishu": {
-      "enabled": true,
-      "app_id": "YOUR_APP_ID",
-      "app_secret": "YOUR_APP_SECRET",
-      "connection_mode": "websocket",
-      "domain": "feishu",
-      "dm_policy": "pairing",
-      "group_policy": "open"
-    }
+  "name": "my-feishu-bot",
+  "channel_type": "feishu",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "app_id": "YOUR_APP_ID",
+    "app_secret": "YOUR_APP_SECRET"
+  },
+  "config": {
+    "connection_mode": "websocket",
+    "domain": "feishu",
+    "dm_policy": "pairing",
+    "group_policy": "pairing"
   }
 }
 ```
 
+Các khối channel trong `config.json` và biến môi trường chứa token của channel không khởi động channel nào.
+
 ## Cấu hình
 
-Tất cả các key cấu hình nằm trong `channels.feishu`:
+`app_id`, `app_secret`, `encrypt_key` và `verification_token` nằm trong `credentials` của instance; các key còn lại nằm trong `config`. `enabled` là trường của chính instance:
 
 | Key | Kiểu | Mặc định | Mô tả |
 |-----|------|----------|-------|
-| `enabled` | bool | false | Bật/tắt kênh |
+| `enabled` | bool | true | Bật/tắt kênh |
 | `app_id` | string | bắt buộc | App ID từ Feishu Developer Console |
 | `app_secret` | string | bắt buộc | App Secret từ Feishu Developer Console |
 | `encrypt_key` | string | -- | Khóa mã hóa tin nhắn (tùy chọn) |
 | `verification_token` | string | -- | Token xác minh webhook (tùy chọn) |
-| `domain` | string | `"feishu"` | `"feishu"` cho Trung Quốc, `"lark"` cho Larksuite quốc tế |
+| `domain` | string | `"lark"` | `"feishu"` cho Trung Quốc (phải đặt tường minh), `"lark"` cho Larksuite quốc tế |
 | `connection_mode` | string | `"websocket"` | `"websocket"` hoặc `"webhook"` |
-| `webhook_port` | int | 3000 | Cổng cho webhook server (0=gắn vào gateway mux) |
+| `webhook_port` | int | 0 | Cổng cho webhook server riêng (0 = dùng chung cổng gateway) |
 | `webhook_path` | string | `"/feishu/events"` | Đường dẫn webhook endpoint |
 | `allow_from` | list | -- | Danh sách User ID được phép (DM) |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `group_allow_from` | list | -- | Danh sách Group ID được phép |
 | `require_mention` | bool | true | Yêu cầu đề cập bot trong nhóm |
 | `topic_session_mode` | string | `"disabled"` | `"disabled"` hoặc `"enabled"` để tách phiên theo thread |
 | `text_chunk_limit` | int | 4000 | Số ký tự tối đa mỗi tin nhắn |
 | `media_max_mb` | int | 30 | Kích thước file media tối đa (MB) |
 | `render_mode` | string | `"auto"` | `"auto"` (tự phát hiện), `"card"`, `"raw"` |
-| `streaming` | bool | true | Bật cập nhật streaming card |
-| `reaction_level` | string | `"off"` | `off`, `minimal` (chỉ ⏳), `full` |
-| `history_limit` | int | -- | Số tin nhắn tối đa tải từ lịch sử |
-| `block_reply` | bool | -- | Chặn ngữ cảnh reply-to-message |
+| `streaming` | bool | true | Được chấp nhận nhưng hiện không có tác dụng |
+| `reaction_level` | string | -- | `off` tắt reaction. `full` hoặc không đặt sẽ hiển thị reaction Typing trong khi agent làm việc. `minimal` không hiển thị gì. Form trong dashboard điền sẵn `off` |
+| `history_limit` | int | 200 | Số tin nhắn nhóm đang chờ tối đa dùng làm ngữ cảnh (0 = mặc định, số âm = tắt) |
+| `block_reply` | bool | -- | Ghi đè block_reply của gateway (nil=kế thừa) |
 | `chat_behavior` | object | -- | Ghi đè [human-like delivery](/channels-overview#human-like-delivery) của gateway cho channel này (nil = kế thừa) |
-| `stt_proxy_url` | string | -- | URL proxy speech-to-text |
-| `stt_api_key` | string | -- | API key speech-to-text |
-| `stt_tenant_id` | string | -- | Tenant ID speech-to-text |
-| `stt_timeout_seconds` | int | -- | Timeout yêu cầu speech-to-text |
-| `voice_agent_id` | string | -- | Agent ID xử lý tin nhắn thoại |
+| `voice_agent_id` | string | -- | Key của agent xử lý tin nhắn thoại |
 
 ## Chế độ kết nối
 
@@ -82,7 +85,7 @@ Kết nối liên tục với tự động kết nối lại. Khuyến nghị ch
 
 Feishu gửi sự kiện qua HTTP POST. Chọn một trong hai:
 
-1. **Gắn vào gateway mux** (`webhook_port: 0`): Handler dùng chung cổng gateway
+1. **Gắn vào gateway mux** (`webhook_port: 0`, mặc định): Handler dùng chung cổng gateway
 2. **Server riêng** (`webhook_port: 3000`): Listener webhook độc lập
 
 ```json
@@ -97,23 +100,17 @@ Sau đó cấu hình webhook URL trong Feishu Developer Console:
 - Gateway mux: `https://your-gateway.com/feishu/events`
 - Server riêng: `https://your-webhook-host:3000/feishu/events`
 
+Ở chế độ gateway mux, route được mount khi gateway khởi động. Nếu bạn tạo instance chế độ webhook trong khi gateway đang chạy, hãy khởi động lại gateway để URL tồn tại.
+
 ## Tính năng
 
 ### Streaming Card
 
-Cập nhật thời gian thực qua card tương tác có hiệu ứng động:
+Phản hồi không được stream. GoClaw gửi mỗi phản hồi khi đã hoàn tất, và `render_mode` quyết định định dạng:
 
-```mermaid
-flowchart TD
-    START["Agent bắt đầu trả lời"] --> CREATE["Tạo streaming card"]
-    CREATE --> SEND["Gửi card message<br/>(streaming_mode: true)"]
-    SEND --> UPDATE["Cập nhật nội dung card<br/>với các chunk tích lũy<br/>(throttled: tối thiểu 100ms)"]
-    UPDATE -->|"Còn chunk"| UPDATE
-    UPDATE -->|"Xong"| CLOSE["Đóng stream<br/>(streaming_mode: false)"]
-    CLOSE --> FINAL["Người dùng thấy phản hồi đầy đủ"]
-```
-
-Cập nhật được throttle để tránh rate limiting. Hiển thị dùng tần số animation 50ms (2 ký tự mỗi bước).
+- `auto` (mặc định) — Interactive card khi phản hồi có code block hoặc bảng, ngược lại là tin nhắn văn bản
+- `card` — Luôn là interactive card
+- `raw` — Luôn là tin nhắn văn bản
 
 ### Xử lý media
 
@@ -196,31 +193,11 @@ Các trường hợp dùng: kiểm tra thành viên trong nhóm, xác định ng
 
 > Tool này chỉ khả dụng trên kênh Feishu/Lark. Nó sẽ không xuất hiện trong danh sách tool cho các loại kênh khác.
 
-### Danh sách tool cho phép theo topic
-
-Forum topic hỗ trợ danh sách trắng tool riêng. Cấu hình trong cài đặt tool của agent hoặc metadata kênh:
-
-| Giá trị | Hành vi |
-|-------|----------|
-| `nil` (bỏ qua) | Kế thừa danh sách tool của nhóm cha |
-| `[]` (rỗng) | Không cho phép tool nào trong topic này |
-| `["web_search", "group:fs"]` | Chỉ cho phép các tool này |
-
-Tiền tố `group:fs` chọn tất cả tool trong nhóm `fs` (Feishu). Cú pháp `group:xxx` này tương tự với cấu hình topic của Telegram.
-
 ### Speech-to-Text
 
-Tin nhắn thoại có thể được chuyển văn bản bằng cách cấu hình dịch vụ STT:
+Tin nhắn thoại được chuyển thành văn bản bằng ElevenLabs khi đã cấu hình API key của ElevenLabs (`tts.elevenlabs.api_key` hoặc `GOCLAW_TTS_ELEVENLABS_API_KEY`). Mỗi tin nhắn có giới hạn 10 giây cho việc chuyển văn bản.
 
-```json
-{
-  "stt_proxy_url": "https://your-stt-service.com",
-  "stt_api_key": "YOUR_STT_KEY",
-  "stt_timeout_seconds": 30
-}
-```
-
-Đặt `voice_agent_id` để chuyển tin nhắn thoại đã chuyển văn bản đến một agent cụ thể.
+Đặt `voice_agent_id` trong `config` của instance để chuyển tin nhắn thoại đến một agent cụ thể.
 
 ## Xử lý sự cố
 
@@ -229,7 +206,7 @@ Tin nhắn thoại có thể được chuyển văn bản bằng cách cấu hì
 | "Invalid app credentials" | Kiểm tra app_id và app_secret. Đảm bảo ứng dụng đã được publish. |
 | Webhook không nhận sự kiện | Xác minh webhook URL có thể truy cập công khai. Kiểm tra event subscriptions trong Feishu Developer Console. |
 | WebSocket liên tục ngắt kết nối | Kiểm tra mạng. Xác minh app có quyền `im:message`. |
-| Streaming card không cập nhật | Đảm bảo `streaming: true`. Kiểm tra `render_mode` (auto/card). Tin nhắn ngắn hơn giới hạn sẽ hiển thị dạng plain text. |
+| Phản hồi không hiển thị dạng card | Kiểm tra `render_mode`. Với `auto`, chỉ phản hồi có code block hoặc bảng mới dùng card. |
 | Upload media thất bại | Xác minh loại file phù hợp. Kiểm tra kích thước file không vượt `media_max_mb`. |
 | Mention không được phân giải | Đảm bảo bot được đề cập. Kiểm tra danh sách mention trong webhook payload. |
 | Sai domain | Người dùng Trung Quốc phải đặt `domain: "feishu"`. Người dùng quốc tế dùng `domain: "lark"`. |

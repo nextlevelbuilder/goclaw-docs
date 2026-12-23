@@ -18,19 +18,27 @@ This recipe walks you from zero to a personal assistant: one gateway, one agent,
 ./goclaw onboard
 ```
 
-The interactive wizard covers everything in one pass:
+The command asks for your PostgreSQL connection, then generates the gateway token and encryption key and runs the migrations.
 
-1. **Provider** — choose your LLM provider (OpenRouter is recommended for access to many models)
-2. **Gateway port** — default `18790`
-3. **Channel** — select `Telegram`, paste your bot token
-4. **Features** — select `Memory` (vector search) and `Browser` (web access)
-5. **Database** — paste your Postgres DSN
-
-The wizard saves a `config.json` (no secrets) and a `.env.local` file (secrets only). Start the gateway:
+It saves a `config.json` (no secrets) and a `.env.local` file (secrets only). Start the gateway:
 
 ```bash
 source .env.local && ./goclaw
 ```
+
+With the gateway running, open a second terminal and run the setup wizard:
+
+```bash
+source .env.local && ./goclaw setup
+```
+
+The wizard covers three steps:
+
+1. **Provider** — choose your LLM provider and paste its API key (OpenRouter is recommended for access to many models)
+2. **Agent** — name your agent and pick its provider and model
+3. **Channel** — select `Telegram`, paste your bot token, and bind it to the agent
+
+You can do the same steps in the dashboard at `http://localhost:18790`.
 
 ## Step 2: Understand the default config
 
@@ -41,22 +49,8 @@ After onboarding, `config.json` looks roughly like this:
   "agents": {
     "defaults": {
       "workspace": "~/.goclaw/workspace",
-      "provider": "openrouter",
-      "model": "anthropic/claude-sonnet-4-5-20250929",
-      "max_tokens": 8192,
-      "max_tool_iterations": 20,
-      "memory": {
-        "enabled": true,
-        "embedding_provider": ""
-      }
-    }
-  },
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "",
-      "dm_policy": "pairing",
-      "reaction_level": "minimal"
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-5-20250929"
     }
   },
   "gateway": {
@@ -72,17 +66,23 @@ After onboarding, `config.json` looks roughly like this:
 }
 ```
 
-`dm_policy: "pairing"` means new users must pair via a browser code before the bot responds. This protects your bot from strangers.
+Providers, agents, and channels are stored in the database, not in this file. Your Telegram channel uses `dm_policy: "pairing"` by default: a new user must be approved before the bot responds. This protects your bot from strangers.
 
 ## Step 3: Pair your Telegram account
 
-Open the web dashboard at `http://localhost:18790`. Go to the pairing page and follow the instructions — you'll send a code to your Telegram bot, and the dashboard confirms the link. Once paired, the bot responds to your messages.
+Send any message to your bot on Telegram. It replies with a pairing code. Approve the code on the **Nodes** page of the web dashboard (`http://localhost:18790`), or in the terminal:
+
+```bash
+./goclaw pairing approve ABCD1234
+```
+
+Once approved, the bot responds to your messages.
 
 Alternatively, use `./goclaw agent chat` to chat directly in the terminal without pairing.
 
 ## Step 4: Customize the personality (SOUL.md)
 
-On first chat, the agent seeds a `SOUL.md` file in your user context. Edit it in the dashboard:
+Your agent has a `SOUL.md` file that defines its personality. Edit it in the dashboard:
 
 Go to **Agents → your agent → Files tab → SOUL.md** and edit inline. For example:
 
@@ -97,16 +97,19 @@ Click **Save** when done.
 <details>
 <summary><strong>Via API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/default/files/SOUL.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "X-GoClaw-User-Id: your-user-id" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-You are a sharp, direct research partner. You prefer short answers over long explanations
-unless the user explicitly asks to dig deeper. You have a dry sense of humor.
-You never hedge with "I think" or "I believe" — just state your answer.
-EOF
+Agent files are edited over WebSocket RPC. Connect to `ws://localhost:18790/ws`, authenticate, and send (`agentId` is your agent's key):
+
+```json
+{
+  "type": "req",
+  "id": "2",
+  "method": "agents.files.set",
+  "params": {
+    "agentId": "assistant",
+    "name": "SOUL.md",
+    "content": "You are a sharp, direct research partner. You prefer short answers over long explanations unless the user explicitly asks to dig deeper. You have a dry sense of humor. You never hedge with \"I think\" or \"I believe\" — just state your answer."
+  }
+}
 ```
 
 </details>
@@ -115,7 +118,7 @@ See [Editing Personality](/editing-personality) for full SOUL.md reference.
 
 ## Step 5: Enable memory
 
-Memory is already on if you selected it in the wizard. The agent uses SQLite + pgvector for hybrid search. Notes are stored with `memory_save` and searched with `memory_search` automatically.
+Memory is on by default for new agents. GoClaw stores it in PostgreSQL and uses pgvector for hybrid search. The agent writes notes to memory files with `write_file` and `edit`, and finds them with `memory_search`. For vector search, enable **Embedding** in the settings of an OpenAI-compatible provider.
 
 To verify memory is active, send your bot: "Remember that I prefer Python over JavaScript." Then in a later session: "What programming language do I prefer?" — the agent recalls from memory.
 
@@ -132,10 +135,10 @@ A few extra touches you can configure in the dashboard under **Agents → your a
 
 | Problem | Solution |
 |---------|----------|
-| Bot doesn't respond in Telegram | Check `dm_policy`. With `"pairing"`, you must complete browser pairing first. Set `"open"` to skip pairing. |
-| Memory not working | Confirm `memory.enabled: true` in config and that an embedding provider has an API key. Check gateway logs for embedding errors. |
-| "No provider configured" error | Ensure the API key env var is set. Run `source .env.local` before `./goclaw`. |
-| Bot responds to everyone | Set `dm_policy: "allowlist"` and `allow_from: ["your_username"]` in `channels.telegram`. |
+| Bot doesn't respond in Telegram | Check `dm_policy`. With `"pairing"`, the owner must approve the code the bot sends you. Set `"open"` to skip pairing. |
+| Memory not working | Confirm memory is enabled for the agent and that a provider has embedding enabled. Check gateway logs for embedding errors. |
+| "No provider configured" error | Add a provider in the dashboard or with `./goclaw setup`, and check that your agent uses it. |
+| Bot responds to everyone | Set `dm_policy: "allowlist"` and `allow_from: ["YOUR_NUMERIC_USER_ID"]` in the Telegram channel's config. Usernames do not match. |
 
 ## What's Next
 

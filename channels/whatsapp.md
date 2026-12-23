@@ -9,36 +9,20 @@ Direct WhatsApp integration. GoClaw connects directly to WhatsApp's multi-device
 3. Scan the QR code with WhatsApp (You > Linked Devices > Link a Device)
 4. Configure DM/group policies as needed
 
-That's it — no bridge to deploy, no extra containers.
-
-### Config File Setup
-
-For config-file-based channels (instead of DB instances):
-
-```json
-{
-  "channels": {
-    "whatsapp": {
-      "enabled": true,
-      "dm_policy": "pairing",
-      "group_policy": "pairing"
-    }
-  }
-}
-```
+That's it — no bridge to deploy, no extra containers. A `channels.whatsapp` block in `config.json` does not start a channel.
 
 ## Configuration
 
-All config keys are in `channels.whatsapp` (config file) or the instance config JSON (DB):
+These keys go in the channel instance's `config`. `enabled` is a field on the instance itself:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | `false` | Enable/disable channel |
+| `enabled` | bool | `true` | Enable/disable channel |
 | `allow_from` | list | -- | User/group ID allowlist |
 | `dm_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
-| `group_policy` | string | `"pairing"` (DB) / `"open"` (config) | `pairing`, `open`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `require_mention` | bool | `false` | Only respond in groups when bot is @mentioned |
-| `history_limit` | int | `200` | Max pending group messages for context (0=disabled) |
+| `history_limit` | int | `200` | Max pending group messages for context (0 = default, negative = disabled) |
 | `block_reply` | bool | -- | Override gateway block_reply (nil=inherit) |
 | `chat_behavior` | object | -- | Override gateway [human-like delivery](/channels-overview#human-like-delivery) for this channel (nil = inherit) |
 
@@ -85,7 +69,7 @@ Available policies:
 | Policy | Behavior |
 |--------|----------|
 | `open` | Accept all messages |
-| `pairing` | Require pairing code approval (default for DB instances) |
+| `pairing` | Require pairing code approval (default) |
 | `allowlist` | Only users in `allow_from` |
 | `disabled` | Reject all messages |
 
@@ -114,7 +98,7 @@ LLM output is converted from Markdown to WhatsApp's native formatting:
 | `**bold**` | `*bold*` | **bold** |
 | `_italic_` | `_italic_` | _italic_ |
 | `~~strikethrough~~` | `~strikethrough~` | ~~strikethrough~~ |
-| `` `inline code` `` | `` `inline code` `` | `code` |
+| `` `inline code` `` | ` ```inline code``` ` | `code` |
 | `# Header` | `*Header*` | **Header** |
 | `[text](url)` | `text url` | text url |
 | `- list item` | `• list item` | • list item |

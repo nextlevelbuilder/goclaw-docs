@@ -13,7 +13,7 @@ Frame đầu tiên gửi sau khi kết nối **phải** là lệnh gọi method 
 | Vấn đề | Nguyên nhân | Giải pháp |
 |--------|-------------|-----------|
 | `UNAUTHORIZED: first request must be 'connect'` | Gửi method khác trước `connect` | Luôn gửi `{"type":"req","method":"connect","params":{...}}` làm frame đầu tiên |
-| `UNAUTHORIZED` trên mọi request | Token thiếu hoặc sai | Kiểm tra header `Authorization` hoặc token trong payload connect |
+| `UNAUTHORIZED` trên mọi request | Token thiếu hoặc sai | Kiểm tra param `token` trong payload connect; header `Authorization` không được dùng cho kết nối WebSocket |
 | Browser pairing bị treo | Đang chờ admin phê duyệt | Chỉ `browser.pairing.status` được phép trước khi pairing hoàn tất — poll method đó |
 | Kết nối bị từ chối ngay lập tức | Origin không có trong allowlist | Thêm origin frontend vào `gateway.allowed_origins` trong config (xem CORS bên dưới) |
 
@@ -35,7 +35,7 @@ Frame đầu tiên gửi sau khi kết nối **phải** là lệnh gọi method 
 
 | Vấn đề | Nguyên nhân | Giải pháp |
 |--------|-------------|-----------|
-| Không nhận được HTTP 101 | URL sai hoặc gateway chưa chạy | Endpoint là `ws://host:8080/ws` (hoặc `wss://` với TLS); kiểm tra gateway đang hoạt động |
+| Không nhận được HTTP 101 | URL sai hoặc gateway chưa chạy | Endpoint là `ws://host:18790/ws` (hoặc `wss://` với TLS); kiểm tra gateway đang hoạt động |
 | `websocket upgrade failed` trong server log | Proxy không chuyển tiếp header `Upgrade` | Cấu hình nginx/caddy để pass `Connection: Upgrade` và `Upgrade: websocket` |
 | Kết nối bị ngắt sau 60 giây không hoạt động | Read deadline timeout | Gateway yêu cầu pong reply mỗi 60 giây; implement pong handler trong client |
 | `websocket read error` trong server log | Client đóng đột ngột (đóng tab, mất mạng) | Bình thường với browser client; implement reconnect với exponential backoff |
@@ -62,20 +62,20 @@ Server giới hạn **512 KB** mỗi WebSocket frame (`maxWSMessageSize = 512 * 
 | Vấn đề | Nguyên nhân | Giải pháp |
 |--------|-------------|-----------|
 | Kết nối bị ngắt giữa chừng | Frame vượt 512 KB | Chia payload lớn thành nhiều request nhỏ; tránh nhúng binary trực tiếp |
-| Upload file thất bại qua WebSocket | Nội dung file nhúng trong frame | Dùng HTTP media upload endpoint (`/api/media/upload`) thay thế |
+| Upload file thất bại qua WebSocket | Nội dung file nhúng trong frame | Dùng HTTP media upload endpoint (`POST /v1/media/upload`) thay thế |
 
 **Quy tắc:** giữ payload request dưới 100 KB. Nội dung lớn nên dùng HTTP endpoint.
 
 ## Giới Hạn Tốc Độ (Rate Limiting)
 
-Rate limiting **tắt theo mặc định**. Khi bật (`gateway.rate_limit_rpm > 0`), gateway áp dụng token-bucket limiter theo từng user với burst là 5.
+Rate limiting **bật theo mặc định** ở mức 20 request mỗi phút. Gateway áp dụng token-bucket limiter theo từng user với burst là 5 trên `chat.send`, và áp dụng cùng giới hạn cho các HTTP chat request.
 
 | Vấn đề | Nguyên nhân | Giải pháp |
 |--------|-------------|-----------|
-| Request bị bỏ qua (không có response) | Vượt rate limit của user | Giảm tần suất gửi request và thử lại |
+| `INVALID_REQUEST: rate limit exceeded — please wait` | Vượt rate limit của user | Giảm tần suất gửi request và thử lại |
 | `security.rate_limited` trong server log | Client vượt `rate_limit_rpm` | Tăng `gateway.rate_limit_rpm` hoặc giảm lưu lượng từ client |
 
-**Ping/pong frame không bị tính** vào rate limit — chỉ các RPC request frame mới bị tính.
+**Ping/pong frame không bị tính** vào rate limit.
 
 Để cấu hình rate limiting:
 
@@ -86,7 +86,7 @@ gateway: {
 }
 ```
 
-Đặt `0` hoặc bỏ qua để tắt (mặc định).
+Đặt `0` trước lần khởi động đầu tiên để tắt. Nếu bỏ qua, giá trị mặc định 20 được áp dụng. Sau lần khởi động đầu tiên, giá trị lưu trong database ghi đè file, vì vậy hãy đổi giới hạn trên trang **Config** của dashboard và khởi động lại gateway.
 
 ## Ping / Pong
 
@@ -119,7 +119,7 @@ Tất cả 5 WebSocket method `chat.*` (`chat.send`, `chat.history`, `chat.injec
 
 | Vấn đề | Nguyên nhân | Giải pháp |
 |--------|-------------|-----------|
-| `FORBIDDEN: session does not belong to user` | User không phải admin cố đọc hoặc ghi session của người khác | Dùng session ID thuộc về user đã xác thực; admin bypass kiểm tra này |
+| `UNAUTHORIZED: permission denied: session` | User không phải admin cố đọc hoặc ghi session của người khác | Dùng session ID thuộc về user đã xác thực; admin bypass kiểm tra này. Session không tồn tại trả về `NOT_FOUND` |
 | Lỗi ownership xuất hiện sau khi nâng cấp | Nâng cấp lên v2.66+ với session ID dùng chung | Mỗi user phải dùng session ID của chính mình; token admin bypass kiểm tra quyền sở hữu |
 
 Đây là bản vá bảo mật (Session IDOR). Nếu integration của bạn dùng session ID chung giữa các user, mỗi user phải xác thực bằng token riêng và session riêng.

@@ -2,7 +2,7 @@
 
 # 飞书 Channel
 
-[飞书](https://www.feishu.cn/) 消息集成，面向中国用户——支持 DM、群组、流式卡片和通过 WebSocket 或 webhook 实现的实时更新。
+[飞书](https://www.feishu.cn/) 消息集成，面向中国用户——通过 WebSocket 或 webhook 支持 DM、群组和消息卡片。
 
 ## 设置
 
@@ -17,56 +17,59 @@
 
 **启用飞书：**
 
+在 dashboard（**Channels → Add Channel**）中创建 channel 实例，或使用 `POST /v1/channels/instances`（参见 [Channel 实例](/channel-instances)）：
+
 ```json
 {
-  "channels": {
-    "feishu": {
-      "enabled": true,
-      "app_id": "YOUR_APP_ID",
-      "app_secret": "YOUR_APP_SECRET",
-      "connection_mode": "websocket",
-      "domain": "feishu",
-      "dm_policy": "pairing",
-      "group_policy": "open"
-    }
+  "name": "my-feishu-bot",
+  "channel_type": "feishu",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "app_id": "YOUR_APP_ID",
+    "app_secret": "YOUR_APP_SECRET"
+  },
+  "config": {
+    "connection_mode": "websocket",
+    "domain": "feishu",
+    "dm_policy": "pairing",
+    "group_policy": "pairing"
   }
 }
 ```
 
+`config.json` 中的 channel 配置块和 channel token 环境变量不会启动任何 channel。
+
 ## 配置
 
-所有配置项位于 `channels.feishu`：
+`app_id`、`app_secret`、`encrypt_key` 和 `verification_token` 放在实例的 `credentials` 中；其他配置项放在其 `config` 中。`enabled` 是实例本身的字段：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | 启用/禁用 channel |
+| `enabled` | bool | true | 启用/禁用 channel |
 | `app_id` | string | 必填 | 飞书开发者控制台的 App ID |
 | `app_secret` | string | 必填 | 飞书开发者控制台的 App Secret |
 | `encrypt_key` | string | -- | 可选消息加密密钥 |
 | `verification_token` | string | -- | 可选 webhook 验证 token |
-| `domain` | string | `"feishu"` | 中国用户用 `"feishu"`，国际版用 `"lark"` |
+| `domain` | string | `"lark"` | 中国用户用 `"feishu"`（必须显式设置），国际版用 `"lark"` |
 | `connection_mode` | string | `"websocket"` | `"websocket"` 或 `"webhook"` |
-| `webhook_port` | int | 3000 | Webhook 服务器端口（0=挂载到 gateway mux） |
+| `webhook_port` | int | 0 | 独立 webhook 服务器的端口（0 = 共用 gateway 端口） |
 | `webhook_path` | string | `"/feishu/events"` | Webhook 端点路径 |
 | `allow_from` | list | -- | 用户 ID 白名单（DM） |
 | `dm_policy` | string | `"pairing"` | `pairing`、`allowlist`、`open`、`disabled` |
-| `group_policy` | string | `"open"` | `open`、`allowlist`、`disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`、`open`、`allowlist`、`disabled` |
 | `group_allow_from` | list | -- | 群组 ID 白名单 |
 | `require_mention` | bool | true | 群组中是否需要提及 bot |
 | `topic_session_mode` | string | `"disabled"` | `"disabled"` 或 `"enabled"`（线程隔离） |
 | `text_chunk_limit` | int | 4000 | 每条消息最大文本字符数 |
 | `media_max_mb` | int | 30 | 最大媒体文件大小（MB） |
 | `render_mode` | string | `"auto"` | `"auto"`（自动检测）、`"card"`、`"raw"` |
-| `streaming` | bool | true | 启用流式卡片更新 |
-| `reaction_level` | string | `"off"` | `off`、`minimal`（仅 ⏳）、`full` |
-| `history_limit` | int | -- | 从历史加载的最大消息数 |
-| `block_reply` | bool | -- | 屏蔽回复消息上下文 |
+| `streaming` | bool | true | 可设置，但目前不起作用 |
+| `reaction_level` | string | -- | `off` 禁用表情回应。`full` 或未设置时，在 agent 工作期间显示 Typing 表情回应。`minimal` 不显示任何内容。Dashboard 表单预填 `off` |
+| `history_limit` | int | 200 | 用作上下文的待处理群组消息最大数量（0 = 默认值，负数 = 禁用） |
+| `block_reply` | bool | -- | 覆盖 gateway 的 block_reply（nil=继承） |
 | `chat_behavior` | object | -- | 为此 channel 覆盖 gateway 的[拟人化投递](/channels-overview#human-like-delivery)（nil = 继承） |
-| `stt_proxy_url` | string | -- | 语音转文字代理 URL |
-| `stt_api_key` | string | -- | 语音转文字 API key |
-| `stt_tenant_id` | string | -- | 语音转文字租户 ID |
-| `stt_timeout_seconds` | int | -- | 语音转文字请求超时 |
-| `voice_agent_id` | string | -- | 处理语音消息的 agent ID |
+| `voice_agent_id` | string | -- | 处理语音消息的 agent 的 key |
 
 ## 传输模式
 
@@ -84,7 +87,7 @@
 
 飞书通过 HTTP POST 发送事件。两种选项：
 
-1. **挂载到 gateway mux**（`webhook_port: 0`）：处理器共享主 gateway 端口
+1. **挂载到 gateway mux**（`webhook_port: 0`，默认）：处理器共享主 gateway 端口
 2. **独立服务器**（`webhook_port: 3000`）：专用 webhook 监听器
 
 ```json
@@ -99,23 +102,17 @@
 - Gateway mux：`https://your-gateway.com/feishu/events`
 - 独立服务器：`https://your-webhook-host:3000/feishu/events`
 
+在 gateway mux 模式下，路由在 gateway 启动时挂载。如果在 gateway 运行期间创建 webhook 模式的实例，请重启 gateway，使该 URL 生效。
+
 ## 功能特性
 
 ### 流式卡片
 
-以带动画的交互式卡片消息实时更新：
+回复不会流式输出。GoClaw 在每条回复完成后发送，由 `render_mode` 决定格式：
 
-```mermaid
-flowchart TD
-    START["Agent 开始响应"] --> CREATE["创建流式卡片"]
-    CREATE --> SEND["发送卡片消息<br/>（streaming_mode: true）"]
-    SEND --> UPDATE["用累积分块更新卡片文本<br/>（节流：最小 100ms）"]
-    UPDATE -->|"更多分块"| UPDATE
-    UPDATE -->|"完成"| CLOSE["关闭流<br/>（streaming_mode: false）"]
-    CLOSE --> FINAL["用户看到完整响应"]
-```
-
-更新节流以防止频率限制。显示使用 50ms 动画频率（每步 2 个字符）。
+- `auto`（默认）— 回复包含代码块或表格时使用交互式卡片，否则使用文本消息
+- `card` — 始终使用交互式卡片
+- `raw` — 始终使用文本消息
 
 ### 媒体处理
 
@@ -198,31 +195,11 @@ list_group_members(channel?, chat_id?) → { count, members: [{ member_id, name 
 
 > 此工具仅适用于飞书/Lark channel。不会出现在其他 channel 类型的工具列表中。
 
-### 每个话题的工具白名单
-
-论坛话题支持自己的工具白名单。在 agent 工具设置或 channel 元数据下配置：
-
-| 值 | 行为 |
-|-------|----------|
-| `nil`（省略） | 继承父群组的工具白名单 |
-| `[]`（空） | 此话题不允许任何工具 |
-| `["web_search", "group:fs"]` | 仅允许这些工具 |
-
-`group:fs` 前缀选择 `fs`（Feishu）工具组中的所有工具。遵循与 Telegram 话题配置相同的 `group:xxx` 语法。
-
 ### 语音转文字
 
-通过配置 STT 服务转写语音消息：
+配置 ElevenLabs API key（`tts.elevenlabs.api_key` 或 `GOCLAW_TTS_ELEVENLABS_API_KEY`）后，语音消息由 ElevenLabs 转写。每条消息的转写时限为 10 秒。
 
-```json
-{
-  "stt_proxy_url": "https://your-stt-service.com",
-  "stt_api_key": "YOUR_STT_KEY",
-  "stt_timeout_seconds": 30
-}
-```
-
-设置 `voice_agent_id` 将转写后的语音消息路由到特定 agent。
+在实例的 `config` 中设置 `voice_agent_id`，将语音消息路由到特定 agent。
 
 ## 故障排查
 
@@ -231,7 +208,7 @@ list_group_members(channel?, chat_id?) → { count, members: [{ member_id, name 
 | "Invalid app credentials" | 检查 app_id 和 app_secret。确保应用已发布。 |
 | Webhook 未收到事件 | 验证 webhook URL 可公开访问。检查飞书开发者控制台的事件订阅。 |
 | WebSocket 持续断连 | 检查网络。验证应用有 `im:message` 权限。 |
-| 流式卡片不更新 | 确保 `streaming: true`。检查 `render_mode`（auto/card）。短于限制的消息以纯文本渲染。 |
+| 回复未以卡片显示 | 检查 `render_mode`。使用 `auto` 时，只有包含代码块或表格的回复才使用卡片。 |
 | 媒体上传失败 | 验证文件类型匹配。检查文件大小是否在 `media_max_mb` 以内。 |
 | 提及未解析 | 确保 bot 被提及。检查 webhook payload 中的提及列表。 |
 | 域名错误 | 中国用户必须设置 `domain: "feishu"`。国际用户使用 `domain: "lark"`。 |

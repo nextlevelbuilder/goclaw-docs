@@ -13,43 +13,36 @@ Zalo 个人使用**非官方逆向工程协议**。你的账号随时可能被 Z
 ## 设置
 
 **前置条件：**
-- 持有凭据的个人 Zalo 账号
-- 凭据以 JSON 文件形式存储
-
-**创建凭据 JSON：**
-
-```json
-{
-  "phone": "84987654321",
-  "password": "your_password_here",
-  "device_id": "your_device_id"
-}
-```
+- 个人 Zalo 账号
+- 手机上的 Zalo 应用，用于扫描登录 QR 码
 
 **启用 Zalo 个人：**
 
+1. 在 dashboard 中进入 **Channels → Add Channel**，选择 Zalo Personal
+2. 选择 agent 并创建实例
+3. 使用 Zalo 应用扫描 QR 码
+
+GoClaw 将登录会话保存为实例的凭据（`imei`、`cookie`、`userAgent` 以及可选的 `language`）并启动 channel。你无需输入手机号或密码。
+
+实例 `config` 示例：
+
 ```json
 {
-  "channels": {
-    "zalo_personal": {
-      "enabled": true,
-      "credentials_path": "/home/goclaw/.goclaw/zalo-creds.json",
-      "dm_policy": "allowlist",
-      "group_policy": "allowlist",
-      "allow_from": ["friend_zalo_id", "group_chat_id"]
-    }
-  }
+  "dm_policy": "allowlist",
+  "group_policy": "allowlist",
+  "allow_from": ["friend_zalo_id", "group_chat_id"]
 }
 ```
 
+`config.json` 中的 `channels.zalo_personal` 配置块不会启动 channel。
+
 ## 配置
 
-所有配置项位于 `channels.zalo_personal`：
+这些配置项放在 channel 实例的 `config` 中。`enabled` 是实例本身的字段：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | 启用/禁用 channel |
-| `credentials_path` | string | -- | 凭据 JSON 文件路径 |
+| `enabled` | bool | true | 启用/禁用 channel |
 | `allow_from` | list | -- | 用户/群组 ID 白名单 |
 | `dm_policy` | string | `"allowlist"` | `pairing`、`allowlist`、`open`、`disabled`（严格默认值） |
 | `group_policy` | string | `"allowlist"` | `open`、`allowlist`、`disabled`（严格默认值） |
@@ -69,7 +62,7 @@ Zalo 个人使用**非官方逆向工程协议**。你的账号随时可能被 Z
 | 群组支持 | 否 | 是 |
 | 默认 DM 策略 | `pairing` | `allowlist`（严格） |
 | 默认群组策略 | 无 | `allowlist`（严格） |
-| 认证方式 | API key | 凭据（手机号 + 密码） |
+| 认证方式 | API key | QR 码登录 |
 | 风险等级 | 无 | 高（账号可能被封禁） |
 | 推荐用途 | 正式 bot | 仅限开发/测试 |
 
@@ -95,7 +88,7 @@ Zalo 个人使用**非官方逆向工程协议**。你的账号随时可能被 Z
 
 ### 认证
 
-需要包含手机号、密码和设备 ID 的凭据文件。首次连接时，账号可能需要 Zalo 的 QR 扫描或额外验证。
+使用 Zalo 应用扫描 QR 码登录。GoClaw 会存储生成的会话，并在重启时复用。
 
 **QR 重新认证**：通过 QR 扫描重新认证（如 session 过期后），GoClaw 在启动新 QR 流程前安全取消上一个 session。此竞态安全取消防止重复 session 同时运行，避免登录尝试冲突。
 
@@ -107,8 +100,8 @@ Zalo 个人使用**非官方逆向工程协议**。你的账号随时可能被 Z
 
 连接失败时：
 - 最多 10 次重启尝试
-- 指数退避：1s → 最大 60s
-- 错误码 3000 的特殊处理：60 秒初始延迟（通常是频率限制）
+- 指数退避：2s → 最大 60s
+- 错误码 3000 的特殊处理：60 秒初始延迟（重复会话——该账号已在其他地方连接）
 - 每个线程的 Typing 控制器（本地 key）
 
 ## 故障排查
@@ -116,9 +109,9 @@ Zalo 个人使用**非官方逆向工程协议**。你的账号随时可能被 Z
 | 问题 | 解决方案 |
 |-------|----------|
 | "Account locked" | 你的账号被 Zalo 限制。这在 bot 集成中经常发生。请改用 Zalo OA。 |
-| "Invalid credentials" | 验证凭据文件中的手机号、密码和设备 ID。如果 Zalo 需要验证则重新认证。 |
+| "Invalid credentials" | 已保存的会话已过期或被撤销。请在 dashboard 中使用 QR 码重新登录。 |
 | 未收到消息 | 检查 `allow_from` 是否包含发送者。验证 DM/群组策略不是 `disabled`。 |
-| Bot 持续断连 | Zalo 可能在进行频率限制。检查日志中的错误码 3000。等待 60 秒以上再重连。 |
+| Bot 持续断连 | 检查日志中的代码 3000（重复会话）。关闭使用同一账号的其他会话，例如 Zalo Web 或另一个 GoClaw 实例。 |
 | "Unofficial API"警告 | 此为预期行为。承认风险后仅用于开发/测试。 |
 
 ## 下一步

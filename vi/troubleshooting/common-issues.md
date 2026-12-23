@@ -13,33 +13,30 @@ Trang này bao gồm các vấn đề bạn thường gặp khi khởi động G
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |--------|-------------|------------|
 | `failed to load config` | Đường dẫn config file sai hoặc JSON5 malformed | Kiểm tra env var `GOCLAW_CONFIG`; validate cú pháp JSON5 |
-| `No AI provider API key found` | Env var API key chưa được load | Chạy `source .env.local && ./goclaw` hoặc chạy lại `./goclaw onboard` |
 | `ping postgres: dial error` | PostgreSQL không chạy hoặc DSN sai | Xác minh `GOCLAW_POSTGRES_DSN`; kiểm tra Postgres đang chạy |
-| `open discord session` error | Discord bot token không hợp lệ | Kiểm tra lại `GOCLAW_DISCORD_TOKEN` trong env |
+| `open discord session` error | Discord bot token không hợp lệ | Kiểm tra lại `token` trên [channel instance](/channel-instances) Discord |
 | `sandbox disabled: Docker not available` | Docker không cài/chạy nhưng sandbox mode được đặt | Cài Docker hoặc đặt `sandbox.mode: "off"` trong config |
-| Port already in use | Một process khác đang dùng cùng port | Đổi `GOCLAW_PORT` (mặc định `8080`) hoặc kill process chiếm port |
+| Port already in use | Một process khác đang dùng cùng port | Đổi `GOCLAW_PORT` (mặc định `18790`) hoặc kill process chiếm port |
 | `database schema is outdated` | Chưa chạy migration sau khi nâng cấp binary | Chạy `./goclaw upgrade` (hoặc đặt `GOCLAW_AUTO_UPGRADE=true`) |
 | `database schema is dirty` | Migration trước đó thất bại giữa chừng | Chạy `./goclaw migrate force <version-1>` rồi `./goclaw upgrade` |
 | `database schema is newer than this binary` | Đang dùng binary cũ với DB mới hơn | Nâng cấp binary GoClaw lên phiên bản mới nhất |
 
-**Kiểm tra nhanh:** GoClaw tự phát hiện thiếu provider config và in thông báo hữu ích:
+**Chưa cấu hình provider?** Gateway vẫn khởi động khi không có provider, nhưng agent không thể trả lời. Thêm provider trong dashboard, hoặc chạy setup wizard trong khi gateway đang chạy:
 
-```
-No AI provider API key found. Did you forget to load your secrets?
-
-  source .env.local && ./goclaw
+```bash
+source .env.local && ./goclaw setup
 ```
 
 ## WebSocket Connection Lỗi
 
-WebSocket endpoint là `ws://localhost:8080/ws`. Frame đầu tiên gửi đi **phải** là method `connect` — bất kỳ method nào khác sẽ trả về `ErrUnauthorized: first request must be 'connect'`.
+WebSocket endpoint là `ws://localhost:18790/ws`. Frame đầu tiên gửi đi **phải** là method `connect` — bất kỳ method nào khác sẽ trả về `ErrUnauthorized: first request must be 'connect'`.
 
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |--------|-------------|------------|
 | `first request must be 'connect'` | Sai thứ tự frame | Gửi `{"type":"req","method":"connect","params":{...}}` trước |
 | `invalid frame` / `malformed request` | JSON xấu | Validate frame theo wire type trong `pkg/protocol` |
 | `websocket read error` (log) | Client đóng đột ngột | Bình thường khi tab trình duyệt đóng; kiểm tra logic reconnect phía client |
-| Rate limited (không có response) | Quá nhiều request mỗi user | Gateway áp dụng per-user token-bucket rate limiting; chờ và retry |
+| `INVALID_REQUEST: rate limit exceeded — please wait` | Quá nhiều request mỗi user | Gateway áp dụng per-user token-bucket rate limiting; chờ và retry |
 | CORS block trong browser | Browser enforce same-origin | Thêm origin frontend của bạn vào `gateway.allowed_origins` trong config |
 | Tin nhắn vượt 512 KB | WebSocket frame lớn hơn giới hạn server | Chia nhỏ payload; GoClaw đóng connection với `ErrReadLimit` khi vượt giới hạn |
 
@@ -51,7 +48,7 @@ WebSocket endpoint là `ws://localhost:8080/ws`. Frame đầu tiên gửi đi **
 | `HTTP 429` từ provider | Hit rate limit upstream | GoClaw tự retry (tối đa 3× với exponential backoff); nếu kéo dài, giảm request volume |
 | `HTTP 404` / model not found | Tên model sai hoặc không khả dụng | Kiểm tra tên model trong agent config với danh sách model hiện tại của provider |
 | Agent trả về reply rỗng | Lỗi system prompt hoặc giới hạn token | Kiểm tra file `bootstrap/`; review context window usage trong session tracing |
-| Tool call không thực thi | Thiếu tool registration hoặc sandbox cấu hình sai | Kiểm tra log khởi động tìm dòng `registered tool:`; xác minh Docker nếu sandbox bật |
+| Tool call không thực thi | Thiếu tool registration hoặc sandbox cấu hình sai | Kiểm tra tool đã được bật trong mục **Built-in Tools** trên dashboard và được tool policy của agent cho phép; xác minh Docker nếu sandbox bật |
 
 GoClaw retry khi gặp `429`, `500`, `502`, `503`, `504`, và network error (connection reset, EOF, timeout) với exponential backoff bắt đầu 300ms, tối đa 30s.
 

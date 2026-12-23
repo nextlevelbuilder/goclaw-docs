@@ -48,77 +48,51 @@ WebSocket 无需外部 token——客户端使用你的 gateway token 认证。
 
 启动后应看到如下日志：
 ```
-channel=telegram status=connected bot=@YourBotName
-channel=discord  status=connected guild_count=2
-gateway          status=listening addr=0.0.0.0:18790
+INFO telegram bot connected username=YourBotName
+INFO discord bot connected username=YourBotName id=...
+INFO goclaw gateway starting ...
 ```
 
 <details>
-<summary><strong>通过 config.json</strong></summary>
+<summary><strong>通过 API</strong></summary>
 
-将所有 channel 配置添加到 `config.json`。密钥（token）放入 `.env.local`——不放在配置文件中。
+每个 channel 发送一个请求。`agent_id` 是你的 agent 的 UUID，可从 `GET /v1/agents/{agent_key}` 获取：
 
-`config.json`：
-```json
-{
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "",
+```bash
+curl -X POST http://localhost:18790/v1/channels/instances \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "main-telegram",
+    "channel_type": "telegram",
+    "agent_id": "YOUR_AGENT_UUID",
+    "credentials": { "token": "YOUR_TELEGRAM_BOT_TOKEN" },
+    "config": {
       "dm_policy": "pairing",
-      "group_policy": "open",
       "require_mention": true,
       "reaction_level": "minimal"
-    },
-    "discord": {
-      "enabled": true,
-      "token": "",
+    }
+  }'
+
+curl -X POST http://localhost:18790/v1/channels/instances \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "main-discord",
+    "channel_type": "discord",
+    "agent_id": "YOUR_AGENT_UUID",
+    "credentials": { "token": "YOUR_DISCORD_BOT_TOKEN" },
+    "config": {
       "dm_policy": "open",
-      "group_policy": "open",
       "require_mention": true,
       "history_limit": 50
     }
-  },
-  "gateway": {
-    "host": "0.0.0.0",
-    "port": 18790,
-    "token": ""
-  }
-}
+  }'
 ```
 
-`.env.local`（仅密钥——永远不要提交此文件）：
-```bash
-export GOCLAW_TELEGRAM_TOKEN="123456:ABCDEFGHIJKLMNOPQRSTUVWxyz"
-export GOCLAW_DISCORD_TOKEN="your-discord-bot-token"
-export GOCLAW_GATEWAY_TOKEN="your-gateway-token"
-export GOCLAW_POSTGRES_DSN="postgres://user:pass@localhost:5432/goclaw"
-```
-
-当配置中 `token` 字段为空时，GoClaw 从环境变量读取 channel token。
-
-添加绑定将消息路由到你的 agent：
-
-```json
-{
-  "bindings": [
-    {
-      "agentId": "my-assistant",
-      "match": { "channel": "telegram" }
-    },
-    {
-      "agentId": "my-assistant",
-      "match": { "channel": "discord" }
-    }
-  ]
-}
-```
-
-启动 gateway：
-
-```bash
-source .env.local && ./goclaw
-```
+`config.json` 中的 channel 配置块和 `bindings`，以及 channel token 环境变量，都不会启动 channel 或为其路由。完整 API 参见 [Channel 实例](/channel-instances)。
 
 </details>
 
@@ -143,14 +117,17 @@ ws.onopen = () => {
 };
 
 // 发送聊天消息
+let chatId;
 function chat(message) {
+  chatId = String(Date.now());
   ws.send(JSON.stringify({
     type: 'req',
-    id: String(Date.now()),
-    method: 'chat',
+    id: chatId,
+    method: 'chat.send',
     params: {
-      agent: 'my-assistant',
-      message: message
+      agentId: 'my-assistant',
+      message: message,
+      stream: true
     }
   }));
 }
@@ -158,10 +135,11 @@ function chat(message) {
 // 监听响应和流式 chunk
 ws.onmessage = (e) => {
   const frame = JSON.parse(e.data);
-  if (frame.type === 'event' && frame.event === 'chunk') {
-    process.stdout.write(frame.payload.text);
+  if (frame.type === 'event' && frame.event === 'agent' && frame.payload.type === 'chunk') {
+    process.stdout.write(frame.payload.payload.content);
   }
-  if (frame.type === 'res' && frame.method === 'chat') {
+  // 响应携带请求 id，而不是 method
+  if (frame.type === 'res' && frame.id === chatId) {
     console.log('\n[done]');
   }
 };
@@ -171,23 +149,13 @@ ws.onmessage = (e) => {
 
 ## 第 4 步：验证跨 channel 隔离
 
-会话默认按 channel 和用户隔离（`dm_scope: "per-channel-peer"`）。这意味着：
+私信会话始终按 channel 和用户隔离。这意味着：
 - Telegram 上的 Alice 和 Discord 上的 Alice 有**独立的**对话历史
 - Agent 将她们视为不同的用户
 
 在仪表盘中验证隔离：进入 **Sessions** 并按 agent 过滤——你应该看到每个 channel 的独立会话。
 
-如果你希望同一用户跨 channel 共享一个会话，在 `config.json` 中设置 `dm_scope: "per-peer"`：
-
-```json
-{
-  "sessions": {
-    "dm_scope": "per-peer"
-  }
-}
-```
-
-当相同的 `user_id` 从任何 channel 连接时，这会共享对话历史。
+该范围是固定的。`config.json` 中较旧的 `sessions.dm_scope` 设置会被忽略；如果将其设为其他值，gateway 会记录警告。
 
 ## Telegram 消息处理
 
@@ -203,9 +171,9 @@ Telegram 有 4096 字符消息限制。GoClaw 自动处理长响应：
 | 特性 | Telegram | Discord | WebSocket |
 |---------|----------|---------|-----------|
 | 设置 | @BotFather token | Developer Portal token | 无（使用 gateway token）|
-| 默认 DM policy | `pairing` | `open` | 通过 gateway token 认证 |
+| 默认 DM policy | `pairing` | `pairing` | 通过 gateway token 认证 |
 | 群组/服务器支持 | 是 | 是 | 不适用 |
-| 流式传输 | 可选（`dm_stream`）| 通过消息编辑 | 原生（chunk 事件）|
+| 流式传输 | 可选（`dm_stream`）| 否（仅最终回复） | 原生（chunk 事件）|
 | 群组中需要 @ | 是（默认）| 是（默认）| 不适用 |
 | 自定义客户端 | 否 | 否 | 是 |
 
@@ -245,16 +213,16 @@ WebSocket 客户端（通常是开发者或内部工具）可以保留完整的�
 
 | 问题 | 解决方案 |
 |---------|----------|
-| Telegram bot 不响应 | 检查 `dm_policy`。默认是 `"pairing"`——先完成浏览器配对，或设置 `"open"` 用于测试。 |
+| Telegram bot 不响应 | 检查 `dm_policy`。默认是 `"pairing"`——审批 bot 回复的配对码（通过仪表盘或 `goclaw pairing approve <code>`），或设置 `"open"` 用于测试。 |
 | Discord bot 在服务器中离线 | 确认 bot 已通过 OAuth2 URL 生成器（含 `bot` scope 和 `Send Messages` 权限）添加到服务器。 |
-| WebSocket 连接被拒绝 | 确保 connect 帧中的 `token` 与 `GOCLAW_GATEWAY_TOKEN` 匹配。空 token 只获得只读角色。 |
-| 消息路由到错误的 agent | 在仪表盘 → Channels 中检查 channel 实例的 agent 分配。使用 config.json 时，第一个匹配的绑定优先。 |
-| 同一用户在 Telegram 和 Discord 上获得不同会话 | 默认 `dm_scope: "per-channel-peer"` 的预期行为。设置 `"per-peer"` 以跨 channel 共享会话。 |
+| WebSocket 连接被拒绝 | 确保 connect 帧中的 `token` 与 `GOCLAW_GATEWAY_TOKEN` 匹配。空 token 会启动[浏览器配对](/channel-browser-pairing)，并在审批通过前保持未认证状态；错误的 token 会被拒绝并返回 `UNAUTHORIZED`。 |
+| 消息路由到错误的 agent | 在仪表盘 → Channels 中检查 channel 实例的 agent 分配。 |
+| 同一用户在 Telegram 和 Discord 上获得不同会话 | 预期行为。会话始终按 channel 分开。 |
 
 ## 下一步
 
 - [Telegram Channel](/channel-telegram) — 完整 Telegram 配置参考，包括群组、话题和 STT
-- [Discord Channel](/channel-discord) — Discord gateway intents 和流式设置
+- [Discord Channel](/channel-discord) — Discord gateway intents 和设置
 - [WebSocket Channel](/channel-websocket) — 完整 RPC 协议参考
 - [个人助理](/recipe-personal-assistant) — 单 channel 起点
 

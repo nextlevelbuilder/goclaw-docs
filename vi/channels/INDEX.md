@@ -9,12 +9,12 @@ Tài liệu đầy đủ cho tất cả các tích hợp nền tảng nhắn tin
 3. **[Bitrix24](./bitrix24.md)** — Cài đặt imbot qua OAuth portal, MCP theo từng người, dedup
 4. **[Discord](./discord.md)** — Gateway API, placeholder editing, threads
 5. **[Slack](./slack.md)** — Socket Mode, threads, streaming, reactions, debounce
-6. **[Larksuite](./larksuite.md)** — WebSocket/Webhook, streaming cards, media
+6. **[Larksuite](./larksuite.md)** — WebSocket/Webhook, message cards, media
 7. **[Zalo OA](./zalo-oa.md)** — Official Account, chỉ DM, pairing, hình ảnh
 8. **[Zalo Cá nhân](./zalo-personal.md)** — Tài khoản cá nhân (không chính thức), DM + nhóm
 9. **[WhatsApp](./whatsapp.md)** — Kết nối trực tiếp, xác thực QR, media, typing indicators, pairing
 10. **[WebSocket](./websocket.md)** — RPC trực tiếp, custom client, streaming events
-11. **[Ghép nối trình duyệt](./browser-pairing.md)** — Xác thực mã 8 ký tự, session token
+11. **[Ghép nối trình duyệt](./browser-pairing.md)** — Xác thực mã 8 ký tự, phê duyệt thiết bị
 
 ## Bảng so sánh kênh
 
@@ -24,31 +24,28 @@ Tài liệu đầy đủ cho tất cả các tích hợp nền tảng nhắn tin
 | **Transport** | Polling | Gateway | Socket Mode | WS/Webhook | Polling | Protocol | Kết nối trực tiếp | WebSocket |
 | **Hỗ trợ DM** | Có | Có | Có | Có | Có | Có | Có | N/A |
 | **Hỗ trợ nhóm** | Có | Có | Có | Có | Không | Có | Có | N/A |
-| **Streaming** | Có | Có | Có | Có | Không | Không | Không | Có |
+| **Streaming** | Có | Không | Có | Không | Không | Không | Không | Có |
 | **Định dạng** | HTML | Markdown | mrkdwn | Cards | Plain | Plain | WA native | JSON |
-| **Media** | Ảnh, Voice, File | File, Embeds | File (20MB) | Ảnh, File | Ảnh | -- | Ảnh, Video, Audio, Docs | N/A |
-| **Xác thực** | Token | Token | 3 Token | App ID + Secret | API Key | Credentials | QR Code | Token + Pairing |
+| **Media** | Ảnh, Voice, File | File, Embeds | File (20MB) | Ảnh, File | Ảnh | Ảnh, File | Ảnh, Video, Audio, Docs | N/A |
+| **Xác thực** | Token | Token | 2 Token | App ID + Secret | API Key | QR Code | QR Code | Token + Pairing |
 | **Mức rủi ro** | Thấp | Thấp | Thấp | Thấp | Thấp | Cao | Trung bình | Thấp |
 
 ## File cấu hình
 
-Tất cả cấu hình kênh nằm trong `config.json` gốc:
+Các kênh chạy dưới dạng **channel instance** lưu trong database, không phải từ `config.json`. Tạo instance trong dashboard (**Channels > Add Channel**), bằng `goclaw channels add` (Telegram, Discord), hoặc bằng `POST /v1/channels/instances`:
 
 ```json
 {
-  "channels": {
-    "telegram": { ... },
-    "discord": { ... },
-    "slack": { ... },
-    "feishu": { ... },
-    "zalo": { ... },
-    "zalo_personal": { ... },
-    "whatsapp": { ... }
-  }
+  "name": "my-telegram-bot",
+  "channel_type": "telegram",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_BOT_TOKEN" },
+  "config": { "dm_policy": "pairing" }
 }
 ```
 
-Giá trị bí mật (token, API key) được tải từ biến môi trường hoặc `.env.local`, không bao giờ lưu trong `config.json`.
+Giá trị bí mật (token, API key) nằm trong `credentials`, mọi thứ khác nằm trong `config`. Các khối kênh trong `config.json` và biến môi trường chứa token của kênh không khởi động kênh nào. Xem [Channel Instances](/channel-instances) để biết API đầy đủ.
 
 ## Các mẫu chung
 
@@ -56,7 +53,7 @@ Giá trị bí mật (token, API key) được tải từ biến môi trường 
 
 Tất cả kênh hỗ trợ kiểm soát truy cập DM:
 
-- `pairing` — Yêu cầu phê duyệt mã 8 ký tự (mặc định cho Telegram, Larksuite, Zalo)
+- `pairing` — Yêu cầu phê duyệt mã 8 ký tự (mặc định cho Telegram, Discord, Slack, Larksuite, Zalo OA, WhatsApp)
 - `allowlist` — Chỉ người dùng được liệt kê (giới hạn cho thành viên nhóm)
 - `open` — Chấp nhận tất cả DM (bot công khai)
 - `disabled` — Không DM (chỉ nhóm)
@@ -66,6 +63,7 @@ Tất cả kênh hỗ trợ kiểm soát truy cập DM:
 Cho các kênh hỗ trợ nhóm:
 
 - `open` — Chấp nhận tất cả nhóm
+- `pairing` — Yêu cầu phê duyệt cho từng nhóm (mặc định cho Telegram, Discord, Slack, Larksuite, WhatsApp)
 - `allowlist` — Chỉ nhóm được liệt kê
 - `disabled` — Không nhắn tin nhóm
 
@@ -83,7 +81,7 @@ Tất cả kênh:
 
 ### Bot không phản hồi
 
-1. Kiểm tra kênh `enabled: true` trong config
+1. Kiểm tra channel instance đã được bật
 2. Kiểm tra cài đặt chính sách (DM policy, group policy)
 3. Kiểm tra allowlist (nếu có)
 4. Kiểm tra log lỗi

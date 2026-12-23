@@ -4,7 +4,7 @@
 
 ## Overview
 
-A **channel instance** is a named connection between one messaging account and one agent. It stores the account credentials (encrypted at rest), an optional channel-specific config, and the ID of the agent that owns it.
+A **channel instance** is a named connection between one messaging account and one agent. It stores the account credentials (encrypted at rest when `GOCLAW_ENCRYPTION_KEY` is set), an optional channel-specific config, and the ID of the agent that owns it.
 
 Because instances are stored in the database and identified by UUID, you can:
 
@@ -33,9 +33,9 @@ Instances whose `name` equals a bare channel type (`telegram`, `discord`, `feish
 | `channel_type` | Description |
 |---|---|
 | `telegram` | Telegram bot (Bot API token) |
-| `discord` | Discord bot (bot token + application ID) |
+| `discord` | Discord bot (bot token) |
 | `slack` | Slack workspace (OAuth bot token + app token) |
-| `whatsapp` | WhatsApp Business (via Meta Cloud API) |
+| `whatsapp` | WhatsApp account linked by QR code (native multi-device client) |
 | `zalo_oa` | Zalo Official Account |
 | `zalo_personal` | Zalo personal account |
 | `feishu` | Feishu / Lark bot |
@@ -137,7 +137,7 @@ GET /v1/channels/instances
 Query parameters: `search`, `limit` (max 200, default 50), `offset`.
 
 ```bash
-curl http://localhost:8080/v1/channels/instances \
+curl http://localhost:18790/v1/channels/instances \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -161,7 +161,7 @@ GET /v1/channels/instances/{id}
 ```
 
 ```bash
-curl http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -176,7 +176,7 @@ POST /v1/channels/instances
 Required fields: `name`, `channel_type`, `agent_id`.
 
 ```bash
-curl -X POST http://localhost:8080/v1/channels/instances \
+curl -X POST http://localhost:18790/v1/channels/instances \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -205,7 +205,7 @@ Send only the fields you want to change. Credential updates are **merged** into 
 
 ```bash
 # Rotate just the bot token, keep other credentials intact
-curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X PUT http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -215,7 +215,7 @@ curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
 
 ```bash
 # Disable an instance without deleting it
-curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X PUT http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{ "enabled": false }'
@@ -234,7 +234,7 @@ DELETE /v1/channels/instances/{id}
 Returns `403 Forbidden` if the instance is a default (seeded) instance.
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X DELETE http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -270,7 +270,7 @@ When a channel enters `failed` or `degraded` state, GoClaw classifies the error 
 
 Each failed channel includes a `remediation` object with a `code`, `headline`, and `hint` pointing to the relevant UI surface (`credentials`, `advanced`, `reauth`, or `details`). For example, a Zalo Personal auth failure suggests re-opening the sign-in flow rather than checking credentials.
 
-Health data is available in the channel instance detail view in the Web UI and via the `GET /v1/channels/instances/{id}` endpoint.
+Health data is available in the Web UI and via the `channels.status` WebSocket method. The REST instance endpoints do not return it.
 
 ---
 
@@ -302,7 +302,7 @@ DELETE /v1/channels/instances/{id}/writers/{userId}?group_id=<group_id>
 
 ## Credentials security
 
-- Credentials are **AES-encrypted** before storage in PostgreSQL.
+- Credentials are **AES-encrypted** before storage when `GOCLAW_ENCRYPTION_KEY` is set. Without the key they are stored unencrypted, so set it before you add credentials.
 - API responses **never return plaintext credentials** — all values are replaced with `"***"`.
 - `has_credentials: true` in the response confirms credentials are stored.
 - Partial credential updates are safe: GoClaw merges the new keys into the existing (decrypted) object before re-encrypting.
@@ -316,7 +316,7 @@ DELETE /v1/channels/instances/{id}/writers/{userId}?group_id=<group_id>
 | `403` on delete | Instance is a default/seeded instance | Default instances cannot be deleted; disable them with `enabled: false` instead |
 | `400 invalid channel_type` | Typo or unsupported type | Use one of: `telegram`, `discord`, `slack`, `whatsapp`, `zalo_oa`, `zalo_personal`, `feishu`, `bitrix24`, `pancake`, `facebook` |
 | Messages not routing to agent | Instance is disabled or `agent_id` is wrong | Verify `enabled: true` and the correct `agent_id` |
-| Credentials not persisted | `GOCLAW_ENCRYPTION_KEY` not set | Set the encryption key env var; credentials require it |
+| Credentials stored unencrypted | `GOCLAW_ENCRYPTION_KEY` not set | Set the encryption key env var, then re-enter the credentials |
 | Cache stale after update | In-memory cache not yet refreshed | GoClaw broadcasts a cache-invalidate event on every write; cache refreshes within seconds |
 
 ---

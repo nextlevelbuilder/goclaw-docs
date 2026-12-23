@@ -46,77 +46,51 @@ Both channels are immediately active — no gateway restart needed. WebSocket is
 
 On startup you should see log lines like:
 ```
-channel=telegram status=connected bot=@YourBotName
-channel=discord  status=connected guild_count=2
-gateway          status=listening addr=0.0.0.0:18790
+INFO telegram bot connected username=YourBotName
+INFO discord bot connected username=YourBotName id=...
+INFO goclaw gateway starting ...
 ```
 
 <details>
-<summary><strong>Via config.json</strong></summary>
+<summary><strong>Via API</strong></summary>
 
-Add all channel configs to `config.json`. Secrets (tokens) go in `.env.local` — not in the config file.
+Send one request per channel. `agent_id` is your agent's UUID, from `GET /v1/agents/{agent_key}`:
 
-`config.json`:
-```json
-{
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "",
+```bash
+curl -X POST http://localhost:18790/v1/channels/instances \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "main-telegram",
+    "channel_type": "telegram",
+    "agent_id": "YOUR_AGENT_UUID",
+    "credentials": { "token": "YOUR_TELEGRAM_BOT_TOKEN" },
+    "config": {
       "dm_policy": "pairing",
-      "group_policy": "open",
       "require_mention": true,
       "reaction_level": "minimal"
-    },
-    "discord": {
-      "enabled": true,
-      "token": "",
+    }
+  }'
+
+curl -X POST http://localhost:18790/v1/channels/instances \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "main-discord",
+    "channel_type": "discord",
+    "agent_id": "YOUR_AGENT_UUID",
+    "credentials": { "token": "YOUR_DISCORD_BOT_TOKEN" },
+    "config": {
       "dm_policy": "open",
-      "group_policy": "open",
       "require_mention": true,
       "history_limit": 50
     }
-  },
-  "gateway": {
-    "host": "0.0.0.0",
-    "port": 18790,
-    "token": ""
-  }
-}
+  }'
 ```
 
-`.env.local` (secrets only — never commit this file):
-```bash
-export GOCLAW_TELEGRAM_TOKEN="123456:ABCDEFGHIJKLMNOPQRSTUVWxyz"
-export GOCLAW_DISCORD_TOKEN="your-discord-bot-token"
-export GOCLAW_GATEWAY_TOKEN="your-gateway-token"
-export GOCLAW_POSTGRES_DSN="postgres://user:pass@localhost:5432/goclaw"
-```
-
-GoClaw reads channel tokens from environment variables when the `token` field in config is empty.
-
-Add bindings to route messages to your agent:
-
-```json
-{
-  "bindings": [
-    {
-      "agentId": "my-assistant",
-      "match": { "channel": "telegram" }
-    },
-    {
-      "agentId": "my-assistant",
-      "match": { "channel": "discord" }
-    }
-  ]
-}
-```
-
-Start the gateway:
-
-```bash
-source .env.local && ./goclaw
-```
+Channel blocks and `bindings` in `config.json`, and channel token environment variables, do not start or route channels. See [Channel Instances](/channel-instances) for the full API.
 
 </details>
 
@@ -141,14 +115,17 @@ ws.onopen = () => {
 };
 
 // Send a chat message
+let chatId;
 function chat(message) {
+  chatId = String(Date.now());
   ws.send(JSON.stringify({
     type: 'req',
-    id: String(Date.now()),
-    method: 'chat',
+    id: chatId,
+    method: 'chat.send',
     params: {
-      agent: 'my-assistant',
-      message: message
+      agentId: 'my-assistant',
+      message: message,
+      stream: true
     }
   }));
 }
@@ -156,10 +133,11 @@ function chat(message) {
 // Listen for responses and streaming chunks
 ws.onmessage = (e) => {
   const frame = JSON.parse(e.data);
-  if (frame.type === 'event' && frame.event === 'chunk') {
-    process.stdout.write(frame.payload.text);
+  if (frame.type === 'event' && frame.event === 'agent' && frame.payload.type === 'chunk') {
+    process.stdout.write(frame.payload.payload.content);
   }
-  if (frame.type === 'res' && frame.method === 'chat') {
+  // Responses carry the request id, not the method
+  if (frame.type === 'res' && frame.id === chatId) {
     console.log('\n[done]');
   }
 };
@@ -169,23 +147,13 @@ See [WebSocket Channel](/channel-websocket) for the full protocol reference.
 
 ## Step 4: Verify cross-channel isolation
 
-Sessions are isolated by channel and user by default (`dm_scope: "per-channel-peer"`). This means:
+Direct-message sessions are always isolated by channel and user. This means:
 - Alice on Telegram and Alice on Discord have **separate** conversation histories
 - The agent treats them as different users
 
 Verify isolation in the dashboard: go to **Sessions** and filter by agent — you should see separate sessions for each channel.
 
-If you want a single session across channels for the same user, set `dm_scope: "per-peer"` in `config.json`:
-
-```json
-{
-  "sessions": {
-    "dm_scope": "per-peer"
-  }
-}
-```
-
-This shares conversation history when the same `user_id` connects from any channel.
+This scope is fixed. The older `sessions.dm_scope` setting in `config.json` is ignored, and the gateway logs a warning if you set it to another value.
 
 ## Telegram message handling
 
@@ -201,9 +169,9 @@ Telegram has a 4096-character message limit. GoClaw handles long responses autom
 | Feature | Telegram | Discord | WebSocket |
 |---------|----------|---------|-----------|
 | Setup | @BotFather token | Developer Portal token | None (use gateway token) |
-| DM policy default | `pairing` | `open` | Auth via gateway token |
+| DM policy default | `pairing` | `pairing` | Auth via gateway token |
 | Group/server support | Yes | Yes | N/A |
-| Streaming | Optional (`dm_stream`) | Via message edits | Native (chunk events) |
+| Streaming | Optional (`dm_stream`) | No (final answer only) | Native (chunk events) |
 | Mention required in groups | Yes (default) | Yes (default) | N/A |
 | Custom client | No | No | Yes |
 
@@ -243,16 +211,16 @@ When the agent uses `write_file` to generate a file, it is automatically deliver
 
 | Problem | Solution |
 |---------|----------|
-| Telegram bot not responding | Check `dm_policy`. Default is `"pairing"` — complete browser pairing first, or set `"open"` for testing. |
+| Telegram bot not responding | Check `dm_policy`. Default is `"pairing"` — approve the code the bot replies with (dashboard or `goclaw pairing approve <code>`), or set `"open"` for testing. |
 | Discord bot offline in server | Verify the bot has been added to the server via OAuth2 URL Generator with `bot` scope and `Send Messages` permission. |
-| WebSocket connect rejected | Ensure `token` in your connect frame matches `GOCLAW_GATEWAY_TOKEN`. Empty token gives viewer-only role. |
-| Messages routing to wrong agent | Check channel instance agent assignment in Dashboard → Channels. First matching binding wins when using config.json. |
-| Same user gets different sessions on Telegram vs Discord | Expected with default `dm_scope: "per-channel-peer"`. Set `"per-peer"` to share sessions across channels. |
+| WebSocket connect rejected | Ensure `token` in your connect frame matches `GOCLAW_GATEWAY_TOKEN`. An empty token starts [browser pairing](/channel-browser-pairing) and stays unauthenticated until approved; a wrong token is rejected with `UNAUTHORIZED`. |
+| Messages routing to wrong agent | Check channel instance agent assignment in Dashboard → Channels. |
+| Same user gets different sessions on Telegram vs Discord | Expected. Sessions are always separate per channel. |
 
 ## What's Next
 
 - [Telegram Channel](/channel-telegram) — full Telegram config reference including groups, topics, and STT
-- [Discord Channel](/channel-discord) — Discord gateway intents and streaming setup
+- [Discord Channel](/channel-discord) — Discord gateway intents and setup
 - [WebSocket Channel](/channel-websocket) — full RPC protocol reference
 - [Personal Assistant](/recipe-personal-assistant) — single-channel starting point
 

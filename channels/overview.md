@@ -37,6 +37,7 @@ Control who can send messages via DM or group settings.
 
 | Policy | Behavior | Use Case |
 |--------|----------|----------|
+| `pairing` | Require approval for each new group (default on Telegram, Discord, Slack, Feishu/Lark, and WhatsApp) | Secure, controlled access |
 | `open` | Accept all group messages | Public groups |
 | `allowlist` | Only whitelisted groups accepted | Restricted groups |
 | `disabled` | No group messages | DMs only |
@@ -78,11 +79,13 @@ Session keys identify unique conversations and threads across platforms. All key
 
 ### Media from Replied-to Messages
 
-GoClaw extracts media attachments from the message being replied to across all channels that support replies. When a user replies to a message containing images or files, those attachments are automatically included in the agent's inbound message context — no extra steps required.
+On Telegram, Discord, Slack, and Feishu/Lark, GoClaw extracts media attachments from the message being replied to. When a user replies to a message containing images or files, those attachments are automatically included in the agent's inbound message context — no extra steps required. WhatsApp includes only the text of the quoted message.
 
 ### Outbound Media Size Limit
 
-The `media_max_bytes` config field enforces a per-channel limit on outbound media uploads sent by the agent. Files exceeding this limit are skipped with a log entry. Each channel sets its own default (e.g., 20 MB for Telegram, 30 MB for Feishu/Lark). Configure per channel if needed.
+On Telegram, GoClaw rejects outbound files above 50 MB with an "outbound media too large" error. With a custom `api_server`, the limit is 200 MB, or `media_max_mb` if that is higher.
+
+The `media_max_mb` config field is a separate limit on **inbound** downloads. It defaults to 20 MB for Telegram (200 MB with a custom `api_server`) and 30 MB for Feishu/Lark. Slack has a fixed 20 MB inbound limit.
 
 ### Multi-Attachment Delivery (Batching)
 
@@ -144,7 +147,7 @@ GoClaw can make channel replies feel more conversational — a quick acknowledge
 |--------------|--------------|
 | `quick_ack` | Sends one short receipt before a longer non-streaming run, so the user knows the bot is working. |
 | `intermediate_replies` | Sends short progress updates while the agent is running tools. Independent from `quick_ack`. |
-| `final_split` | Splits a long final reply into a small number of paragraph-sized messages. |
+| `final_split` | Sends a long final reply as one message per paragraph, when it has no more than `max_messages` paragraphs. |
 
 **`quick_ack` modes:**
 
@@ -159,7 +162,7 @@ GoClaw can make channel replies feel more conversational — a quick acknowledge
 
 **`intermediate_replies`** modes are `sidecar_generated` (default) or `off`. Fields: `enabled`, `mode`, `provider`, `model`, `timeout_ms` (2500), `max_tokens` (default 60), `max_chars` (default 180). The sidecar only receives bounded metadata (message preview, locale, channel/peer, agent label, current tool phase) — **never** session history, tool arguments/output, memory, or system prompts.
 
-**`final_split`** fields: `enabled`, `min_chars` (default 1200), `max_messages` (default 3), `delay_ms` (default 500). Splitting is conservative — replies containing fenced code, tables, lists, quotes, JSON/XML-like blocks, or URL-only paragraphs stay as one message, and media or streaming deliveries are never split.
+**`final_split`** fields: `enabled`, `min_chars` (default 1200), `max_messages` (default 3), `delay_ms` (default 500). A reply with more than `max_messages` paragraphs is not split and is sent as one message. Splitting is conservative — replies containing fenced code, tables, lists, quotes, JSON/XML-like blocks, or URL-only paragraphs stay as one message, and media or streaming deliveries are never split.
 
 ### Override order
 
@@ -167,7 +170,7 @@ GoClaw can make channel replies feel more conversational — a quick acknowledge
 
 1. **Workspace** — `gateway.chat_behavior` (the base).
 2. **Agent** — `agents.other_config.delivery_behavior` overrides the workspace base.
-3. **Channel** — `channels.<type>.chat_behavior` (or a channel instance's `chat_behavior`) has the final say.
+3. **Channel** — the channel instance's `config.chat_behavior` has the final say.
 
 Each level only overrides the fields it sets, so you can tune one knob per channel and inherit the rest.
 
@@ -181,17 +184,17 @@ Human-like delivery is implemented by channels that adopt the `ChatBehaviorChann
 
 | Feature | Telegram | Bitrix24 | Discord | Slack | Larksuite | Zalo OA | Zalo Pers | WhatsApp |
 |---------|----------|----------|---------|-------|--------|---------|-----------|----------|
-| **Transport** | Long polling | Webhook (OAuth) | Gateway events | Socket Mode (WS) | WS/Webhook | Long polling | Internal proto | WS bridge |
+| **Transport** | Long polling | Webhook (OAuth) | Gateway events | Socket Mode (WS) | WS/Webhook | Long polling | Internal proto | Direct (multi-device) |
 | **DM support** | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | **Group support** | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes |
-| **Streaming** | Yes (typing) | Yes | Yes (edit) | Yes (edit) | Yes (card) | No | No | No |
-| **Media** | Photos, voice, files | Files (20MB) | Files, embeds | Files (20MB) | Images, files (30MB) | Images (5MB) | -- | JSON |
-| **Reply media** | Yes | -- | Yes | -- | Yes | -- | -- | -- |
-| **Rich format** | HTML | Text | Markdown | mrkdwn | Cards | Plain text | Plain text | Plain |
-| **Thread support** | Yes | -- | -- | -- | -- | -- | -- | -- |
+| **Streaming** | Yes (edit) | No | No | Yes (edit) | No | No | No | No |
+| **Media** | Photos, voice, files | Files (20MB) | Files, embeds | Files (20MB) | Images, files (30MB) | Images | Images, files | Images, video, audio, docs (20MB) |
+| **Reply media** | Yes | -- | Yes | Yes | Yes | -- | -- | -- |
+| **Rich format** | HTML | Text | Markdown | mrkdwn | Cards | Plain text | Plain text | WhatsApp native |
+| **Thread support** | Yes | -- | Yes | Yes | -- | -- | -- | -- |
 | **Reactions** | Yes | Yes | -- | Yes | Yes | -- | -- | -- |
 | **Pairing** | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| **Message limit** | 4,096 | 4,000 | 2,000 | 4,000 | 4,000 | 2,000 | 2,000 | N/A |
+| **Message limit** | 4,096 | 4,000 | 2,000 | 4,000 | 4,000 | 2,000 | 2,000 | 4,096 |
 
 ## Channel Health Diagnostics
 
@@ -270,11 +273,10 @@ ch.HandleMessage(
 
 ### Allowlist Matching
 
-Support compound sender IDs like `"123|username"`. Allowlist can contain:
+Allowlist entries are platform IDs:
 
 - User IDs: `"123456"`
-- Usernames: `"@alice"`
-- Compound: `"123456|alice"`
+- Usernames: Not supported (`"@alice"` does not match)
 - Wildcards: Not supported
 
 ### Rate Limiting
@@ -287,7 +289,7 @@ Channels may enforce per-user rate limits. Configure via channel settings or imp
 - [Bitrix24](/channel-bitrix24) — imbot OAuth portal integration
 - [Discord](/channel-discord) — Discord bot setup
 - [Slack](/channel-slack) — Slack Socket Mode integration
-- [Larksuite](/channel-feishu) — Larksuite integration with streaming cards
+- [Larksuite](/channel-feishu) — Larksuite integration with message cards
 - [WebSocket](/channel-websocket) — Direct agent API via WS
 - [Browser Pairing](/channel-browser-pairing) — 8-char code pairing flow
 

@@ -94,6 +94,8 @@ https://<你的公网-url>/bitrix24/install?state=<tenant-uuid>:acme
 
 启动时，频道注册 bot（幂等 — 重启绝不会生成重复 bot）并开始接收事件。如果 portal 尚未安装，频道会报告 `failed` 健康状态，消息为 "Portal not installed — visit /bitrix24/install"。
 
+> **这是此 gateway 上的第一个 Bitrix24 实例？** `/bitrix24/*` 路由（包括 `/bitrix24/install`）在 gateway 启动时挂载，且仅当存在已启用的 `bitrix24` 实例时才会挂载。请使用 `POST /v1/channels/instances` 创建实例（dashboard 表单只接受已授权的 portal），重启 gateway，然后授权 portal（步骤 3）。之后禁用再重新启用该实例，或再次重启 gateway，使其注册 bot。
+
 ## 配置
 
 频道实例配置字段：
@@ -112,9 +114,9 @@ https://<你的公网-url>/bitrix24/install?state=<tenant-uuid>:acme
 | `require_mention` | bool | true | 群组聊天中要求 @mention |
 | `text_chunk_limit` | int | 4000 | 每个出站分块的最大字符数 |
 | `media_max_mb` | int | 20 | 媒体最大体积（MB） |
-| `streaming` | bool | true | 流式回复 |
+| `streaming` | bool | true | 可设置，但目前不起作用；回复在完成后发送 |
 | `reaction_level` | string | `"minimal"` | `off`、`minimal`、`full` |
-| `history_limit` | int | -- | 作为上下文保留的待处理群组消息数 |
+| `history_limit` | int | -- | 可设置，但不起作用；此 channel 不保留群组历史作为上下文 |
 | `block_reply` | bool | -- | 覆盖 gateway 的 `block_reply`（nil = 继承） |
 | `chat_behavior` | object | -- | 覆盖此 channel 的 gateway [拟人化投递](/channels-overview#human-like-delivery)（nil = 继承） |
 | `public_url` | string | -- | 按实例覆盖公网 URL（legacy；建议使用自动捕获的 portal URL） |

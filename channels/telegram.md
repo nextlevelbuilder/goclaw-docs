@@ -13,53 +13,54 @@ Telegram bot integration via long polling (Bot API). Supports DMs, groups, forum
 
 **Enable Telegram:**
 
+Create a channel instance in the dashboard (**Channels → Add Channel**), with `goclaw channels add`, or with `POST /v1/channels/instances` (see [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "YOUR_BOT_TOKEN",
-      "dm_policy": "pairing",
-      "group_policy": "open",
-      "allow_from": ["alice", "bob"]
-    }
+  "name": "my-telegram-bot",
+  "channel_type": "telegram",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_BOT_TOKEN" },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "allow_from": ["123456789", "987654321"]
   }
 }
 ```
 
+Channel blocks in `config.json` and channel token environment variables do not start a channel.
+
 ## Configuration
 
-All config keys are in `channels.telegram`:
+`token` goes in the instance's `credentials`; the other keys go in its `config`. `enabled` is a field on the instance itself:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Enable/disable channel |
+| `enabled` | bool | true | Enable/disable channel |
 | `token` | string | required | Bot API token from BotFather |
 | `proxy` | string | -- | HTTP proxy (e.g., `http://proxy:8080`) |
-| `allow_from` | list | -- | User ID or username allowlist |
+| `allow_from` | list | -- | Numeric user ID allowlist (usernames do not match) |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `require_mention` | bool | true | Require @bot mention in groups |
 | `mention_mode` | string | `"strict"` | `strict` = only respond when @mentioned; `yield` = respond unless another bot is @mentioned (multi-bot groups) |
-| `history_limit` | int | 50 | Pending messages per group (0=disabled) |
-| `dm_stream` | bool | false | Enable streaming for DMs (edits placeholder) |
+| `history_limit` | int | 200 | Pending messages per group (0 = default, negative = disabled). The dashboard form pre-fills 50. |
+| `dm_stream` | bool | false | Enable streaming for DMs (sends a message at the first chunk, then edits it) |
 | `group_stream` | bool | false | Enable streaming for groups (new message) |
 | `draft_transport` | bool | false | Use `sendMessageDraft` for DM streaming (stealth preview, no per-edit notifications) |
 | `reasoning_delivery` | string | -- | How reasoning is surfaced: `off`, `streaming_only`, `always_bubbles`. See [Reasoning Delivery](#reasoning-delivery). |
 | `reasoning_stream` | bool | true | **Legacy.** Show reasoning tokens as a separate message before the answer. Used only when `reasoning_delivery` is unset. |
 | `block_reply` | bool | -- | Override gateway `block_reply` setting for this channel (nil = inherit) |
 | `chat_behavior` | object | -- | Override gateway [human-like delivery](/channels-overview#human-like-delivery) for this channel (nil = inherit) |
-| `reaction_level` | string | `"off"` | `off`, `minimal` (⏳ only), `full` (⏳💬🛠️✅❌🔄) |
-| `media_max_bytes` | int | 20MB | Max media file size |
+| `reaction_level` | string | `"off"` | `off`, `minimal` (done/error only), `full` (all statuses). See [Reactions](#reactions). |
+| `media_max_mb` | int | 20 | Max size of inbound files in MB (default 200 with a custom `api_server`) |
 | `link_preview` | bool | true | Show URL previews |
 | `force_ipv4` | bool | false | Force IPv4 for all Telegram API connections |
 | `api_server` | string | -- | Custom Telegram Bot API server URL (e.g. `http://localhost:8081`) |
-| `stt_proxy_url` | string | -- | STT service URL (for voice transcription) |
-| `stt_api_key` | string | -- | Bearer token for STT proxy |
-| `stt_timeout_seconds` | int | 30 | Timeout for STT transcription requests |
-| `voice_agent_id` | string | -- | Route voice messages to specific agent |
 
-**Media upload size**: The `media_max_bytes` field enforces a hard limit on outbound media uploads sent by the agent (default 20 MB). Files exceeding this limit are silently skipped with a log entry. This does not affect inbound media received from users.
+**Media download size**: The `media_max_mb` field limits files that GoClaw downloads from users (default 20 MB). When a file exceeds the limit, the bot replies that the file is too large and skips it. Files the agent sends have a separate limit — see [Media Handling](#media-handling).
 
 ## Group Configuration
 
@@ -67,26 +68,21 @@ Override per-group (and per-topic) settings using the `groups` object.
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "token": "...",
-      "groups": {
-        "-100123456789": {
-          "group_policy": "allowlist",
-          "allow_from": ["@alice", "@bob"],
-          "require_mention": false,
-          "topics": {
-            "42": {
-              "require_mention": true,
-              "tools": ["web_search", "file_read"],
-              "system_prompt": "You are a research assistant."
-            }
-          }
-        },
-        "*": {
-          "system_prompt": "Global system prompt for all groups."
+  "groups": {
+    "-100123456789": {
+      "group_policy": "allowlist",
+      "allow_from": ["123456789", "987654321"],
+      "require_mention": false,
+      "topics": {
+        "42": {
+          "require_mention": true,
+          "tools": ["web_search", "read_file"],
+          "system_prompt": "You are a research assistant."
         }
       }
+    },
+    "*": {
+      "system_prompt": "Global system prompt for all groups."
     }
   }
 }
@@ -107,7 +103,7 @@ Group config keys:
 
 ### Mention Gating
 
-In groups, bot responds only to messages that mention it (default `require_mention: true`). When not mentioned, messages are stored in a pending history buffer (default 50 messages) and included as context when the bot is mentioned. Replying to a bot message counts as mentioning it.
+In groups, bot responds only to messages that mention it (default `require_mention: true`). When not mentioned, messages are stored in a pending history buffer (default 200 messages) and included as context when the bot is mentioned. Replying to a bot message counts as mentioning it.
 
 #### Mention Modes
 
@@ -124,12 +120,8 @@ In groups, bot responds only to messages that mention it (default `require_menti
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "mention_mode": "yield",
-      "require_mention": false
-    }
-  }
+  "mention_mode": "yield",
+  "require_mention": false
 }
 ```
 
@@ -140,7 +132,7 @@ flowchart TD
     MODE -->|yield| OTHER{"Another bot/user<br/>@mentioned?"}
     OTHER -->|Yes| YIELD["Yield — stay silent"]
     OTHER -->|No| PROCESS
-    MENTION -->|No| BUFFER["Add to pending history<br/>(max 50 messages)"]
+    MENTION -->|No| BUFFER["Add to pending history<br/>(max 200 messages)"]
     MENTION -->|Yes| PROCESS["Process now<br/>Include history as context"]
     BUFFER --> NEXT["Next mention:<br/>history included"]
 ```
@@ -207,26 +199,26 @@ Tables render as ASCII in `<pre>` tags. CJK characters counted as 2-column width
 
 ### Speech-to-Text (STT)
 
-Voice and audio messages can be transcribed:
+Voice and audio messages are transcribed when an STT provider is available. Either set an ElevenLabs API key (`tts.elevenlabs.api_key` or `GOCLAW_TTS_ELEVENLABS_API_KEY`), or point GoClaw at an STT proxy in `config.json`:
 
 ```json
 {
   "channels": {
     "telegram": {
       "stt_proxy_url": "https://stt.example.com",
-      "stt_api_key": "sk-...",
-      "stt_timeout_seconds": 30,
-      "voice_agent_id": "voice_assistant"
+      "stt_api_key": "sk-..."
     }
   }
 }
 ```
 
+The proxy keys are legacy settings read only from `config.json` at startup. They have no effect in a channel instance's `config`.
+
 When a user sends a voice message:
 1. File is downloaded from Telegram
-2. Sent to STT proxy as multipart (file + tenant_id)
-3. Transcript prepended to message: `[audio: filename] Transcript: text`
-4. Routed to `voice_agent_id` if configured, else default agent
+2. Sent to the STT provider (10-second limit)
+3. Transcript added to the message as a `<media:voice>` or `<media:audio>` tag followed by `<transcript>text</transcript>`
+4. Routed to the agent bound to the channel instance
 
 Transcription runs through GoClaw's unified STT chain, which tries providers in order — `elevenlabs`, then `proxy`. (These are the current provider names; older releases called them `elevenlabs_scribe` and `proxy_stt`.) Telegram preserves the original voice MIME type when forwarding audio to the chain, and the legacy STT-proxy bridge override is keyed by the platform type `telegram`.
 
@@ -234,8 +226,8 @@ Transcription runs through GoClaw's unified STT chain, which tries providers in 
 
 Enable live response updates:
 
-- **DMs** (`dm_stream`): Edits the "Thinking..." placeholder as chunks arrive. Uses `sendMessage+editMessageText` by default; set `draft_transport: true` to use `sendMessageDraft` (stealth preview, no per-edit notifications, but may cause "reply to deleted message" artifacts on some clients).
-- **Groups** (`group_stream`): Sends placeholder, edits with full response
+- **DMs** (`dm_stream`): Sends a message at the first chunk, then edits it as more chunks arrive. Uses `sendMessage+editMessageText` by default; set `draft_transport: true` to use `sendMessageDraft` (stealth preview, no per-edit notifications, but may cause "reply to deleted message" artifacts on some clients).
+- **Groups** (`group_stream`): Sends a new message at the first chunk, then edits it as more chunks arrive
 
 Disabled by default.
 
@@ -259,7 +251,7 @@ Reasoning bubbles are delivery-only — they are not added to assistant/session 
 
 **Outbound album batching.** When the agent sends several files at once — via the `send_file` tool's `attachments: [{path, caption?}, ...]` form — Telegram groups compatible outbound media into `sendMediaGroup` album chunks of **2–10** items. Photos and videos can share a chunk; documents group only with documents and audio only with audio. Voice-mode audio, singleton chunks, oversized images that fall back to being sent as documents, and otherwise-incompatible runs degrade gracefully to ordered single-send. File order, MIME type, filename, and captions are preserved.
 
-**Outbound upload limit.** Outbound media is validated against the upload ceiling before sending — files over the limit are rejected with a clear "outbound media too large" error rather than failing mid-upload. The ceiling is 50 MB on the official Bot API and 200 MB when a local Bot API server (`api_server`) is configured (or higher if `media_max_bytes` is raised above that).
+**Outbound upload limit.** Outbound media is validated against the upload ceiling before sending — files over the limit are rejected with a clear "outbound media too large" error rather than failing mid-upload. The ceiling is 50 MB on the official Bot API and 200 MB when a local Bot API server (`api_server`) is configured (or higher if `media_max_mb` is raised above that).
 
 **Archive path preservation.** Inbound files keep their original extension when persisted (e.g. a `codex.zip` upload stays `.zip` rather than being rewritten to a generic name), so skills and document tools can detect and extract archives correctly downstream.
 
@@ -326,14 +318,9 @@ Each Telegram instance maintains an isolated HTTP transport — no shared connec
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "token": "...",
-      "force_ipv4": true,
-      "proxy": "http://proxy.example.com:8080",
-      "api_server": "http://localhost:8081"
-    }
-  }
+  "force_ipv4": true,
+  "proxy": "http://proxy.example.com:8080",
+  "api_server": "http://localhost:8081"
 }
 ```
 
@@ -352,8 +339,8 @@ No configuration needed. Check logs for `telegram: migrating group chat` entries
 | Issue | Solution |
 |-------|----------|
 | Bot not responding in groups | Ensure privacy mode is disabled via @BotFather (`/setprivacy` → Disable). Then check `require_mention=true` (default) — mention bot or reply to its message. For multi-bot groups, try `mention_mode: "yield"`. |
-| Media downloads fail | Verify bot has `Can read all group messages` in @BotFather (`/setprivacy` → Disable). Check `media_max_bytes` limit. |
-| STT transcription missing | Verify STT proxy URL and API key. Check logs for timeout. |
+| Media downloads fail | Verify bot has `Can read all group messages` in @BotFather (`/setprivacy` → Disable). Check `media_max_mb` limit. |
+| STT transcription missing | Verify the ElevenLabs key or the STT proxy URL and API key. Check logs for timeout (10 seconds). |
 | Streaming not working | Enable `dm_stream` or `group_stream`. Ensure provider supports streaming. |
 | Topic routing fails | Check topic ID in config keys (integer thread ID). Generic topic (ID=1) stripped in Telegram API. |
 

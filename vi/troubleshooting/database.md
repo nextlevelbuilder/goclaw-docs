@@ -39,7 +39,7 @@ Chạy migration thủ công:
 
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |--------|-------------|------------|
-| `create migrator: ...` | Không tìm thấy thư mục migrations | Chạy từ thư mục chứa `migrations/`, hoặc đặt `GOCLAW_MIGRATIONS_DIR` |
+| `create migrator: ...` | Không tìm thấy thư mục migrations | Giữ thư mục `migrations/` cạnh file thực thi `goclaw`, hoặc đặt `GOCLAW_MIGRATIONS_DIR` hoặc `--migrations-dir` |
 | `migrate up: ...` | Lỗi SQL trong migration | Kiểm tra Postgres log; xử lý lỗi SQL cơ bản |
 | `dirty: true` trong version output | Migration trước lỗi giữa chừng | Fix migration lỗi thủ công, rồi chạy `./goclaw migrate force <version>` |
 | `no change` | Tất cả migration đã áp dụng | Bình thường — không cần làm gì |
@@ -82,7 +82,7 @@ GoClaw dùng `pgvector` cho semantic memory search (1536-dimension HNSW index tr
 |--------|-------------|------------|
 | `extension "vector" does not exist` | pgvector chưa cài | Cài pgvector: `apt install postgresql-15-pgvector` (Debian) hoặc build từ source |
 | Migration lỗi ở `CREATE EXTENSION IF NOT EXISTS "vector"` | Không đủ quyền | Kết nối với superuser hoặc cấp quyền `CREATE EXTENSION` |
-| Vector search không có kết quả | Embedding chưa được tạo | Kiểm tra rằng embedding-capable provider (Anthropic, OpenAI) đã đăng ký và backfill đã chạy |
+| Vector search không có kết quả | Embedding chưa được tạo | Kiểm tra rằng một provider tương thích OpenAI đã bật **Embedding** trong cài đặt và backfill đã chạy |
 | HNSW index build chậm | Bảng `memory_chunks` lớn | Bình thường khi tạo index lần đầu; chạy một lần trong migration |
 
 **Cài pgvector trên các platform phổ biến:**
@@ -130,17 +130,17 @@ SET work_mem = '256MB';
 
 ## Embedding Backfill
 
-GoClaw tự động backfill embedding khi khởi động. Khi provider có khả năng embedding (Anthropic hoặc OpenAI) được cấu hình, GoClaw chạy background goroutine gọi `BackfillEmbeddings` (memory chunks) và `BackfillSkillEmbeddings` (skills) cho các row có `embedding IS NULL`. Quá trình này chạy một lần mỗi lần khởi động.
+GoClaw tự động backfill embedding khi khởi động. Khi một provider tương thích OpenAI đã bật embedding trong cài đặt, GoClaw chạy background goroutine gọi `BackfillEmbeddings` (memory chunks) và `BackfillSkillEmbeddings` (skills) cho các row có `embedding IS NULL`. Quá trình này chạy một lần mỗi lần khởi động. Các provider Anthropic, ACP, Claude CLI, ChatGPT OAuth, và Vertex không thể cung cấp embedding.
 
 Theo dõi các log khởi động sau:
 
 ```
-INFO memory embeddings enabled provider=anthropic model=text-embedding-3-small
+INFO memory embeddings enabled provider=openai model=text-embedding-3-small
 INFO memory embeddings backfill complete chunks_updated=42
-INFO skill embeddings backfill complete updated=5
+INFO skill embeddings backfill complete skills_updated=5
 ```
 
-Nếu log hiển thị `memory embeddings disabled (no API key), chunks stored without vectors`, hãy cấu hình embedding provider trước.
+Nếu log hiển thị `memory embeddings disabled (no API key), chunks stored without vectors`, hãy bật embedding trên một provider trước.
 
 Nếu memory document hoặc skill được thêm trước khi cấu hình embedding provider, cột `embedding` của chúng sẽ là NULL và vector search sẽ bỏ qua chúng.
 
@@ -182,10 +182,10 @@ Migrations 037–044 là loạt migration v3. Nếu gặp lỗi:
 
 | Migration | Lỗi thường gặp | Cách xử lý |
 |-----------|---------------|------------|
-| `000037` | `column already exists` trên `agents` | An toàn — `ADD COLUMN IF NOT EXISTS` là idempotent; chạy lại `./goclaw migrate up` |
+| `000037` | `relation "episodic_summaries" already exists` | Các câu lệnh `ADD COLUMN IF NOT EXISTS` có thể chạy lại an toàn, nhưng các câu lệnh `CREATE TABLE` và `CREATE INDEX` thông thường thì không. Khôi phục từ backup, hoặc tự drop các object còn sót lại, rồi làm theo cách khôi phục chung bên dưới |
 | `000038` | `relation "vault_documents" already exists` | Bảng tồn tại từ lần chạy bị lỗi; restore từ backup hoặc xóa thủ công rồi chạy lại |
 | `000040` | `function immutable_array_to_string already exists` | An toàn — `CREATE OR REPLACE FUNCTION` là idempotent |
-| `000043` | `constraint "vault_documents_agent_id_scope_path_key" does not exist` | Constraint đã bị xóa; an toàn để tiếp tục; force version với `./goclaw migrate force 43` rồi `migrate up` |
+| `000043` | `trigger "trg_vault_docs_team_null_scope" for relation "vault_documents" already exists` | Trigger còn sót lại từ lần chạy trước; drop trigger đó, rồi làm theo cách khôi phục chung bên dưới. Không force version 43, vì như vậy sẽ bỏ qua các cột và index của migration |
 | `000044` | Seed INSERT lỗi | Thường do thiếu bảng `agent_context_files`; đảm bảo migration 001 đã chạy đúng |
 
 **Khôi phục chung:**
@@ -211,11 +211,10 @@ Bản SQLite không hỗ trợ `pgvector`. Các giới hạn:
 
 Cảnh báo `vault enrich: vector ops disabled (SQLite)` trong log là bình thường, không phải lỗi.
 
-Để kiểm tra bản build có dùng SQLite không:
+Để kiểm tra gateway có dùng SQLite không, tìm dòng log khởi động bắt đầu bằng `storage backend: sqlite`:
 
-```bash
-./goclaw version
-# Bản SQLite sẽ hiển thị: storage=sqlite
+```
+INFO storage backend: sqlite path=...
 ```
 
 ## Migration #057 — Lưu Ý Về Khóa Heartbeat FK

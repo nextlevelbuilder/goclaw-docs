@@ -15,53 +15,54 @@
 
 **启用 Telegram：**
 
+在 dashboard（**Channels → Add Channel**）中创建 channel 实例，或使用 `goclaw channels add` 或 `POST /v1/channels/instances`（参见 [Channel 实例](/channel-instances)）：
+
 ```json
 {
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "YOUR_BOT_TOKEN",
-      "dm_policy": "pairing",
-      "group_policy": "open",
-      "allow_from": ["alice", "bob"]
-    }
+  "name": "my-telegram-bot",
+  "channel_type": "telegram",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_BOT_TOKEN" },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "allow_from": ["123456789", "987654321"]
   }
 }
 ```
 
+`config.json` 中的 channel 配置块和 channel token 环境变量不会启动任何 channel。
+
 ## 配置
 
-所有配置项位于 `channels.telegram`：
+`token` 放在实例的 `credentials` 中；其他配置项放在其 `config` 中。`enabled` 是实例本身的字段：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | 启用/禁用 channel |
+| `enabled` | bool | true | 启用/禁用 channel |
 | `token` | string | 必填 | 来自 BotFather 的 Bot API token |
 | `proxy` | string | -- | HTTP 代理（如 `http://proxy:8080`） |
-| `allow_from` | list | -- | 用户 ID 或用户名白名单 |
+| `allow_from` | list | -- | 数字用户 ID 白名单（用户名不会匹配） |
 | `dm_policy` | string | `"pairing"` | `pairing`、`allowlist`、`open`、`disabled` |
-| `group_policy` | string | `"open"` | `open`、`allowlist`、`disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`、`open`、`allowlist`、`disabled` |
 | `require_mention` | bool | true | 群组中是否需要 @bot 提及 |
 | `mention_mode` | string | `"strict"` | `strict` = 仅在 @提及时响应；`yield` = 除非另一个 bot 被 @提及，否则响应（多 bot 群组） |
-| `history_limit` | int | 50 | 每个群组的待处理消息数（0=禁用） |
-| `dm_stream` | bool | false | 为 DM 启用流式输出（编辑占位符） |
+| `history_limit` | int | 200 | 每个群组的待处理消息数（0 = 默认值，负数 = 禁用）。Dashboard 表单预填 50。 |
+| `dm_stream` | bool | false | 为 DM 启用流式输出（首个分块到达时发送消息，随后编辑该消息） |
 | `group_stream` | bool | false | 为群组启用流式输出（新消息） |
 | `draft_transport` | bool | false | 对 DM 流式使用 `sendMessageDraft`（静默预览，无逐条编辑通知） |
 | `reasoning_delivery` | string | -- | 推理如何呈现：`off`、`streaming_only`、`always_bubbles`。参见 [推理投递](#reasoning-delivery)。 |
 | `reasoning_stream` | bool | true | **Legacy。** 将推理 token 作为独立消息显示在答案前。仅当 `reasoning_delivery` 未设置时使用。 |
 | `block_reply` | bool | -- | 覆盖此 channel 的 gateway `block_reply` 设置（nil = 继承） |
 | `chat_behavior` | object | -- | 覆盖此 channel 的 gateway [拟人化投递](/channels-overview#human-like-delivery)（nil = 继承） |
-| `reaction_level` | string | `"off"` | `off`、`minimal`（仅 ⏳）、`full`（⏳💬🛠️✅❌🔄） |
-| `media_max_bytes` | int | 20MB | 媒体文件最大大小 |
+| `reaction_level` | string | `"off"` | `off`、`minimal`（仅完成/错误）、`full`（所有状态）。参见[表情回应](#表情回应)。 |
+| `media_max_mb` | int | 20 | 入站文件的最大大小，单位 MB（使用自定义 `api_server` 时默认为 200） |
 | `link_preview` | bool | true | 显示 URL 预览 |
 | `force_ipv4` | bool | false | 强制所有 Telegram API 连接使用 IPv4 |
 | `api_server` | string | -- | 自定义 Telegram Bot API 服务器 URL（如 `http://localhost:8081`） |
-| `stt_proxy_url` | string | -- | STT 服务 URL（用于语音转写） |
-| `stt_api_key` | string | -- | STT 代理的 Bearer token |
-| `stt_timeout_seconds` | int | 30 | STT 转写请求超时 |
-| `voice_agent_id` | string | -- | 将语音消息路由到指定 agent |
 
-**媒体上传大小**：`media_max_bytes` 字段对 agent 发送的出站媒体上传设置硬限制（默认 20 MB）。超出限制的文件将被静默跳过并记录日志。不影响从用户接收的入站媒体。
+**媒体下载大小**：`media_max_mb` 字段限制 GoClaw 从用户处下载的文件（默认 20 MB）。文件超出限制时，bot 会回复文件过大并跳过该文件。Agent 发送的文件有单独的限制——参见[媒体处理](#媒体处理)。
 
 ## 群组配置
 
@@ -69,26 +70,21 @@
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "token": "...",
-      "groups": {
-        "-100123456789": {
-          "group_policy": "allowlist",
-          "allow_from": ["@alice", "@bob"],
-          "require_mention": false,
-          "topics": {
-            "42": {
-              "require_mention": true,
-              "tools": ["web_search", "file_read"],
-              "system_prompt": "You are a research assistant."
-            }
-          }
-        },
-        "*": {
-          "system_prompt": "Global system prompt for all groups."
+  "groups": {
+    "-100123456789": {
+      "group_policy": "allowlist",
+      "allow_from": ["123456789", "987654321"],
+      "require_mention": false,
+      "topics": {
+        "42": {
+          "require_mention": true,
+          "tools": ["web_search", "read_file"],
+          "system_prompt": "You are a research assistant."
         }
       }
+    },
+    "*": {
+      "system_prompt": "Global system prompt for all groups."
     }
   }
 }
@@ -109,7 +105,7 @@
 
 ### 提及过滤
 
-在群组中，bot 默认只响应提及它的消息（`require_mention: true`）。未提及时，消息存入待处理历史缓冲区（默认 50 条），当 bot 被提及时作为上下文包含。回复 bot 的消息也算作提及。
+在群组中，bot 默认只响应提及它的消息（`require_mention: true`）。未提及时，消息存入待处理历史缓冲区（默认 200 条），当 bot 被提及时作为上下文包含。回复 bot 的消息也算作提及。
 
 #### 提及模式
 
@@ -126,12 +122,8 @@
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "mention_mode": "yield",
-      "require_mention": false
-    }
-  }
+  "mention_mode": "yield",
+  "require_mention": false
 }
 ```
 
@@ -142,7 +134,7 @@ flowchart TD
     MODE -->|yield| OTHER{"另一个 bot/用户<br/>被 @提及?"}
     OTHER -->|是| YIELD["Yield — 保持沉默"]
     Other -->|否| PROCESS
-    MENTION -->|否| BUFFER["加入待处理历史<br/>（最多 50 条）"]
+    MENTION -->|否| BUFFER["加入待处理历史<br/>（最多 200 条）"]
     MENTION -->|是| PROCESS["立即处理<br/>包含历史作为上下文"]
     BUFFER --> NEXT["下次提及时：<br/>包含历史"]
 ```
@@ -209,26 +201,26 @@ LLM 输出（Markdown）
 
 ### 语音转文字（STT）
 
-语音和音频消息可以转写：
+当有可用的 STT provider 时，语音和音频消息会被转写。可设置 ElevenLabs API key（`tts.elevenlabs.api_key` 或 `GOCLAW_TTS_ELEVENLABS_API_KEY`），或在 `config.json` 中将 GoClaw 指向 STT 代理：
 
 ```json
 {
   "channels": {
     "telegram": {
       "stt_proxy_url": "https://stt.example.com",
-      "stt_api_key": "sk-...",
-      "stt_timeout_seconds": 30,
-      "voice_agent_id": "voice_assistant"
+      "stt_api_key": "sk-..."
     }
   }
 }
 ```
 
+这些代理配置项是旧版设置，仅在启动时从 `config.json` 读取。在 channel 实例的 `config` 中不起作用。
+
 当用户发送语音消息时：
 1. 从 Telegram 下载文件
-2. 以 multipart 形式（文件 + tenant_id）发送到 STT 代理
-3. 转写文本前置到消息：`[audio: filename] Transcript: text`
-4. 若配置了 `voice_agent_id` 则路由到该 agent，否则使用默认 agent
+2. 发送到 STT provider（时限 10 秒）
+3. 转写文本以 `<media:voice>` 或 `<media:audio>` 标签加 `<transcript>text</transcript>` 的形式添加到消息中
+4. 路由到绑定该 channel 实例的 agent
 
 转写通过 GoClaw 统一的 STT chain 进行，它按顺序尝试 provider — 先 `elevenlabs`，再 `proxy`。（这些是当前的 provider 名称；较旧的版本称它们为 `elevenlabs_scribe` 和 `proxy_stt`。）Telegram 在把音频转发给 chain 时会保留原始的语音 MIME 类型，而 legacy 的 STT-proxy 桥接覆盖以平台类型 `telegram` 作为键。
 
@@ -236,8 +228,8 @@ LLM 输出（Markdown）
 
 启用实时响应更新：
 
-- **DM**（`dm_stream`）：随分块到达编辑"Thinking..."占位符。默认使用 `sendMessage+editMessageText`；设置 `draft_transport: true` 可使用 `sendMessageDraft`（静默预览，无逐条编辑通知，但在某些客户端可能出现"回复已删除消息"的问题）。
-- **群组**（`group_stream`）：发送占位符，以完整响应编辑
+- **DM**（`dm_stream`）：首个分块到达时发送消息，随后在更多分块到达时编辑该消息。默认使用 `sendMessage+editMessageText`；设置 `draft_transport: true` 可使用 `sendMessageDraft`（静默预览，无逐条编辑通知，但在某些客户端可能出现"回复已删除消息"的问题）。
+- **群组**（`group_stream`）：首个分块到达时发送新消息，随后在更多分块到达时编辑该消息
 
 默认禁用。
 
@@ -261,7 +253,7 @@ LLM 输出（Markdown）
 
 **出站相册批量。** 当 agent 一次发送多个文件时 — 通过 `send_file` 工具的 `attachments: [{path, caption?}, ...]` 形式 — Telegram 把兼容的出站媒体分组为 `sendMediaGroup` 相册分块，每组 **2–10** 项。图片和视频可以共用一个分块；文档只与文档分组，音频只与音频分组。语音模式音频、单项分块、回退为以文档发送的超大图片，以及其他不兼容的序列会优雅降级为有序的逐个发送。文件顺序、MIME 类型、文件名和 caption 都会被保留。
 
-**出站上传限制。** 出站媒体在发送前会针对上传上限做校验 — 超限文件会以明确的 "outbound media too large" 错误被拒绝，而不是在上传中途失败。官方 Bot API 上限为 50 MB，配置本地 Bot API server（`api_server`）时为 200 MB（若 `media_max_bytes` 调高到该值以上则更高）。
+**出站上传限制。** 出站媒体在发送前会针对上传上限做校验 — 超限文件会以明确的 "outbound media too large" 错误被拒绝，而不是在上传中途失败。官方 Bot API 上限为 50 MB，配置本地 Bot API server（`api_server`）时为 200 MB（若 `media_max_mb` 调高到该值以上则更高）。
 
 **保留 archive 路径。** 入站文件在持久化时保留其原始扩展名（例如一个 `codex.zip` 上传仍是 `.zip`，而不是被改写成通用名称），因此 skill 和文档工具可以在下游正确识别并解压 archive。
 
@@ -330,14 +322,9 @@ Writer 是允许执行敏感命令（`/reset`、文件写入）的群组成员�
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "token": "...",
-      "force_ipv4": true,
-      "proxy": "http://proxy.example.com:8080",
-      "api_server": "http://localhost:8081"
-    }
-  }
+  "force_ipv4": true,
+  "proxy": "http://proxy.example.com:8080",
+  "api_server": "http://localhost:8081"
 }
 ```
 
@@ -356,8 +343,8 @@ Writer 是允许执行敏感命令（`/reset`、文件写入）的群组成员�
 | 问题 | 解决方案 |
 |-------|----------|
 | Bot 在群组中不响应 | 确保通过 @BotFather 禁用了隐私模式（`/setprivacy` → Disable）。然后检查 `require_mention=true`（默认）——提及 bot 或回复其消息。对于多 bot 群组，尝试 `mention_mode: "yield"`。 |
-| 媒体下载失败 | 验证 bot 在 @BotFather 中启用了"Can read all group messages"（`/setprivacy` → Disable）。检查 `media_max_bytes` 限制。 |
-| STT 转写缺失 | 验证 STT 代理 URL 和 API key。检查日志中的超时记录。 |
+| 媒体下载失败 | 验证 bot 在 @BotFather 中启用了"Can read all group messages"（`/setprivacy` → Disable）。检查 `media_max_mb` 限制。 |
+| STT 转写缺失 | 验证 ElevenLabs key，或 STT 代理的 URL 和 API key。检查日志中的超时记录（10 秒）。 |
 | 流式输出不工作 | 启用 `dm_stream` 或 `group_stream`。确保 provider 支持流式输出。 |
 | 话题路由失败 | 检查配置中的话题 ID（整数线程 ID）。通用话题（ID=1）在 Telegram API 中被移除。 |
 

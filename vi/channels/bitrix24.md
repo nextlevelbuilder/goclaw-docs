@@ -94,6 +94,8 @@ Tạo một channel instance `bitrix24` với config trỏ tới portal và đ�
 
 Khi khởi động, channel đăng ký bot (idempotent — khởi động lại không bao giờ tạo bot trùng) và bắt đầu nhận sự kiện. Nếu portal chưa được cài đặt, channel báo trạng thái sức khỏe `failed` với thông báo "Portal not installed — visit /bitrix24/install".
 
+> **Đây là instance Bitrix24 đầu tiên trên gateway này?** Các route `/bitrix24/*`, bao gồm `/bitrix24/install`, được mount khi gateway khởi động, và chỉ khi đã có một instance `bitrix24` đang bật. Hãy tạo instance bằng `POST /v1/channels/instances` (form trong dashboard chỉ nhận portal đã được ủy quyền), khởi động lại gateway, rồi ủy quyền portal (bước 3). Sau đó, tắt rồi bật lại instance, hoặc khởi động lại gateway lần nữa, để instance đăng ký bot.
+
 ## Cấu hình
 
 Các trường config của channel instance:
@@ -112,9 +114,9 @@ Các trường config của channel instance:
 | `require_mention` | bool | true | Yêu cầu @mention trong chat nhóm |
 | `text_chunk_limit` | int | 4000 | Số ký tự tối đa mỗi đoạn gửi ra |
 | `media_max_mb` | int | 20 | Kích thước media tối đa (MB) |
-| `streaming` | bool | true | Phản hồi dạng streaming |
+| `streaming` | bool | true | Được chấp nhận nhưng hiện không có tác dụng; phản hồi được gửi khi đã hoàn tất |
 | `reaction_level` | string | `"minimal"` | `off`, `minimal`, `full` |
-| `history_limit` | int | -- | Số tin nhắn nhóm đang chờ giữ làm ngữ cảnh |
+| `history_limit` | int | -- | Được chấp nhận nhưng không có tác dụng; channel này không giữ lịch sử nhóm làm ngữ cảnh |
 | `block_reply` | bool | -- | Ghi đè `block_reply` của gateway (nil = kế thừa) |
 | `chat_behavior` | object | -- | Ghi đè [human-like delivery](/channels-overview#human-like-delivery) của gateway cho channel này (nil = kế thừa) |
 | `public_url` | string | -- | Ghi đè public URL theo instance (legacy; nên dùng URL portal tự ghi lại) |

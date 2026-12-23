@@ -6,7 +6,7 @@
 
 GoClaw bridges external MCP servers to agent tool registries. Each server runs as a separate process (stdio) or remote service (SSE / streamable-HTTP). Connection errors, tool name collisions, and timeouts are the most common failure modes.
 
-Check startup logs for MCP events — key log keys: `mcp.server.connected`, `mcp.server.connect_failed`, `mcp.server.health_failed`, `mcp.server.reconnect_exhausted`.
+Check startup logs for MCP events — key log keys: `mcp.server.connected`, `mcp.server.connect_failed`, `mcp.server.health_failed`, `mcp.server.reconnect_cooldown`.
 
 ## Server Connection
 
@@ -28,15 +28,15 @@ WARN mcp.server.connect_failed server=postgres error=create client: ...
 
 ### Reconnection
 
-GoClaw health-checks every 30 seconds via ping. On failure it retries up to **10 times** with exponential backoff (2s initial, 60s max). After 10 failures the server is marked permanently disconnected.
+GoClaw health-checks every 30 seconds via ping. After 3 failed pings in a row it marks the server disconnected and tries to reconnect up to **10 times** with exponential backoff (2s initial, 60s max). After 10 failed attempts it waits 5 minutes, then starts a new round of attempts.
 
 ```
 WARN mcp.server.health_failed server=postgres error=...
 INFO mcp.server.reconnecting  server=postgres attempt=3 backoff=8s
-ERROR mcp.server.reconnect_exhausted server=postgres
+WARN mcp.server.reconnect_cooldown server=postgres cooldown=5m0s
 ```
 
-If you see `reconnect_exhausted`, the server process has likely crashed. Restart the MCP server and then trigger a dashboard reconnect or restart GoClaw.
+If you see `reconnect_cooldown`, the server process has likely crashed. Restart the MCP server. GoClaw reconnects on its own after the cooldown, or you can trigger a reconnect from the dashboard.
 
 ## Tool Registration
 
@@ -45,8 +45,8 @@ Tools are registered under the name `{prefix}__{tool_name}`. The prefix defaults
 | Problem | Cause | Solution |
 |---------|-------|----------|
 | `mcp.tool.name_collision` in logs, tool skipped | Two servers expose a tool that resolves to the same registered name | Set a unique `tool_prefix` per server in config |
-| Tools not visible to agent | Server connected but agent has no permission grant | Grant the server to the agent in the dashboard (Agents → MCP tab) |
-| >40 tools → only `mcp_tool_search` visible | Search mode activated automatically above 40-tool threshold | Use `mcp_tool_search` to find and activate tools on demand; this is expected behavior |
+| Tools not visible to agent | Server connected but agent has no permission grant | Grant the server to the agent in the dashboard (**MCP Servers** page → grants dialog of that server) |
+| >40 tools → some tools not listed | Search mode activated automatically above 40-tool threshold | The first 40 tools stay available; use `mcp_tool_search` to find and activate the rest on demand. This is expected behavior |
 
 ## Transport Errors
 

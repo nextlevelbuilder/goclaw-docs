@@ -2,7 +2,7 @@
 
 # Discord Channel
 
-通过 Discord Gateway API 集成 Discord bot。支持 DM、服务器、线程和通过消息编辑实现的流式响应。
+通过 Discord Gateway API 集成 Discord bot。支持 DM、服务器和线程。
 
 ## 设置
 
@@ -21,33 +21,38 @@
 
 **启用 Discord：**
 
+在 dashboard（**Channels → Add Channel**）中创建 channel 实例，或使用 `goclaw channels add` 或 `POST /v1/channels/instances`（参见 [Channel 实例](/channel-instances)）：
+
 ```json
 {
-  "channels": {
-    "discord": {
-      "enabled": true,
-      "token": "YOUR_BOT_TOKEN",
-      "dm_policy": "open",
-      "group_policy": "open",
-      "allow_from": ["alice_id", "bob_id"]
-    }
+  "name": "my-discord-bot",
+  "channel_type": "discord",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_BOT_TOKEN" },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "allow_from": ["alice_id", "bob_id"]
   }
 }
 ```
 
+`config.json` 中的 channel 配置块和 channel token 环境变量不会启动任何 channel。
+
 ## 配置
 
-所有配置项位于 `channels.discord`：
+`token` 放在实例的 `credentials` 中；其他配置项放在其 `config` 中。`enabled` 是实例本身的字段：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | 启用/禁用 channel |
+| `enabled` | bool | true | 启用/禁用 channel |
 | `token` | string | 必填 | 来自 Discord 开发者门户的 bot token |
 | `allow_from` | list | -- | 用户 ID 白名单 |
-| `dm_policy` | string | `"open"` | `open`、`allowlist`、`pairing`、`disabled` |
-| `group_policy` | string | `"open"` | `open`、`allowlist`、`disabled` |
+| `dm_policy` | string | `"pairing"` | `pairing`、`allowlist`、`open`、`disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`、`open`、`allowlist`、`disabled` |
 | `require_mention` | bool | true | 服务器（channel）中是否需要 @bot 提及 |
-| `history_limit` | int | 50 | 每个 channel 的待处理消息数（0=禁用） |
+| `history_limit` | int | 200 | 每个 channel 的待处理消息数（0 = 默认值，负数 = 禁用）。Dashboard 表单预填 50。 |
 | `block_reply` | bool | -- | 覆盖 gateway block_reply（nil=继承） |
 | `chat_behavior` | object | -- | 覆盖此 channel 的 gateway [拟人化投递](/channels-overview#human-like-delivery)（nil = 继承） |
 
@@ -68,8 +73,8 @@ Bot 立即发送"Thinking..."占位符，然后用实际响应编辑它。在 ag
 ```mermaid
 flowchart TD
     SEND["发送 'Thinking...'<br/>占位符"]
-    SEND --> PROCESS["Agent 处理<br/>并流式分块"]
-    PROCESS --> EDIT["编辑消息<br/>为响应内容"]
+    SEND --> PROCESS["Agent 处理<br/>消息"]
+    PROCESS --> EDIT["编辑消息<br/>为最终响应"]
     EDIT --> DONE["响应完成"]
 ```
 
@@ -158,7 +163,7 @@ Discord channel 实现暂不支持按 guild/channel 覆盖配置。使用全局 
 
 - [概览](/channels-overview) — Channel 概念和策略
 - [Telegram](/channel-telegram) — Telegram bot 设置
-- [Larksuite](/channel-feishu) — Larksuite 流式卡片集成
+- [Larksuite](/channel-feishu) — Larksuite 消息卡片集成
 - [Browser Pairing](/channel-browser-pairing) — 配对流程
 
 <!-- goclaw-source: fabe86b3 | 更新: 2026-06-28 -->

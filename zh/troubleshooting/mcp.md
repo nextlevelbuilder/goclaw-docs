@@ -8,7 +8,7 @@
 
 GoClaw 将外部 MCP server 桥接到 agent 工具注册表。每个 server 作为独立进程（stdio）或远程服务（SSE / streamable-HTTP）运行。连接错误、工具名称冲突和超时是最常见的故障模式。
 
-检查启动日志中的 MCP 事件——关键日志键：`mcp.server.connected`、`mcp.server.connect_failed`、`mcp.server.health_failed`、`mcp.server.reconnect_exhausted`。
+检查启动日志中的 MCP 事件——关键日志键：`mcp.server.connected`、`mcp.server.connect_failed`、`mcp.server.health_failed`、`mcp.server.reconnect_cooldown`。
 
 ## Server 连接
 
@@ -30,15 +30,15 @@ WARN mcp.server.connect_failed server=postgres error=create client: ...
 
 ### 重连
 
-GoClaw 每 30 秒通过 ping 进行健康检查。失败时使用指数退避（初始 2 秒，最大 60 秒）重试最多 **10 次**。10 次失败后，server 被标记为永久断开。
+GoClaw 每 30 秒通过 ping 进行健康检查。连续 3 次 ping 失败后，将 server 标记为断开，并使用指数退避（初始 2 秒，最大 60 秒）尝试重连最多 **10 次**。10 次尝试失败后，等待 5 分钟，然后开始新一轮尝试。
 
 ```
 WARN mcp.server.health_failed server=postgres error=...
 INFO mcp.server.reconnecting  server=postgres attempt=3 backoff=8s
-ERROR mcp.server.reconnect_exhausted server=postgres
+WARN mcp.server.reconnect_cooldown server=postgres cooldown=5m0s
 ```
 
-如果看到 `reconnect_exhausted`，说明 server 进程很可能已崩溃。重启 MCP server，然后通过仪表盘触发重连或重启 GoClaw。
+如果看到 `reconnect_cooldown`，说明 server 进程很可能已崩溃。重启 MCP server。GoClaw 会在冷却时间后自动重连，你也可以通过仪表盘触发重连。
 
 ## 工具注册
 
@@ -47,8 +47,8 @@ ERROR mcp.server.reconnect_exhausted server=postgres
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
 | 日志中出现 `mcp.tool.name_collision`，工具被跳过 | 两个 server 暴露了解析为相同注册名的工具 | 在配置中为每个 server 设置唯一的 `tool_prefix` |
-| 工具对 agent 不可见 | server 已连接但 agent 无权限授权 | 在仪表盘中向 agent 授权该 server（Agents → MCP 标签）|
-| 超过 40 个工具 → 只有 `mcp_tool_search` 可见 | 超过 40 工具阈值时自动激活搜索模式 | 使用 `mcp_tool_search` 按需查找和激活工具；这是预期行为 |
+| 工具对 agent 不可见 | server 已连接但 agent 无权限授权 | 在仪表盘中向 agent 授权该 server（**MCP Servers** 页面 → 该 server 的授权对话框）|
+| 超过 40 个工具 → 部分工具未列出 | 超过 40 工具阈值时自动激活搜索模式 | 前 40 个工具仍然可用；使用 `mcp_tool_search` 按需查找和激活其余工具。这是预期行为 |
 
 ## 传输错误
 

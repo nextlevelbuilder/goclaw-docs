@@ -92,6 +92,8 @@ Create a `bitrix24` channel instance whose config points at the portal and names
 
 On start, the channel registers the bot (idempotently — restarts never spawn duplicate bots) and begins receiving events. If the portal is not yet installed, the channel reports a `failed` health state with the message "Portal not installed — visit /bitrix24/install".
 
+> **First Bitrix24 instance on this gateway?** The `/bitrix24/*` routes, including `/bitrix24/install`, are mounted when the gateway starts, and only if an enabled `bitrix24` instance exists. Create the instance with `POST /v1/channels/instances` (the dashboard form accepts only a portal that is already authorized), restart the gateway, then authorize the portal (step 3). Afterwards, disable and re-enable the instance, or restart the gateway again, so that it registers the bot.
+
 ## Configuration
 
 Channel instance config fields:
@@ -110,9 +112,9 @@ Channel instance config fields:
 | `require_mention` | bool | true | Require @mention in group chats |
 | `text_chunk_limit` | int | 4000 | Max characters per outbound chunk |
 | `media_max_mb` | int | 20 | Max media size in MB |
-| `streaming` | bool | true | Stream responses |
+| `streaming` | bool | true | Accepted but currently has no effect; replies are sent when complete |
 | `reaction_level` | string | `"minimal"` | `off`, `minimal`, `full` |
-| `history_limit` | int | -- | Pending group messages held as context |
+| `history_limit` | int | -- | Accepted but has no effect; this channel keeps no group history as context |
 | `block_reply` | bool | -- | Override gateway `block_reply` (nil = inherit) |
 | `chat_behavior` | object | -- | Override gateway [human-like delivery](/channels-overview#human-like-delivery) for this channel (nil = inherit) |
 | `public_url` | string | -- | Per-instance public URL override (legacy; prefer the auto-captured portal URL) |

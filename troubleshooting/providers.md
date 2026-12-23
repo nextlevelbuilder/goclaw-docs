@@ -98,13 +98,12 @@ The `claude-cli` provider shells out to the `claude` binary instead of calling t
 
 ## Codex Provider
 
-The `codex` provider (OpenAI Codex CLI) also shells out to a local binary.
+The Codex provider (`openai-codex` by default) calls the ChatGPT Responses API over HTTP with OAuth tokens that GoClaw stores and refreshes. It does not use the Codex CLI or an OpenAI API key. See [Codex / ChatGPT](/provider-codex).
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| Binary not found | `codex` not in PATH | Install Codex CLI or set the path in provider config |
-| Auth failure | CLI not authenticated | Run `codex auth` or set `OPENAI_API_KEY` in the environment |
-| Stream read error | Binary crashed mid-stream | Check binary version compatibility; update Codex CLI |
+| Auth failure | ChatGPT account not connected, or token revoked | Sign in again from the dashboard's **Providers** page; check the state with `./goclaw auth status` |
+| `stream read error` | Connection to the API dropped mid-stream | Check network and proxy; see [Codex stream failures](#codex--chatgpt-responses-stream-failures) for what is retried |
 
 ## ACP Provider
 
@@ -127,8 +126,7 @@ Configure in `config.json` under `providers.acp`:
 |---------|-------|----------|
 | `acp: binary not found, skipping` | Binary path doesn't exist or isn't executable | Verify the binary is installed and the `binary` field is the correct path or name in `$PATH` |
 | `acp: spawn failed` | Subprocess failed to start | Check that the binary is executable; run it manually to see startup errors |
-| `acp: prompt failed` | JSON-RPC communication error on stdin/stdout | Check subprocess logs; ensure the agent binary version supports ACP protocol |
-| `acp: session_key required in options` | No session key in request | ACP requires a session key — ensure the agent config passes `session_key` in options |
+| `acp: chat error` | JSON-RPC communication error on stdin/stdout | Check subprocess logs; ensure the agent binary version supports ACP protocol |
 | `acp: no user message in request` | Empty request content | Ensure the chat request contains a user message |
 | Provider not in dashboard | `binary` field not set in config | Set `providers.acp.binary` in `config.json` and restart |
 
@@ -144,7 +142,7 @@ GoClaw v3 introduces a unified `SSEScanner` (`providers/sse_reader.go`) shared b
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| Streaming cuts off mid-token | Upstream SSE frame split across scanner buffer boundary | Rare — the scanner uses a 512 KB buffer; if reproducible, check for extremely large tool result payloads |
+| Streaming cuts off mid-token | Upstream SSE frame split across scanner buffer boundary | Rare — the scanner accepts lines of up to 1 MB; if reproducible, check for extremely large tool result payloads |
 | Streaming works for OpenAI but not Anthropic | Custom proxy stripping `event:` lines | Ensure your proxy passes raw SSE lines; GoClaw now uses the same parser for all providers |
 
 Provider credentials added at runtime (dashboard) are stored in `llm_providers` with AES-256-GCM encryption and resolved at request time via the credential resolver. Per-agent overrides in agent config take precedence over global provider settings.

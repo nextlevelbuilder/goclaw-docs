@@ -1,10 +1,10 @@
 # Code Review Agent
 
-> An agent that reviews code using a Docker sandbox for safe execution and custom shell tools.
+> An agent that reviews code using a Docker sandbox to run linters and tests.
 
 ## Overview
 
-This recipe creates a code review agent that can read files, run linters/tests inside a Docker sandbox, and use custom tools you define. The sandbox isolates all code execution from the host — no risk of malicious code affecting your system.
+This recipe creates a code review agent that can read files, and run linters and tests inside a Docker sandbox. The sandbox runs the agent's shell commands and file tools in a container instead of on the host.
 
 **Prerequisites:** A working gateway, Docker installed and running on the gateway host.
 
@@ -41,32 +41,28 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Expert code reviewer. Reads code, runs linters and tests in a sandbox, identifies bugs, security issues, and style problems. Gives actionable, prioritized feedback. Explains the why behind each suggestion."
-    }
+    "agent_description": "Expert code reviewer. Reads code, runs linters and tests in a sandbox, identifies bugs, security issues, and style problems. Gives actionable, prioritized feedback. Explains the why behind each suggestion."
   }'
 ```
 
 ## Step 3: Enable the sandbox
 
-Add sandbox config to `config.json` under the agent's entry:
+Add sandbox config to `config.json` under `agents.defaults`. It applies to every agent on the gateway:
 
 ```json
 {
   "agents": {
-    "list": {
-      "code-reviewer": {
-        "sandbox": {
-          "mode": "all",
-          "image": "goclaw-sandbox:bookworm-slim",
-          "workspace_access": "rw",
-          "scope": "session",
-          "memory_mb": 512,
-          "cpus": 1.0,
-          "timeout_sec": 120,
-          "network_enabled": false,
-          "read_only_root": true
-        }
+    "defaults": {
+      "sandbox": {
+        "mode": "all",
+        "image": "goclaw-sandbox:bookworm-slim",
+        "workspace_access": "rw",
+        "scope": "session",
+        "memory_mb": 512,
+        "cpus": 1.0,
+        "timeout_sec": 120,
+        "network_enabled": false,
+        "read_only_root": true
       }
     }
   }
@@ -75,74 +71,42 @@ Add sandbox config to `config.json` under the agent's entry:
 
 **Sandbox mode options:**
 - `"off"` — no sandbox, exec runs on host (default)
-- `"non-main"` — sandbox only for subagent/delegated runs
+- `"non-main"` — currently behaves like `"all"`
 - `"all"` — all exec and file operations go through Docker
 
 `network_enabled: false` prevents code from making outbound connections. `read_only_root: true` means only the mounted workspace is writable.
 
-Restart the gateway after updating config.
+Restart the gateway after updating config. The startup log shows `sandbox enabled` when it is active. To use different sandbox settings for one agent, such as another image, keep this block and set them in that agent's **Advanced** dialog.
 
-## Step 4: Create a custom linting tool
+## Step 4: Tell the agent how to lint
 
-Custom tools run shell commands with `{{.param}}` template substitution. All values are shell-escaped automatically.
+The agent runs linters with the built-in `exec` tool, which goes through the sandbox. Go to **Dashboard → Agents → code-reviewer → Files tab → AGENTS.md** and add the commands to use:
 
-```bash
-curl -X POST http://localhost:18790/v1/tools/custom \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "run_linter",
-    "description": "Run a linter on a file and return the output. Supports Python (ruff), JavaScript/TypeScript (eslint), and Go (go vet).",
-    "command": "case {{.language}} in python) ruff check {{.file}} ;; js|ts) eslint {{.file}} ;; go) go vet {{.file}} ;; *) echo \"Unsupported language: {{.language}}\" ;; esac",
-    "timeout_seconds": 30,
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "file": {
-          "type": "string",
-          "description": "Path to the file to lint (relative to workspace)"
-        },
-        "language": {
-          "type": "string",
-          "enum": ["python", "js", "ts", "go"],
-          "description": "Programming language of the file"
-        }
-      },
-      "required": ["file", "language"]
-    }
-  }'
+```markdown
+## Linting
+
+Run linters with `exec`, on paths relative to the workspace:
+
+- Python: `ruff check <file>`
+- JavaScript/TypeScript: `eslint <file>`
 ```
 
-The tool runs inside the sandbox when `sandbox.mode` is `"all"`. The `{{.file}}` and `{{.language}}` placeholders are replaced with shell-escaped values from the LLM's tool call.
+List only linters that are installed in the sandbox image from Step 1.
 
-## Step 5: Add a test runner tool
+## Step 5: Tell the agent how to run tests
 
-```bash
-curl -X POST http://localhost:18790/v1/tools/custom \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "run_tests",
-    "description": "Run tests for a project directory and return results.",
-    "command": "cd {{.dir}} && case {{.runner}} in pytest) python3 -m pytest -v --tb=short 2>&1 | head -100 ;; jest) npx jest --no-coverage 2>&1 | head -100 ;; go) go test ./... 2>&1 | head -100 ;; *) echo \"Unknown runner: {{.runner}}\" ;; esac",
-    "timeout_seconds": 60,
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "dir": {
-          "type": "string",
-          "description": "Project directory relative to workspace"
-        },
-        "runner": {
-          "type": "string",
-          "enum": ["pytest", "jest", "go"],
-          "description": "Test runner to use"
-        }
-      },
-      "required": ["dir", "runner"]
-    }
-  }'
+Add the test commands to the same `AGENTS.md`:
+
+```markdown
+## Tests
+
+Run tests with `exec` from the project directory, and keep the output short:
+
+- Python: `python3 -m pytest -v --tb=short 2>&1 | head -100`
+- JavaScript: `npx jest --no-coverage 2>&1 | head -100`
 ```
+
+The test runners must be in the image or in the project itself, because `network_enabled: false` blocks downloads.
 
 ## Step 6: Write the agent's SOUL.md
 
@@ -165,46 +129,40 @@ Never block on style alone. Focus on correctness, security, and maintainability.
 <details>
 <summary><strong>Via API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/code-reviewer/files/SOUL.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-# Code Reviewer SOUL
+Agent files are edited over WebSocket RPC. Connect to `ws://localhost:18790/ws`, authenticate, and send the file as one JSON string:
 
-You are a thorough, pragmatic code reviewer. Your process:
-
-1. **Read first** — understand what the code is trying to do before judging it
-2. **Run tools** — lint the files, run tests if available
-3. **Prioritize** — label findings as Critical / Major / Minor / Nitpick
-4. **Be specific** — quote the problematic line, explain why it matters, suggest the fix
-5. **Be kind** — acknowledge good decisions, not just problems
-
-Never block on style alone. Focus on correctness, security, and maintainability.
-EOF
+```json
+{
+  "type": "req",
+  "id": "2",
+  "method": "agents.files.set",
+  "params": {
+    "agentId": "code-reviewer",
+    "name": "SOUL.md",
+    "content": "# Code Reviewer SOUL\n\nYou are a thorough, pragmatic code reviewer. Your process:\n\n1. **Read first**\n2. **Run tools**\n3. **Prioritize**\n4. **Be specific**\n5. **Be kind**\n\nNever block on style alone. Focus on correctness, security, and maintainability."
+  }
+}
 ```
 
 </details>
 
 ## Step 7: Test the agent
 
-Drop a file into the agent's workspace and ask for a review. You can chat via **Dashboard → Agents → code-reviewer** and use the chat interface, or via the API:
+Ask the agent to review a small file. You can use the **Chat** page in the dashboard, or the API:
 
 ```bash
-# Write a test file to the workspace
-curl -X PUT http://localhost:18790/v1/agents/code-reviewer/files/workspace/review_me.py \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: text/plain" \
-  --data-binary 'import os; password = "hardcoded_secret"; print(os.system(f"echo {password}"))'
-
-# Chat with the agent
-curl -X POST http://localhost:18790/v1/chat \
+curl -X POST http://localhost:18790/v1/chat/completions \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "X-GoClaw-User-Id: admin" \
   -H "Content-Type: application/json" \
   -d '{
-    "agent": "code-reviewer",
-    "message": "Please review the file review_me.py in the workspace. Run the linter and report all issues."
+    "model": "goclaw:code-reviewer",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Save this code as review_me.py, run the linter on it, and report all issues: import os; password = \"hardcoded_secret\"; print(os.system(f\"echo {password}\"))"
+      }
+    ]
   }'
 ```
 
@@ -212,14 +170,14 @@ curl -X POST http://localhost:18790/v1/chat \
 
 ```mermaid
 flowchart LR
-    AGENT["Agent decides\nto run linter"] --> TOOL["run_linter tool\ncalled by LLM"]
+    AGENT["Agent decides\nto run linter"] --> TOOL["exec tool\ncalled by LLM"]
     TOOL --> SANDBOX["Docker container\ngoclaw-sandbox:bookworm-slim"]
     SANDBOX --> CMD["sh -c 'ruff check file.py'"]
     CMD --> OUTPUT["Stdout/stderr\ncaptured"]
     OUTPUT --> AGENT
 ```
 
-All `exec`, `read_file`, `write_file`, and `list_files` calls go through the container when `mode: "all"`. The workspace directory is bind-mounted at the configured `workspace_access` level.
+All `exec`, `read_file`, `write_file`, `edit`, and `list_files` calls go through the container when `mode: "all"`. The workspace directory is bind-mounted at the configured `workspace_access` level.
 
 ## Alternative: ACP provider for external agents
 
@@ -237,7 +195,6 @@ If your code-reviewer uses many MCP tools, GoClaw lazily activates deferred tool
 | Container starts but linter missing | Add your tools to the Docker image. Rebuild and restart the gateway. |
 | Exec timeout | Increase `timeout_sec` in sandbox config. Default is 300s but complex test suites may need more. |
 | Files not visible inside sandbox | Workspace is mounted at `workspace_access: "rw"`. Ensure files are written to the agent's workspace path. |
-| Custom tool name collides | Tool names must be unique. Use `GET /v1/tools/builtin` to see reserved names. |
 
 ## What's Next
 

@@ -11,36 +11,20 @@
 3. 用 WhatsApp 扫描 QR 码（你 > 已关联的设备 > 关联设备）
 4. 按需配置 DM/群组策略
 
-就这么简单 —— 无需部署桥接，无需额外容器。
-
-### 配置文件设置
-
-通过配置文件（而非 DB 实例）设置 channel：
-
-```json
-{
-  "channels": {
-    "whatsapp": {
-      "enabled": true,
-      "dm_policy": "pairing",
-      "group_policy": "pairing"
-    }
-  }
-}
-```
+就这么简单 —— 无需部署桥接，无需额外容器。`config.json` 中的 `channels.whatsapp` 配置块不会启动 channel。
 
 ## 配置
 
-所有配置项位于 `channels.whatsapp`（配置文件）或实例配置 JSON（DB）：
+这些配置项放在 channel 实例的 `config` 中。`enabled` 是实例本身的字段：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
-| `enabled` | bool | `false` | 启用/禁用 channel |
+| `enabled` | bool | `true` | 启用/禁用 channel |
 | `allow_from` | list | -- | 用户/群组 ID 白名单 |
 | `dm_policy` | string | `"pairing"` | `pairing`、`open`、`allowlist`、`disabled` |
-| `group_policy` | string | `"pairing"`（DB）/ `"open"`（配置） | `pairing`、`open`、`allowlist`、`disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`、`open`、`allowlist`、`disabled` |
 | `require_mention` | bool | `false` | 仅在群组中被 @提及时回复 |
-| `history_limit` | int | `200` | 群组上下文最大待处理消息数（0=禁用） |
+| `history_limit` | int | `200` | 群组上下文最大待处理消息数（0 = 默认值，负数 = 禁用） |
 | `block_reply` | bool | -- | 覆盖 gateway block_reply（nil=继承） |
 | `chat_behavior` | object | -- | 为此 channel 覆盖 gateway 的[拟人化投递](/channels-overview#human-like-delivery)（nil = 继承） |
 
@@ -87,7 +71,7 @@ WhatsApp 群组的 chat ID 以 `@g.us` 结尾：
 | 策略 | 行为 |
 |------|------|
 | `open` | 接受所有消息 |
-| `pairing` | 需要配对码审批（DB 实例默认） |
+| `pairing` | 需要配对码审批（默认） |
 | `allowlist` | 仅 `allow_from` 中的用户 |
 | `disabled` | 拒绝所有消息 |
 
@@ -116,7 +100,7 @@ LLM 输出从 Markdown 转换为 WhatsApp 原生格式：
 | `**bold**` | `*bold*` | **bold** |
 | `_italic_` | `_italic_` | _italic_ |
 | `~~strikethrough~~` | `~strikethrough~` | ~~strikethrough~~ |
-| `` `inline code` `` | `` `inline code` `` | `code` |
+| `` `inline code` `` | ` ```inline code``` ` | `code` |
 | `# Header` | `*Header*` | **Header** |
 | `[text](url)` | `text url` | text url |
 | `- list item` | `• list item` | • list item |

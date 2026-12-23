@@ -39,6 +39,7 @@ flowchart LR
 
 | 策略 | 行为 | 适用场景 |
 |--------|----------|----------|
+| `pairing` | 每个新群组都需要审批（Telegram、Discord、Slack、Feishu/Lark 和 WhatsApp 的默认值） | 安全、可控的访问 |
 | `open` | 接受所有群组消息 | 公开群组 |
 | `allowlist` | 仅接受白名单群组 | 限制群组 |
 | `disabled` | 不接受群组消息 | 仅 DM |
@@ -80,11 +81,13 @@ Session key 用于标识跨平台的唯一会话和线程。所有 key 遵循标
 
 ### 回复消息中的媒体
 
-GoClaw 会从所有支持回复功能的 channel 中提取被回复消息的媒体附件。当用户回复包含图片或文件的消息时，这些附件会自动包含在 agent 的入站消息上下文中，无需额外操作。
+在 Telegram、Discord、Slack 和 Feishu/Lark 上，GoClaw 会提取被回复消息的媒体附件。当用户回复包含图片或文件的消息时，这些附件会自动包含在 agent 的入站消息上下文中，无需额外操作。WhatsApp 仅包含被引用消息的文本。
 
 ### 出站媒体大小限制
 
-`media_max_bytes` 配置字段对 agent 发送的出站媒体上传设置每个 channel 的限制。超出限制的文件将被跳过并记录日志。每个 channel 有自己的默认值（如 Telegram 为 20 MB，Feishu/Lark 为 30 MB），可按需为每个 channel 单独配置。
+在 Telegram 上，GoClaw 会拒绝超过 50 MB 的出站文件，并返回 "outbound media too large" 错误。使用自定义 `api_server` 时，限制为 200 MB；如果 `media_max_mb` 更高，则以其为准。
+
+`media_max_mb` 配置字段是针对**入站**下载的单独限制。Telegram 默认为 20 MB（使用自定义 `api_server` 时为 200 MB），Feishu/Lark 默认为 30 MB。Slack 的入站限制固定为 20 MB。
 
 ### 多附件投递（批量）
 
@@ -146,7 +149,7 @@ GoClaw 可以让 channel 回复更具对话感 — 在长时间运行前先快�
 |--------------|--------------|
 | `quick_ack` | 在较长的非流式运行前发送一条简短的回执，让用户知道 bot 正在工作。 |
 | `intermediate_replies` | 在 agent 运行工具期间发送简短的进度更新。独立于 `quick_ack`。 |
-| `final_split` | 把一条长的最终回复拆成少量段落大小的消息。 |
+| `final_split` | 当一条长的最终回复不超过 `max_messages` 个段落时，按每段一条消息发送。 |
 
 **`quick_ack` 模式：**
 
@@ -161,7 +164,7 @@ GoClaw 可以让 channel 回复更具对话感 — 在长时间运行前先快�
 
 **`intermediate_replies`** 模式为 `sidecar_generated`（默认）或 `off`。字段：`enabled`、`mode`、`provider`、`model`、`timeout_ms`（2500）、`max_tokens`（默认 60）、`max_chars`（默认 180）。该 sidecar 只接收有界的元数据（消息预览、locale、channel/peer、agent 标签、当前工具阶段）— **绝不**接收 session 历史、工具参数/输出、记忆或 system prompt。
 
-**`final_split`** 字段：`enabled`、`min_chars`（默认 1200）、`max_messages`（默认 3）、`delay_ms`（默认 500）。拆分是保守的 — 包含围栏代码、表格、列表、引用、JSON/XML 类块或仅含 URL 的段落的回复会保持为一条消息，媒体或流式投递绝不会被拆分。
+**`final_split`** 字段：`enabled`、`min_chars`（默认 1200）、`max_messages`（默认 3）、`delay_ms`（默认 500）。超过 `max_messages` 个段落的回复不会拆分，而是作为一条消息发送。拆分是保守的 — 包含围栏代码、表格、列表、引用、JSON/XML 类块或仅含 URL 的段落的回复会保持为一条消息，媒体或流式投递绝不会被拆分。
 
 ### 覆盖顺序
 
@@ -169,7 +172,7 @@ GoClaw 可以让 channel 回复更具对话感 — 在长时间运行前先快�
 
 1. **Workspace** — `gateway.chat_behavior`（基础）。
 2. **Agent** — `agents.other_config.delivery_behavior` 覆盖 workspace 基础。
-3. **Channel** — `channels.<type>.chat_behavior`（或某个 channel 实例的 `chat_behavior`）拥有最终决定权。
+3. **Channel** — channel 实例的 `config.chat_behavior` 拥有最终决定权。
 
 每个层级只覆盖它所设置的字段，因此你可以按 channel 调一个旋钮、继承其余的。
 
@@ -183,17 +186,17 @@ GoClaw 可以让 channel 回复更具对话感 — 在长时间运行前先快�
 
 | 功能 | Telegram | Bitrix24 | Discord | Slack | Larksuite | Zalo OA | Zalo 个人 | WhatsApp |
 |---------|----------|----------|---------|-------|--------|---------|-----------|----------|
-| **传输方式** | 长轮询 | Webhook (OAuth) | Gateway 事件 | Socket Mode (WS) | WS/Webhook | 长轮询 | 内部协议 | WS 桥接 |
+| **传输方式** | 长轮询 | Webhook (OAuth) | Gateway 事件 | Socket Mode (WS) | WS/Webhook | 长轮询 | 内部协议 | 直连（多设备） |
 | **DM 支持** | 是 | 是 | 是 | 是 | 是 | 是 | 是 | 是 |
 | **群组支持** | 是 | 是 | 是 | 是 | 是 | 否 | 是 | 是 |
-| **流式输出** | 是（typing） | 是 | 是（编辑） | 是（编辑） | 是（卡片） | 否 | 否 | 否 |
-| **媒体** | 图片、语音、文件 | 文件（20MB） | 文件、嵌入 | 文件（20MB） | 图片、文件（30MB） | 图片（5MB） | -- | JSON |
-| **回复媒体** | 是 | -- | 是 | -- | 是 | -- | -- | -- |
-| **富文本格式** | HTML | 文本 | Markdown | mrkdwn | 卡片 | 纯文本 | 纯文本 | 纯文本 |
-| **线程支持** | 是 | -- | -- | -- | -- | -- | -- | -- |
+| **流式输出** | 是（编辑） | 否 | 否 | 是（编辑） | 否 | 否 | 否 | 否 |
+| **媒体** | 图片、语音、文件 | 文件（20MB） | 文件、嵌入 | 文件（20MB） | 图片、文件（30MB） | 图片 | 图片、文件 | 图片、视频、音频、文档（20MB） |
+| **回复媒体** | 是 | -- | 是 | 是 | 是 | -- | -- | -- |
+| **富文本格式** | HTML | 文本 | Markdown | mrkdwn | 卡片 | 纯文本 | 纯文本 | WhatsApp 原生 |
+| **线程支持** | 是 | -- | 是 | 是 | -- | -- | -- | -- |
 | **表情回应** | 是 | 是 | -- | 是 | 是 | -- | -- | -- |
 | **配对** | 是 | 是 | 是 | 是 | 是 | 是 | 是 | 是 |
-| **消息长度限制** | 4,096 | 4,000 | 2,000 | 4,000 | 4,000 | 2,000 | 2,000 | 无限制 |
+| **消息长度限制** | 4,096 | 4,000 | 2,000 | 4,000 | 4,000 | 2,000 | 2,000 | 4,096 |
 
 ## 频道健康诊断
 
@@ -272,11 +275,10 @@ ch.HandleMessage(
 
 ### 白名单匹配
 
-支持复合发送者 ID，如 `"123|username"`。白名单可包含：
+白名单条目为平台 ID：
 
 - 用户 ID：`"123456"`
-- 用户名：`"@alice"`
-- 复合格式：`"123456|alice"`
+- 用户名：不支持（`"@alice"` 不会匹配）
 - 通配符：不支持
 
 ### 频率限制
@@ -288,7 +290,7 @@ Channel 可以对每个用户执行频率限制。通过 channel 设置配置或
 - [Telegram](/channel-telegram) — Telegram 集成完整指南
 - [Discord](/channel-discord) — Discord bot 设置
 - [Slack](/channel-slack) — Slack Socket Mode 集成
-- [Larksuite](/channel-feishu) — Larksuite 流式卡片集成
+- [Larksuite](/channel-feishu) — Larksuite 消息卡片集成
 - [WebSocket](/channel-websocket) — 通过 WS 直连 agent API
 - [Browser Pairing](/channel-browser-pairing) — 8 位配对码流程
 

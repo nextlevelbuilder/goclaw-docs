@@ -6,7 +6,7 @@
 
 ## 概述
 
-**Channel 实例**是一个消息账号与一个 agent 之间的命名连接。它存储账号凭据（加密存储）、可选的 channel 专属配置，以及拥有它的 agent ID。
+**Channel 实例**是一个消息账号与一个 agent 之间的命名连接。它存储账号凭据（设置 `GOCLAW_ENCRYPTION_KEY` 后加密存储）、可选的 channel 专属配置，以及拥有它的 agent ID。
 
 由于实例存储在数据库中并以 UUID 标识，你可以：
 
@@ -35,9 +35,9 @@ graph LR
 | `channel_type` | 描述 |
 |---|---|
 | `telegram` | Telegram bot（Bot API token） |
-| `discord` | Discord bot（bot token + application ID） |
+| `discord` | Discord bot（bot token） |
 | `slack` | Slack 工作区（OAuth bot token + app token） |
-| `whatsapp` | WhatsApp Business（通过 Meta Cloud API） |
+| `whatsapp` | 通过二维码关联的 WhatsApp 账号（原生多设备客户端） |
 | `zalo_oa` | Zalo 官方账号 |
 | `zalo_personal` | Zalo 个人账号 |
 | `feishu` | 飞书 / Lark bot |
@@ -139,7 +139,7 @@ GET /v1/channels/instances
 查询参数：`search`、`limit`（最大 200，默认 50）、`offset`。
 
 ```bash
-curl http://localhost:8080/v1/channels/instances \
+curl http://localhost:18790/v1/channels/instances \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -163,7 +163,7 @@ GET /v1/channels/instances/{id}
 ```
 
 ```bash
-curl http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -178,7 +178,7 @@ POST /v1/channels/instances
 必填字段：`name`、`channel_type`、`agent_id`。
 
 ```bash
-curl -X POST http://localhost:8080/v1/channels/instances \
+curl -X POST http://localhost:18790/v1/channels/instances \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -207,7 +207,7 @@ PUT /v1/channels/instances/{id}
 
 ```bash
 # 仅轮换 bot token，保留其他凭据
-curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X PUT http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -217,7 +217,7 @@ curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
 
 ```bash
 # 禁用实例而不删除
-curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X PUT http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{ "enabled": false }'
@@ -236,7 +236,7 @@ DELETE /v1/channels/instances/{id}
 如果实例是默认（种子）实例，返回 `403 Forbidden`。
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X DELETE http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -272,7 +272,7 @@ curl -X DELETE http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
 
 每个失败的 channel 包含一个 `remediation` 对象，含 `code`、`headline` 和 `hint`，指向相关 UI 界面（`credentials`、`advanced`、`reauth` 或 `details`）。例如，Zalo Personal 认证失败会建议重新打开登录流程，而不是检查凭据。
 
-健康数据可在 Web UI 的 channel 实例详情视图以及 `GET /v1/channels/instances/{id}` 端点中查看。
+健康数据可在 Web UI 中查看，也可通过 WebSocket 方法 `channels.status` 获取。REST 实例端点不返回该数据。
 
 ---
 
@@ -304,7 +304,7 @@ DELETE /v1/channels/instances/{id}/writers/{userId}?group_id=<group_id>
 
 ## 凭据安全
 
-- 凭据在存储到 PostgreSQL 前经过 **AES 加密**。
+- 设置 `GOCLAW_ENCRYPTION_KEY` 后，凭据在存储前经过 **AES 加密**。未设置该密钥时，凭据以未加密形式存储，因此请在添加凭据之前设置。
 - API 响应**永不返回明文凭据** — 所有值替换为 `"***"`。
 - 响应中的 `has_credentials: true` 确认凭据已存储。
 - 部分凭据更新是安全的：GoClaw 在重新加密前将新键合并到现有（已解密）对象中。
@@ -318,7 +318,7 @@ DELETE /v1/channels/instances/{id}/writers/{userId}?group_id=<group_id>
 | 删除时 `403` | 实例是默认/种子实例 | 默认实例不能删除；改用 `enabled: false` 禁用 |
 | `400 invalid channel_type` | 拼写错误或不支持的类型 | 使用：`telegram`、`discord`、`slack`、`whatsapp`、`zalo_oa`、`zalo_personal`、`feishu`、`bitrix24`、`pancake`、`facebook` 之一 |
 | 消息未路由到 agent | 实例已禁用或 `agent_id` 错误 | 验证 `enabled: true` 和正确的 `agent_id` |
-| 凭据未持久化 | 未设置 `GOCLAW_ENCRYPTION_KEY` | 设置加密密钥环境变量；凭据需要它 |
+| 凭据以未加密形式存储 | 未设置 `GOCLAW_ENCRYPTION_KEY` | 设置加密密钥环境变量，然后重新输入凭据 |
 | 更新后缓存陈旧 | 内存缓存尚未刷新 | GoClaw 在每次写入时广播缓存失效事件；缓存在数秒内刷新 |
 
 ---

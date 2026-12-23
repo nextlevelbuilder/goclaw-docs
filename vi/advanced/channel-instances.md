@@ -4,7 +4,7 @@
 
 ## Tổng quan
 
-**Channel instance** là kết nối được đặt tên giữa một tài khoản nhắn tin và một agent. Instance lưu trữ thông tin xác thực của tài khoản (được mã hóa khi lưu trữ), config tùy chọn theo channel, và ID của agent sở hữu nó.
+**Channel instance** là kết nối được đặt tên giữa một tài khoản nhắn tin và một agent. Instance lưu trữ thông tin xác thực của tài khoản (được mã hóa khi lưu trữ nếu đã đặt `GOCLAW_ENCRYPTION_KEY`), config tùy chọn theo channel, và ID của agent sở hữu nó.
 
 Vì các instance được lưu trong database và định danh bằng UUID, bạn có thể:
 
@@ -33,9 +33,9 @@ Các instance có `name` bằng với loại channel (`telegram`, `discord`, `fe
 | `channel_type` | Mô tả |
 |---|---|
 | `telegram` | Telegram bot (Bot API token) |
-| `discord` | Discord bot (bot token + application ID) |
+| `discord` | Discord bot (bot token) |
 | `slack` | Slack workspace (OAuth bot token + app token) |
-| `whatsapp` | WhatsApp Business (qua Meta Cloud API) |
+| `whatsapp` | Tài khoản WhatsApp liên kết bằng mã QR (client đa thiết bị gốc) |
 | `zalo_oa` | Zalo Official Account |
 | `zalo_personal` | Tài khoản Zalo cá nhân |
 | `feishu` | Feishu / Lark bot |
@@ -137,7 +137,7 @@ GET /v1/channels/instances
 Tham số query: `search`, `limit` (tối đa 200, mặc định 50), `offset`.
 
 ```bash
-curl http://localhost:8080/v1/channels/instances \
+curl http://localhost:18790/v1/channels/instances \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -161,7 +161,7 @@ GET /v1/channels/instances/{id}
 ```
 
 ```bash
-curl http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -176,7 +176,7 @@ POST /v1/channels/instances
 Trường bắt buộc: `name`, `channel_type`, `agent_id`.
 
 ```bash
-curl -X POST http://localhost:8080/v1/channels/instances \
+curl -X POST http://localhost:18790/v1/channels/instances \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -205,7 +205,7 @@ Chỉ gửi các trường muốn thay đổi. Cập nhật credentials được
 
 ```bash
 # Chỉ xoay vòng bot token, giữ nguyên các credential khác
-curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X PUT http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -215,7 +215,7 @@ curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
 
 ```bash
 # Tắt instance mà không xóa
-curl -X PUT http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X PUT http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{ "enabled": false }'
@@ -234,7 +234,7 @@ DELETE /v1/channels/instances/{id}
 Trả về `403 Forbidden` nếu instance là instance mặc định (seeded).
 
 ```bash
-curl -X DELETE http://localhost:8080/v1/channels/instances/3f2a1b4c-... \
+curl -X DELETE http://localhost:18790/v1/channels/instances/3f2a1b4c-... \
   -H "Authorization: Bearer $GOCLAW_TOKEN"
 ```
 
@@ -270,7 +270,7 @@ Khi channel chuyển sang trạng thái `failed` hoặc `degraded`, GoClaw phân
 
 Mỗi channel bị lỗi có object `remediation` với `code`, `headline`, và `hint` chỉ đến UI surface liên quan (`credentials`, `advanced`, `reauth`, hoặc `details`). Ví dụ, lỗi auth Zalo Personal gợi ý mở lại luồng đăng nhập thay vì kiểm tra credentials.
 
-Dữ liệu health có trong trang chi tiết channel instance trên Web UI và qua endpoint `GET /v1/channels/instances/{id}`.
+Dữ liệu health có trên Web UI và qua WebSocket method `channels.status`. Các REST endpoint của instance không trả về dữ liệu này.
 
 ---
 
@@ -302,7 +302,7 @@ DELETE /v1/channels/instances/{id}/writers/{userId}?group_id=<group_id>
 
 ## Bảo mật credentials
 
-- Credentials được **mã hóa AES** trước khi lưu vào PostgreSQL.
+- Credentials được **mã hóa AES** trước khi lưu trữ nếu đã đặt `GOCLAW_ENCRYPTION_KEY`. Không có key này, chúng được lưu không mã hóa, vì vậy hãy đặt key trước khi thêm credentials.
 - API response **không bao giờ trả về credentials dạng plaintext** — tất cả giá trị được thay bằng `"***"`.
 - `has_credentials: true` trong response xác nhận credentials đã được lưu.
 - Cập nhật credentials một phần an toàn: GoClaw merge các key mới vào object hiện có (đã giải mã) trước khi mã hóa lại.
@@ -316,7 +316,7 @@ DELETE /v1/channels/instances/{id}/writers/{userId}?group_id=<group_id>
 | `403` khi xóa | Instance là instance mặc định/seeded | Instance mặc định không thể xóa; thay vào đó dùng `enabled: false` để tắt |
 | `400 invalid channel_type` | Lỗi đánh máy hoặc loại không được hỗ trợ | Dùng một trong: `telegram`, `discord`, `slack`, `whatsapp`, `zalo_oa`, `zalo_personal`, `feishu`, `bitrix24`, `pancake`, `facebook` |
 | Tin nhắn không định tuyến đến agent | Instance bị tắt hoặc `agent_id` sai | Kiểm tra `enabled: true` và `agent_id` đúng |
-| Credentials không được lưu | `GOCLAW_ENCRYPTION_KEY` chưa được đặt | Đặt biến môi trường encryption key; credentials yêu cầu key này |
+| Credentials được lưu không mã hóa | `GOCLAW_ENCRYPTION_KEY` chưa được đặt | Đặt biến môi trường encryption key, sau đó nhập lại credentials |
 | Cache cũ sau khi cập nhật | Cache trong bộ nhớ chưa được làm mới | GoClaw phát sự kiện cache-invalidate sau mỗi lần ghi; cache làm mới trong vài giây |
 
 ---

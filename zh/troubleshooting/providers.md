@@ -100,13 +100,12 @@ Gemini 拒绝其他 provider 接受的某些 JSON Schema 字段。GoClaw 在发�
 
 ## Codex Provider
 
-`codex` provider（OpenAI Codex CLI）也通过 shell 调用本地二进制。
+Codex provider（默认为 `openai-codex`）使用由 GoClaw 存储和刷新的 OAuth token，通过 HTTP 调用 ChatGPT Responses API。它不使用 Codex CLI 或 OpenAI API key。参见 [Codex / ChatGPT](/provider-codex)。
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| 二进制未找到 | `codex` 不在 PATH 中 | 安装 Codex CLI 或在 provider 配置中设置路径 |
-| 认证失败 | CLI 未认证 | 运行 `codex auth` 或在环境中设置 `OPENAI_API_KEY` |
-| 流读取错误 | 二进制在流中途崩溃 | 检查二进制版本兼容性；更新 Codex CLI |
+| 认证失败 | ChatGPT 账号未连接，或 token 已被撤销 | 在仪表盘的 **Providers** 页面重新登录；使用 `./goclaw auth status` 检查状态 |
+| `stream read error` | 与 API 的连接在流中途断开 | 检查网络和代理；哪些情况会重试，参见 [Codex 流失败](#codex--chatgpt-responses-流失败) |
 
 ## ACP Provider
 
@@ -129,8 +128,7 @@ Gemini 拒绝其他 provider 接受的某些 JSON Schema 字段。GoClaw 在发�
 |---------|-------|----------|
 | `acp: binary not found, skipping` | 二进制路径不存在或不可执行 | 确认二进制已安装，且 `binary` 字段是正确路径或 `$PATH` 中的名称 |
 | `acp: spawn failed` | 子进程启动失败 | 检查二进制是否可执行；手动运行以查看启动错误 |
-| `acp: prompt failed` | stdin/stdout 上的 JSON-RPC 通信错误 | 检查子进程日志；确认 agent 二进制版本支持 ACP 协议 |
-| `acp: session_key required in options` | 请求中无会话 key | ACP 需要会话 key——确保 agent 配置在 options 中传递 `session_key` |
+| `acp: chat error` | stdin/stdout 上的 JSON-RPC 通信错误 | 检查子进程日志；确认 agent 二进制版本支持 ACP 协议 |
 | `acp: no user message in request` | 请求内容为空 | 确保聊天请求包含用户消息 |
 | Provider 未出现在仪表盘 | 配置中未设置 `binary` 字段 | 在 `config.json` 中设置 `providers.acp.binary` 并重启 |
 
@@ -146,7 +144,7 @@ GoClaw v3 引入了统一的 `SSEScanner`（`providers/sse_reader.go`），由 O
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| 流式传输在 token 中途中断 | 上游 SSE 帧在 scanner 缓冲区边界被分割 | 罕见——scanner 使用 512 KB 缓冲区；如可复现，检查工具调用结果 payload 是否过大 |
+| 流式传输在 token 中途中断 | 上游 SSE 帧在 scanner 缓冲区边界被分割 | 罕见——scanner 接受最长 1 MB 的行；如可复现，检查工具调用结果 payload 是否过大 |
 | OpenAI 流式正常但 Anthropic 不正常 | 自定义代理删除了 `event:` 行 | 确保代理传递原始 SSE 行；GoClaw 现在对所有 provider 使用相同的解析器 |
 
 运行时通过仪表盘添加的 provider 凭证以 AES-256-GCM 加密存储在 `llm_providers` 中，并在请求时通过凭证解析器解析。agent 配置中的 per-agent 覆盖优先于全局 provider 设置。

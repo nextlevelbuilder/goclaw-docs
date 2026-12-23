@@ -6,7 +6,7 @@
 
 GoClaw kết nối các MCP server bên ngoài vào registry tool của agent. Mỗi server chạy dưới dạng tiến trình riêng (stdio) hoặc dịch vụ từ xa (SSE / streamable-HTTP). Lỗi kết nối, trùng tên tool, và timeout là các vấn đề phổ biến nhất.
 
-Kiểm tra log khởi động để xem các sự kiện MCP — key log chính: `mcp.server.connected`, `mcp.server.connect_failed`, `mcp.server.health_failed`, `mcp.server.reconnect_exhausted`.
+Kiểm tra log khởi động để xem các sự kiện MCP — key log chính: `mcp.server.connected`, `mcp.server.connect_failed`, `mcp.server.health_failed`, `mcp.server.reconnect_cooldown`.
 
 ## Kết nối Server
 
@@ -28,15 +28,15 @@ WARN mcp.server.connect_failed server=postgres error=create client: ...
 
 ### Kết nối lại tự động
 
-GoClaw kiểm tra kết nối mỗi 30 giây bằng ping. Khi thất bại sẽ thử lại tối đa **10 lần** với exponential backoff (bắt đầu 2s, tối đa 60s). Sau 10 lần thất bại, server bị đánh dấu ngắt kết nối vĩnh viễn.
+GoClaw kiểm tra kết nối mỗi 30 giây bằng ping. Sau 3 lần ping thất bại liên tiếp, GoClaw đánh dấu server ngắt kết nối và thử kết nối lại tối đa **10 lần** với exponential backoff (bắt đầu 2s, tối đa 60s). Sau 10 lần thử thất bại, GoClaw chờ 5 phút rồi bắt đầu một lượt thử mới.
 
 ```
 WARN mcp.server.health_failed server=postgres error=...
 INFO mcp.server.reconnecting  server=postgres attempt=3 backoff=8s
-ERROR mcp.server.reconnect_exhausted server=postgres
+WARN mcp.server.reconnect_cooldown server=postgres cooldown=5m0s
 ```
 
-Nếu thấy `reconnect_exhausted`, tiến trình server có thể đã bị crash. Khởi động lại MCP server rồi kích hoạt kết nối lại qua dashboard hoặc khởi động lại GoClaw.
+Nếu thấy `reconnect_cooldown`, tiến trình server có thể đã bị crash. Khởi động lại MCP server. GoClaw tự kết nối lại sau thời gian cooldown, hoặc bạn có thể kích hoạt kết nối lại từ dashboard.
 
 ## Đăng ký Tool
 
@@ -45,8 +45,8 @@ Tool được đăng ký với tên `{prefix}__{tool_name}`. Prefix mặc địn
 | Vấn đề | Nguyên nhân | Giải pháp |
 |--------|-------------|-----------|
 | `mcp.tool.name_collision` trong log, tool bị bỏ qua | Hai server có tool tạo ra cùng tên sau khi thêm prefix | Đặt `tool_prefix` riêng biệt cho mỗi server trong config |
-| Tool không hiển thị với agent | Server đã kết nối nhưng agent không có quyền truy cập | Cấp quyền server cho agent trong dashboard (Agents → tab MCP) |
-| >40 tool → chỉ thấy `mcp_tool_search` | Search mode được bật tự động khi vượt ngưỡng 40 tool | Dùng `mcp_tool_search` để tìm và kích hoạt tool theo nhu cầu; đây là hành vi bình thường |
+| Tool không hiển thị với agent | Server đã kết nối nhưng agent không có quyền truy cập | Cấp quyền server cho agent trong dashboard (trang **MCP Servers** → hộp thoại cấp quyền của server đó) |
+| >40 tool → một số tool không được liệt kê | Search mode được bật tự động khi vượt ngưỡng 40 tool | 40 tool đầu tiên vẫn dùng được; dùng `mcp_tool_search` để tìm và kích hoạt các tool còn lại theo nhu cầu. Đây là hành vi bình thường |
 
 ## Lỗi Transport
 

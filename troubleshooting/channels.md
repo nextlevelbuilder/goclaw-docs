@@ -20,15 +20,15 @@ Telegram uses **long polling** — no public webhook URL required.
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `create telegram bot: ...` on startup | Invalid bot token | Verify `GOCLAW_TELEGRAM_TOKEN` with `@BotFather` |
+| `create telegram bot: ...` on startup | Invalid bot token | Verify the instance's `token` with `@BotFather` |
 | `start long polling: ...` | Network issue or token revoked | Check connectivity to `api.telegram.org`; reissue token if needed |
-| Bot not responding in groups | Group streaming not enabled | Set `group_stream: true` in channel config |
+| Bot not responding in groups | Group not paired, bot not mentioned, or privacy mode on | Approve the group's pairing code (`group_policy` defaults to `pairing`); @mention the bot (`require_mention` defaults to true); disable privacy mode via `@BotFather` → `/setprivacy` |
 | Menu commands not syncing | `setMyCommands` rate limited | Retried automatically; restart gateway after a few seconds |
 | Proxy not connecting | Invalid proxy URL | Use `http://user:pass@host:port` format in `proxy` config field |
 | Tables look broken | Telegram HTML has no table support | Expected — GoClaw renders tables as ASCII inside `<pre>` blocks |
 | Reasoning bubbles never appear | `reasoning_delivery` unset/`off`, or streaming off | Set `reasoning_delivery: "always_bubbles"` to show reasoning as bubble messages even when `dm_stream`/`group_stream` are off |
 
-**Required env var:** `GOCLAW_TELEGRAM_TOKEN`
+**Required credential:** `token`, set on the [channel instance](/channel-instances). Channel token environment variables do not start a channel.
 
 ---
 
@@ -38,13 +38,13 @@ Discord uses a persistent **gateway WebSocket** connection.
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `create discord session: ...` on startup | Invalid bot token | Verify `GOCLAW_DISCORD_TOKEN` in Discord developer portal |
+| `create discord session: ...` on startup | Invalid bot token | Verify the instance's `token` in Discord developer portal |
 | `open discord session: ...` | Cannot reach Discord gateway | Check network; see [status.discord.com](https://status.discord.com) |
 | Bot not receiving messages | Missing Gateway Intents | Enable **Message Content Intent** in Discord developer portal → Bot |
 | Messages truncated | Discord 2000-char limit | GoClaw chunks automatically; check for large code blocks near the limit |
 | Pairing reply not sent | DM permissions not granted | Bot must share a server with the user and have DM permissions |
 
-**Required env var:** `GOCLAW_DISCORD_TOKEN`
+**Required credential:** `token`, set on the [channel instance](/channel-instances).
 
 **Intents checklist** (Discord developer portal → Bot → Privileged Gateway Intents):
 - [x] Message Content Intent
@@ -57,24 +57,26 @@ Feishu supports two modes: **WebSocket** (default, no public URL needed) and **W
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `feishu app_id and app_secret are required` | Missing credentials | Set `GOCLAW_LARK_APP_ID` and `GOCLAW_LARK_APP_SECRET` |
+| `feishu app_id and app_secret are required` | Missing credentials | Set `app_id` and `app_secret` in the instance's credentials |
 | `feishu bot probe failed` (warning only) | Bot info fetch failed; channel still starts | Check app permissions in Feishu console; non-fatal |
 | `feishu websocket error` (reconnects) | WS connection dropped | Reconnects automatically; persistent errors suggest firewall blocking `*.larksuite.com` |
-| Webhook signature verification fails | Wrong token or encrypt key | Verify `GOCLAW_LARK_VERIFICATION_TOKEN` and `GOCLAW_LARK_ENCRYPT_KEY` match app config |
+| Webhook signature verification fails | Wrong token or encrypt key | Verify the instance's `verification_token` and `encrypt_key` match app config |
 | Events not delivered in webhook mode | Feishu cannot reach your server | Ensure public HTTPS endpoint; Feishu requires SSL |
-| `feishu send media failed` | Media URL not publicly reachable | Host media on a public URL; Feishu fetches media at delivery time |
+| `feishu send media failed` | File missing or unreadable, or the upload was rejected | GoClaw uploads the local file to Feishu, so no public URL is needed; check that the file exists and that the app has the `im:resource` scope |
 
-**Required env vars:**
+**Required credentials** on the [channel instance](/channel-instances):
 
-```bash
-GOCLAW_LARK_APP_ID=cli_xxxx
-GOCLAW_LARK_APP_SECRET=your_secret
-# Webhook mode only:
-GOCLAW_LARK_ENCRYPT_KEY=your_encrypt_key
-GOCLAW_LARK_VERIFICATION_TOKEN=your_token
+```jsonc
+{
+  "app_id": "cli_xxxx",
+  "app_secret": "your_secret",
+  // Webhook mode only:
+  "encrypt_key": "your_encrypt_key",
+  "verification_token": "your_token"
+}
 ```
 
-Set `connection_mode: "websocket"` (default) or `"webhook"` in channel config.
+Set `connection_mode: "websocket"` (default) or `"webhook"` in the instance `config`.
 
 ---
 
@@ -84,13 +86,13 @@ Zalo OA Bot is **DM only** (no group chats) with a 2000-character text limit per
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `zalo token is required` | Missing OA token | Set `GOCLAW_ZALO_TOKEN` with your Zalo OA access token |
+| `zalo token is required` | Missing OA token | Set `token` in the instance's credentials to your Zalo OA access token |
 | `zalo getMe failed` | Token invalid or expired | Refresh token in Zalo Developer Console; OA tokens expire periodically |
 | Bot not responding | DM policy misconfigured | Check `dm_policy` in channel config |
 | `zalo getUpdates error` in logs | Polling error (excluding HTTP 408) | HTTP 408 is normal (timeout, no updates); other errors retry after 5s |
 | Group messages ignored | Platform limitation | Zalo OA only supports DMs — this is by design |
 
-**Required env var:** `GOCLAW_ZALO_TOKEN`
+**Required credential:** `token`, set on the [channel instance](/channel-instances).
 
 ---
 
@@ -102,7 +104,7 @@ WhatsApp connects **directly** via native multi-device protocol. No external bri
 |---------|-------|----------|
 | No QR code appears | Server can't reach WhatsApp | Check network connectivity (ports 443, 5222) |
 | QR scanned but no auth | Auth state corrupted | Use "Re-authenticate" in UI or restart channel |
-| `whatsapp bridge_url is required` | Old config still present | Remove `bridge_url` from config/credentials — no longer needed |
+| `whatsapp: bridge_url is no longer supported` | Old config still present | Remove `bridge_url` from config/credentials — no longer needed |
 | `whatsapp not connected` on send | Not yet authenticated | Scan QR code via UI wizard first |
 | `logged out` in logs | WhatsApp revoked session | Use "Re-authenticate" button to scan new QR |
 | Group messages ignored | Policy or mention gate | Check `group_policy` and `require_mention` settings |

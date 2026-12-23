@@ -20,19 +20,27 @@
 ./goclaw onboard
 ```
 
-交互式向导一次覆盖所有配置：
+该命令会询问你的 PostgreSQL 连接信息，然后生成 gateway token 和加密密钥，并运行迁移。
 
-1. **Provider** — 选择你的 LLM provider（OpenRouter 推荐，可访问多种模型）
-2. **Gateway 端口** — 默认 `18790`
-3. **Channel** — 选择 `Telegram`，粘贴你的 bot token
-4. **功能** — 选择 `Memory`（向量搜索）和 `Browser`（网页访问）
-5. **数据库** — 粘贴你的 Postgres DSN
-
-向导保存 `config.json`（无密钥）和 `.env.local`（仅密钥）。启动 gateway：
+它会保存 `config.json`（无密钥）和 `.env.local`（仅密钥）。启动 gateway：
 
 ```bash
 source .env.local && ./goclaw
 ```
+
+在 gateway 运行时，打开第二个终端并运行设置向导：
+
+```bash
+source .env.local && ./goclaw setup
+```
+
+向导包含三个步骤：
+
+1. **Provider** — 选择你的 LLM provider 并粘贴其 API key（OpenRouter 推荐，可访问多种模型）
+2. **Agent** — 为 agent 命名，并选择其 provider 和模型
+3. **Channel** — 选择 `Telegram`，粘贴你的 bot token，并将其绑定到该 agent
+
+你也可以在 `http://localhost:18790` 的仪表盘中完成相同步骤。
 
 ## 第 2 步：了解默认配置
 
@@ -43,22 +51,8 @@ source .env.local && ./goclaw
   "agents": {
     "defaults": {
       "workspace": "~/.goclaw/workspace",
-      "provider": "openrouter",
-      "model": "anthropic/claude-sonnet-4-5-20250929",
-      "max_tokens": 8192,
-      "max_tool_iterations": 20,
-      "memory": {
-        "enabled": true,
-        "embedding_provider": ""
-      }
-    }
-  },
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "",
-      "dm_policy": "pairing",
-      "reaction_level": "minimal"
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-5-20250929"
     }
   },
   "gateway": {
@@ -74,17 +68,23 @@ source .env.local && ./goclaw
 }
 ```
 
-`dm_policy: "pairing"` 表示新用户必须通过浏览器配对码才能让 bot 响应，可防止陌生人使用你的 bot。
+Provider、agent 和 channel 存储在数据库中，而不是此文件中。你的 Telegram channel 默认使用 `dm_policy: "pairing"`：新用户必须经过审批，bot 才会响应，可防止陌生人使用你的 bot。
 
 ## 第 3 步：配对你的 Telegram 账号
 
-打开 `http://localhost:18790` 的 Web 仪表盘，进入配对页面，按照说明操作——向你的 Telegram bot 发送一个配对码，仪表盘确认链接后即可开始聊天。
+在 Telegram 上向你的 bot 发送任意消息，它会回复一个配对码。在 Web 仪表盘（`http://localhost:18790`）的 **Nodes** 页面审批该配对码，或在终端中审批：
+
+```bash
+./goclaw pairing approve ABCD1234
+```
+
+审批通过后，bot 就会响应你的消息。
 
 也可以使用 `./goclaw agent chat` 直接在终端中聊天，无需配对。
 
 ## 第 4 步：自定义个性（SOUL.md）
 
-首次聊天时，agent 会在你的用户上下文中生成一个 `SOUL.md` 文件。可在仪表盘中编辑：
+你的 agent 有一个定义其个性的 `SOUL.md` 文件。可在仪表盘中编辑：
 
 进入**Agents → 你的 agent → Files 标签 → SOUL.md** 并内联编辑。例如：
 
@@ -99,16 +99,19 @@ You never hedge with "I think" or "I believe" — just state your answer.
 <details>
 <summary><strong>通过 API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/default/files/SOUL.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "X-GoClaw-User-Id: your-user-id" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-You are a sharp, direct research partner. You prefer short answers over long explanations
-unless the user explicitly asks to dig deeper. You have a dry sense of humor.
-You never hedge with "I think" or "I believe" — just state your answer.
-EOF
+Agent 文件通过 WebSocket RPC 编辑。连接到 `ws://localhost:18790/ws`，完成认证，然后发送（`agentId` 是你的 agent 的 key）：
+
+```json
+{
+  "type": "req",
+  "id": "2",
+  "method": "agents.files.set",
+  "params": {
+    "agentId": "assistant",
+    "name": "SOUL.md",
+    "content": "You are a sharp, direct research partner. You prefer short answers over long explanations unless the user explicitly asks to dig deeper. You have a dry sense of humor. You never hedge with \"I think\" or \"I believe\" — just state your answer."
+  }
+}
 ```
 
 </details>
@@ -117,7 +120,7 @@ EOF
 
 ## 第 5 步：启用记忆
 
-如果你在向导中选择了记忆功能，它现在已启用。Agent 使用 SQLite + pgvector 进行混合搜索。笔记通过 `memory_save` 存储，通过 `memory_search` 自动检索。
+新 agent 默认启用记忆功能。GoClaw 将记忆存储在 PostgreSQL 中，并使用 pgvector 进行混合搜索。Agent 通过 `write_file` 和 `edit` 将笔记写入记忆文件，并通过 `memory_search` 查找。如需向量搜索，请在 OpenAI 兼容 provider 的设置中启用 **Embedding**。
 
 发送消息验证记忆是否工作："记住我更喜欢 Python 而不是 JavaScript。"然后在后续会话中问："我更喜欢哪种编程语言？" — agent 会从记忆中回忆。
 
@@ -134,10 +137,10 @@ EOF
 
 | 问题 | 解决方案 |
 |---------|----------|
-| Bot 在 Telegram 中不响应 | 检查 `dm_policy`。使用 `"pairing"` 时，必须先完成浏览器配对。设置 `"open"` 可跳过配对。 |
-| 记忆不工作 | 确认配置中 `memory.enabled: true`，且 embedding provider 有 API key。检查 gateway 日志中的 embedding 错误。 |
-| "No provider configured" 错误 | 确保 API key 环境变量已设置。在 `./goclaw` 之前运行 `source .env.local`。 |
-| Bot 响应所有人 | 在 `channels.telegram` 中设置 `dm_policy: "allowlist"` 和 `allow_from: ["your_username"]`。 |
+| Bot 在 Telegram 中不响应 | 检查 `dm_policy`。使用 `"pairing"` 时，所有者必须审批 bot 发给你的配对码。设置 `"open"` 可跳过配对。 |
+| 记忆不工作 | 确认该 agent 已启用记忆，且有 provider 启用了 embedding。检查 gateway 日志中的 embedding 错误。 |
+| "No provider configured" 错误 | 在仪表盘中或使用 `./goclaw setup` 添加 provider，并检查你的 agent 是否使用它。 |
+| Bot 响应所有人 | 在 Telegram channel 的配置中设置 `dm_policy: "allowlist"` 和 `allow_from: ["YOUR_NUMERIC_USER_ID"]`。用户名不会匹配。 |
 
 ## 下一步
 

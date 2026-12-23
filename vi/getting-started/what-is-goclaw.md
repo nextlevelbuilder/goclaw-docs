@@ -14,14 +14,14 @@ GoClaw là một AI agent gateway mã nguồn mở viết bằng Go. Nó cho ph�
 |----------|--------------|
 | **Multi-Tenant v3** | Cách ly per-user cho context, session, memory, trace; rate limit theo edition |
 | **Pipeline Agent 8 bước** | context → history → prompt → think → act → observe → memory → summarize (v3, luôn bật) |
-| **22 Loại Provider** | OpenAI, Anthropic, Google, Groq, DeepSeek, Mistral, xAI, và nhiều hơn (15 LLM API + local model + ACP CLI agent + media) |
-| **ACP Provider** | Agentic Claude Protocol — chạy Claude Code, Codex, Gemini CLI như agent qua JSON-RPC 2.0 stdio subprocess |
+| **26 Loại Provider** | OpenAI, Anthropic, Google, Groq, DeepSeek, Mistral, xAI, và nhiều hơn (LLM API + local model + CLI và ACP agent) |
+| **ACP Provider** | Agent Client Protocol — chạy Claude Code, Codex, Gemini CLI như agent qua JSON-RPC 2.0 stdio subprocess |
 | **Hệ thống Hooks** | 7 lifecycle event (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SubagentStart/Stop) — sync/async, HTTP handler chống SSRF, audit log |
-| **Audio / TTS Manager** | Trình quản lý audio thống nhất với 4 TTS provider: ElevenLabs (streaming), OpenAI, Edge TTS, MiniMax; cache giọng LRU (1 000 tenant, TTL 1 giờ) |
+| **Audio / TTS Manager** | Trình quản lý audio thống nhất với 5 TTS provider: ElevenLabs (streaming), OpenAI, Edge TTS, MiniMax, Google Gemini; cache giọng LRU (1 000 tenant, TTL 1 giờ) |
 | **Messaging Channel** | Telegram, Discord, WhatsApp (native), Zalo, Zalo Personal, Larksuite, Slack, WebSocket |
-| **32 Tool tích hợp sẵn** | File system, web search, browser, thực thi code, memory, và nhiều hơn |
+| **34 Tool tích hợp sẵn** | File system, web search, browser, thực thi code, memory, và nhiều hơn |
 | **64+ WebSocket RPC Method** | Điều khiển thời gian thực — chat, quản lý agent, trace, và nhiều hơn qua `/ws` |
-| **Agent Orchestration** | Delegation (sync/async), team, handoff, evaluate loop, WaitAll qua `BatchQueue[T]` |
+| **Agent Orchestration** | Subagent (`spawn`), delegation (sync/async), agent team với task board dùng chung, WaitAll qua `BatchQueue[T]` |
 | **Memory 3 tầng** | L0/L1/L2 với consolidation worker (episodic, semantic, dreaming, dedup) |
 | **Knowledge Vault** | Mạng lưới document wikilink, tự động tóm tắt và auto-link ngữ nghĩa bằng LLM, hybrid BM25 + vector search |
 | **Knowledge Graph** | Trích xuất entity/relationship bằng LLM với graph traversal |
@@ -60,10 +60,10 @@ graph LR
 ```
 
 1. Người dùng gửi tin nhắn qua một **channel** (Telegram, WebSocket, v.v.)
-2. **Gateway** định tuyến tin nhắn đến agent phù hợp dựa trên channel binding
+2. **Gateway** định tuyến tin nhắn đến đúng agent mà channel được gắn với
 3. **Pipeline 8 bước** chạy: lắp ghép context, lấy history, build prompt, think (LLM call), act (gọi tool), observe kết quả, cập nhật memory, summarize
 4. Tool có thể **tìm kiếm web, chạy code, truy vấn memory, knowledge graph, hoặc knowledge vault**
-5. Agent có thể **delegate** task cho subagent (với `BatchQueue[T]` để chờ song song), **hand off** cuộc hội thoại, hoặc chạy **evaluate loop** để kiểm soát chất lượng output
+5. Agent có thể **delegate** task cho subagent (với `BatchQueue[T]` để chờ song song) hoặc cho các agent được liên kết, hoặc giao **team task**
 6. **Consolidation worker** chạy nền để thăng cấp fact episodic lên semantic memory; **vault enrich worker** tự động tóm tắt và liên kết ngữ nghĩa tài liệu mới
 7. Phản hồi được gửi ngược lại qua channel đến người dùng
 

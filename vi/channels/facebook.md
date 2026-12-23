@@ -23,35 +23,35 @@ Trong Facebook App Dashboard → **Webhooks** → **Page**:
 2. Đặt verify token (bất kỳ chuỗi nào — dùng chuỗi này làm `verify_token` trong cấu hình GoClaw)
 3. Đăng ký các sự kiện: `messages`, `messaging_postbacks`, `feed`
 
+> Việc xác minh chỉ thành công sau khi channel instance ở bước 3 đang chạy. Route webhook được mount khi gateway khởi động. Nếu bạn tạo instance Facebook đầu tiên trong khi gateway đang chạy, hãy khởi động lại gateway để webhook URL tồn tại.
+
 ### 3. Bật kênh Facebook
+
+Tạo một channel instance trong dashboard (**Channels → Add Channel**) hoặc bằng `POST /v1/channels/instances` (xem [Channel Instances](/channel-instances)):
 
 ```json
 {
-  "channels": {
-    "facebook": {
-      "enabled": true,
-      "instances": [
-        {
-          "name": "my-fanpage",
-          "credentials": {
-            "page_access_token": "YOUR_PAGE_ACCESS_TOKEN",
-            "app_secret": "YOUR_APP_SECRET",
-            "verify_token": "YOUR_VERIFY_TOKEN"
-          },
-          "config": {
-            "page_id": "YOUR_PAGE_ID",
-            "features": {
-              "messenger_auto_reply": true,
-              "comment_reply": false,
-              "first_inbox": false
-            }
-          }
-        }
-      ]
+  "name": "my-fanpage",
+  "channel_type": "facebook",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "page_access_token": "YOUR_PAGE_ACCESS_TOKEN",
+    "app_secret": "YOUR_APP_SECRET",
+    "verify_token": "YOUR_VERIFY_TOKEN"
+  },
+  "config": {
+    "page_id": "YOUR_PAGE_ID",
+    "features": {
+      "messenger_auto_reply": true,
+      "comment_reply": false,
+      "first_inbox": false
     }
   }
 }
 ```
+
+Không thể cấu hình channel Facebook trong `config.json`.
 
 ## Cấu hình
 
@@ -73,7 +73,6 @@ Trong Facebook App Dashboard → **Webhooks** → **Page**:
 | `features.first_inbox` | bool | false | Gửi DM một lần sau lần trả lời bình luận đầu tiên |
 | `comment_reply_options.include_post_context` | bool | false | Tải nội dung bài đăng để làm phong phú context bình luận |
 | `comment_reply_options.max_thread_depth` | int | 10 | Độ sâu tối đa khi tải chuỗi bình luận cha |
-| `messenger_options.session_timeout` | string | -- | Ghi đè session timeout cho hội thoại Messenger (ví dụ `"30m"`) |
 | `post_context_cache_ttl` | string | -- | TTL cache cho việc tải nội dung bài đăng (ví dụ `"10m"`) |
 | `first_inbox_message` | string | -- | Nội dung DM tùy chỉnh gửi sau lần trả lời bình luận đầu tiên (mặc định tiếng Việt nếu để trống) |
 | `allow_from` | list | -- | Danh sách trắng Sender ID |
@@ -186,7 +185,7 @@ Tất cả cuộc gọi đi đến `graph.facebook.com/v25.0` với tự động
 
 ### Hỗ trợ media
 
-**Nhận vào** (Messenger): URL attachment được đưa vào metadata tin nhắn. Các loại: `image`, `video`, `audio`, `file`.
+**Nhận vào** (Messenger): Chỉ văn bản. Attachment bị bỏ qua, và tin nhắn chỉ có attachment cũng bị bỏ qua.
 
 **Gửi ra**: Chỉ hỗ trợ trả lời văn bản. Kênh Facebook gốc hiện chưa hỗ trợ gửi media từ agent. Dùng [Pancake](/channel-pancake) để hỗ trợ media đầy đủ trên Facebook và các nền tảng khác.
 

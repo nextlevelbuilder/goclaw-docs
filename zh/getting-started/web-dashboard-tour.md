@@ -12,15 +12,16 @@ Web dashboard 提供了点击式界面，涵盖所有可通过配置文件完成
 
 ### 使用 Docker Compose
 
-如果你使用 self-service overlay 启动，dashboard 已在运行：
+默认镜像已内置 dashboard，与 gateway 使用同一端口：
 
 ```bash
 docker compose -f docker-compose.yml \
-  -f docker-compose.postgres.yml \
-  -f docker-compose.selfservice.yml up -d --build
+  -f docker-compose.postgres.yml up -d
 ```
 
-在浏览器中打开 `http://localhost:3000`。
+在浏览器中打开 `http://localhost:18790`。
+
+如需通过单独的 nginx 容器提供 dashboard，请添加 `-f docker-compose.selfservice.yml`，并改为打开 `http://localhost:3000`。
 
 ### 从源码构建
 
@@ -55,31 +56,29 @@ Dashboard 在侧边栏中将功能分组组织。
 #### Agents（Agent）
 
 创建、编辑和删除 agent。每个 agent 卡片显示：
-- 名称和模型
-- Provider 和 temperature
-- 工具访问权限
-- 活跃 session 数量
+- 名称和状态
+- Provider 和模型
+- 专长摘要
+- 提示词模式、evolving/static 徽章和上下文窗口
 
 点击 agent 打开其详情页，包含以下标签：
-- **General** — Agent 元数据和基本信息
-- **Config** — 模型、temperature、系统提示词、工具权限；包含 **Model Fallback** 区域（拖放排序的备用 provider/model 列表，在主模型不可用时触发）
+- **Agent** — 身份、provider 和模型、提示词设置、skill 以及能力（subagent 和工具策略）
 - **Files** — 上下文文件（IDENTITY.md、USER.md 等）
 - **Permissions** — 授予或拒绝特定用户修改 agent 配置类型（`file_writer`、`heartbeat`、`cron`、`context_files`）的权限，可按 DM、所有群组或指定群组设置范围。包含"Check Access"功能，在提交规则前测试用户的实际权限。参见 [Config Permissions System](/deploy-security)。
-- **Shares** — 跨租户共享 agent
-- **Links** — 配置该 agent 可委托的其他 agent（权限、并发限制、交接规则）
-- **Skills** — Agent 专属 skill 分配
 - **Evolution** — Agent 进化历史
 - **Hooks** — 该 agent 的质量门禁 hook
 - **Instances** — 预定义 agent 实例（仅限预定义 agent）
 
+从 agent 页头打开的 **Advanced** 对话框包含 reasoning、sandbox、compaction 以及 **Model Fallback** 区域（拖放排序的备用 provider/model 列表，在主模型不可用时触发）。
+
 #### Agent Teams（Agent 团队）
 
-创建 agent 团队以完成协作任务。团队列表支持卡片/列表视图切换。
+创建 agent 团队以完成协作任务。团队列表支持卡片/列表视图切换。同一页面上的 **Agent Links** 标签用于配置哪些 agent 可以相互委托。
 
 <!-- TODO: Screenshot — 带任务卡片的团队看板 -->
 
-点击团队查看**看板**，支持拖放任务管理：
-- **Board** — 可视化任务板，按状态分列（pending、in_progress、in_review、completed、failed、cancelled、blocked、stale）
+点击团队查看**看板**：
+- **Board** — 可视化任务板，按状态分列（pending、blocked、in_progress、completed、failed、cancelled）
 - **Members** — 为团队分配 agent，查看含 agent 元数据和 emoji 的成员详情
 - **Tasks** — 任务列表视图，支持过滤、审批工作流（批准/拒绝）和阻塞上报
 - **Workspace** — 共享文件工作空间，支持懒加载文件夹 UI 和存储深度控制
@@ -128,13 +127,9 @@ Skills 列表支持通过选择工具栏进行**批量操作**（选中一个或
 - **Grant to All Agents** — 将选中的自定义 skill 应用到租户中的所有 agent（仅限自定义 skill）
 - **Delete** — 永久删除选中的自定义 skill
 
-#### Custom Tools（自定义工具）
-
-创建和管理自定义工具，包含命令模板、环境变量和拒绝模式阻断。
-
 #### Builtin Tools（内置工具）
 
-浏览 GoClaw 自带的 50+ 内置工具。启用/禁用单个工具并配置其设置（包括知识图谱、媒体 provider 链和网页抓取提取链设置）。
+浏览 GoClaw 自带的 34 个内置工具。启用/禁用单个工具并配置其设置（包括知识图谱、媒体 provider 链和网页抓取提取链设置）。
 
 #### MCP Servers（MCP 服务器）
 
@@ -146,7 +141,7 @@ Skills 列表支持通过选择工具栏进行**批量操作**（选中一个或
 
 #### TTS（文字转语音）
 
-配置 TTS 服务。支持的 provider：OpenAI、ElevenLabs、Edge、MiniMax。
+配置 TTS 服务。支持的 provider：OpenAI、ElevenLabs、Edge、MiniMax、Google Gemini。
 
 #### Cron Jobs（定时任务）
 
@@ -179,7 +174,7 @@ Skills 列表支持通过选择工具栏进行**批量操作**（选中一个或
 - 带分页的文档列表（每页 100 条，含"显示第 X-Y 条，共 Z 条"指示器的上/下翻页导航）
 - 与 agent 选择器并排的团队过滤下拉框，用于多团队文档过滤
 - 可视化文档关系的交互式知识图谱（出于性能考虑，限制了节点度数）
-- `vault_link` 工具从文件路径推断文档类型，支持 `link_type` 参数（`wikilink` 或 `reference`）
+- 文档链接来自文本中的 wikilink 和后台 enrichment；agent 使用 `vault_search` 和 `vault_read` 工具读取 vault
 
 #### Storage（存储）
 
@@ -315,8 +310,8 @@ Lite 版支持最多 5 个 agent。达到限制时，"New agent" 按钮禁用。
 - `new_task` — 新任务加入团队
 
 通知模式：
-- **Direct** — 所有团队成员接收通知
-- **Leader** — 仅负责人 agent 接收通知
+- **Direct** — 更新直接发送到用户的聊天 channel
+- **Leader** — 更新经由负责人 agent，由其为用户重新措辞
 
 ### 任务详情弹窗
 
@@ -339,7 +334,7 @@ Lite 版支持最多 5 个 agent。达到限制时，"New agent" 按钮禁用。
 
 | 问题 | 解决方案 |
 |------|----------|
-| Dashboard 无法加载 | 检查 self-service 容器是否在运行：`docker compose ps` |
+| Dashboard 无法加载 | 使用 `docker compose ps` 检查 `goclaw` 容器是否在运行，然后打开端口 18790（仅在使用 self-service overlay 时为端口 3000） |
 | 无法连接到 API | 确认 `GOCLAW_GATEWAY_TOKEN` 设置正确 |
 | 更改未生效 | 强制刷新浏览器（Ctrl+Shift+R） |
 

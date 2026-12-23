@@ -24,7 +24,7 @@ Open the web dashboard and go to **Agents → Create Agent**. Create two special
 - **Provider / Model:** Choose your preferred provider and model
 - **Description:** "Deep research specialist. Searches the web, reads pages, synthesizes findings into concise reports with sources. Factual, thorough, cites everything."
 
-Click **Save**. The `description` field triggers **summoning** — the gateway uses the LLM to auto-generate SOUL.md and IDENTITY.md. The agent status shows `summoning` then transitions to `active`.
+Click **Save**. The description triggers **summoning** — the gateway uses the LLM to auto-generate SOUL.md and IDENTITY.md. The agent status shows `summoning` then transitions to `active`.
 
 **Coder agent:**
 
@@ -51,9 +51,7 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Deep research specialist. Searches the web, reads pages, synthesizes findings into concise reports with sources. Factual, thorough, cites everything."
-    }
+    "agent_description": "Deep research specialist. Searches the web, reads pages, synthesizes findings into concise reports with sources. Factual, thorough, cites everything."
   }'
 
 # Coder
@@ -67,9 +65,7 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Senior software engineer. Writes clean, production-ready code. Explains implementation decisions. Prefers simple solutions. Tests edge cases."
-    }
+    "agent_description": "Senior software engineer. Writes clean, production-ready code. Explains implementation decisions. Prefers simple solutions. Tests edge cases."
   }'
 ```
 
@@ -84,12 +80,12 @@ curl http://localhost:18790/v1/agents/researcher \
 
 ## Step 2: Create the lead agent
 
-The lead is an **open** agent — each user gets their own context, making it feel like a personal assistant that happens to have a team behind it.
+The lead is a **predefined** agent too. All users share its personality, and each user gets their own `USER.md` and conversation history, so it feels like a personal assistant that happens to have a team behind it.
 
 In the dashboard, go to **Agents → Create Agent**:
 - **Key:** `lead`
 - **Display name:** Assistant
-- **Type:** Open
+- **Type:** Predefined
 - **Provider / Model:** Choose your preferred provider and model
 
 Click **Save**.
@@ -105,7 +101,7 @@ curl -X POST http://localhost:18790/v1/agents \
   -d '{
     "agent_key": "lead",
     "display_name": "Assistant",
-    "agent_type": "open",
+    "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929"
   }'
@@ -121,7 +117,7 @@ Go to **Teams → Create Team** in the dashboard:
 - **Lead:** Select `lead`
 - **Members:** Add `researcher` and `coder`
 
-Click **Save**. Creating a team automatically sets up delegation links from the lead to each member. The lead agent's context now includes a `TEAM.md` file listing available specialists and how to delegate to them.
+Click **Save**. The lead agent's prompt now includes a generated `TEAM.md` that lists the specialists and tells the lead how to assign them work with the `team_tasks` tool.
 
 <details>
 <summary><strong>Via API</strong></summary>
@@ -155,28 +151,25 @@ Go to **Channels → Create Instance** in the dashboard:
 
 Click **Save**. The channel is immediately active — no gateway restart needed.
 
-> **Important:** Only bind the lead agent to the channel. Specialists should not have their own channel bindings — they receive work exclusively through delegation.
+> **Important:** Only bind the lead agent to the channel. Specialists should not have their own channel bindings — they receive work only from the lead.
 
 <details>
-<summary><strong>Via config.json</strong></summary>
+<summary><strong>Via API</strong></summary>
 
-Alternatively, add a binding to `config.json` and restart the gateway:
-
-```json
-{
-  "bindings": [
-    {
-      "agentId": "lead",
-      "match": {
-        "channel": "telegram"
-      }
-    }
-  ]
-}
-```
+`agent_id` is the UUID of the lead agent, from `GET /v1/agents/lead`:
 
 ```bash
-./goclaw
+curl -X POST http://localhost:18790/v1/channels/instances \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "team-telegram",
+    "channel_type": "telegram",
+    "agent_id": "LEAD_AGENT_UUID",
+    "credentials": { "token": "YOUR_BOT_TOKEN" },
+    "config": { "dm_policy": "pairing" }
+  }'
 ```
 
 </details>
@@ -188,16 +181,16 @@ Send your bot a message that requires both research and code:
 > "What are the key differences between Rust's async model and Go's goroutines? Then write me a simple HTTP server in each."
 
 The lead will:
-1. Delegate the research question to `researcher`
-2. Delegate the code request to `coder`
-3. Run both in parallel (up to `maxConcurrent` limit, default 3 per link)
+1. Create a team task for `researcher` with the research question
+2. Create a team task for `coder` with the code request
+3. Let both specialists work in parallel
 4. Synthesize and reply with both results
 
 ## Step 6: Monitor with the Task Board
 
 Open **Teams → Assistant Team → Task Board** in the dashboard. The Kanban board shows delegation tasks in real time:
 
-- **Columns:** To-Do, In-Progress, Done — tasks move automatically as specialists work
+- **Columns:** pending, blocked, in_progress, completed, failed, cancelled — tasks move automatically as specialists work
 - **Real-time updates:** The board refreshes via delta updates, no manual reload needed
 - **Task details:** Click any task to see the assigned agent, status, and output
 - **Bulk operations:** Select multiple tasks with checkboxes for bulk delete or status changes
@@ -215,7 +208,7 @@ Each team has a workspace for files produced during task execution. The scope is
 
 Configure via team settings — in the dashboard, go to **Teams → your team → Settings** and set **Workspace Scope** to `shared` or `isolated`.
 
-**Limits:** Max 10 MB per file, 100 files per scope.
+**Limits:** Max 50 MB per file, 100 files per scope.
 
 ## Progress notifications
 
@@ -226,7 +219,7 @@ Teams support automatic progress notifications with two modes:
 | **Direct** | Progress updates sent directly to the chat channel — the user sees real-time status |
 | **Leader** | Progress updates injected into the lead agent's session — the lead decides what to surface |
 
-Enable in team settings: set **Progress Notifications** to on, then choose the **Escalation Mode**.
+Configure this in team settings under **Notifications**: turn on the events you want, then choose the **Delivery mode**.
 
 ## How delegation works
 
@@ -240,14 +233,14 @@ flowchart TD
     LEAD -->|"synthesized reply"| USER
 ```
 
-The lead delegates via the `delegate` tool. Specialists run as sub-sessions and return their output. The lead sees all results and composes the final response.
+The lead assigns work with the `team_tasks` tool. Specialists run in their own sessions and return their output. The lead sees all results and composes the final response.
 
 ## Common Issues
 
 | Problem | Solution |
 |---------|----------|
 | "cannot delegate to open agents" | Specialists must be `agent_type: "predefined"`. Re-create them with the correct type. |
-| Lead doesn't delegate | The lead needs to know about its team. Check that `TEAM.md` appears in the lead's context files (Dashboard → Agent → Files tab). Restart the gateway if missing. |
+| Lead doesn't delegate | The lead needs to know about its team. Check that the agent is the team's lead and that the specialists are listed as members (Dashboard → Agent Teams → your team). `TEAM.md` is generated into the prompt, so it does not appear in the Files tab. |
 | Specialist summoning stuck | Check gateway logs for LLM errors. Summoning uses the configured provider — ensure it has a valid API key. |
 | Users see specialist responses directly | Only the lead should be bound to the channel. Check Dashboard → Channels to verify specialists have no channel bindings. |
 | Tasks not appearing on board | Ensure you're viewing the correct team. Delegation tasks appear automatically — if missing, check that the team was created correctly with all members. |
