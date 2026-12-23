@@ -18,10 +18,10 @@ GoClaw là phiên bản đa tenant được phát triển từ OpenClaw. Nếu b
 | Memory | SQLite + QMD semantic search | PostgreSQL + SQLite (FTS5 hybrid search) |
 | Tracing | Không | Đầy đủ LLM call trace với theo dõi chi phí |
 | Hỗ trợ MCP | Có (qua mcporter bridge) | Có (stdio, SSE, streamable-http) |
-| Custom tool | Có (52+ built-in skill) | Có (định nghĩa qua dashboard hoặc API) |
+| Custom tool | Có (52+ built-in skill) | Có (thông qua MCP server) |
 | Code sandbox | Có (Docker-based) | Có (Docker-based với per-agent config) |
 | Database | SQLite | PostgreSQL |
-| Channel | 6 core (Telegram, Discord, Slack, Signal, iMessage, Web) + 35+ channel mở rộng | 7 (Telegram, Discord, Slack, WhatsApp, Zalo OA, Zalo Personal, Feishu) |
+| Channel | 6 core (Telegram, Discord, Slack, Signal, iMessage, Web) + 35+ channel mở rộng | 10 (Telegram, Discord, Slack, WhatsApp, Zalo OA, Zalo Personal, Feishu, Facebook, Pancake, Bitrix24) |
 | Dashboard | Web UI cơ bản | Management dashboard đầy đủ |
 
 ## Bảng so sánh Config
@@ -32,13 +32,13 @@ GoClaw là phiên bản đa tenant được phát triển từ OpenClaw. Nếu b
 |----------|--------|---------|
 | `ai.provider` | `agents.defaults.provider` | Tên provider giống nhau |
 | `ai.model` | `agents.defaults.model` | Model identifier giống nhau |
-| `ai.maxTokens` | `agents.defaults.max_tokens` | Snake case trong GoClaw |
-| `ai.temperature` | `agents.defaults.temperature` | Khoảng giá trị giống nhau (0-2) |
+| `ai.maxTokens` | `max_tokens` trên agent | Đặt cho từng agent trong dashboard |
+| `ai.temperature` | — | Agent luôn chạy với `0.7` |
 | `commands.*` | `tools.*` | Tool thay thế command |
 
 ### Cài đặt Channel
 
-Channel hoạt động tương tự về mặt khái niệm nhưng dùng định dạng config khác:
+Channel hoạt động tương tự về mặt khái niệm nhưng cách thiết lập khác:
 
 **OpenClaw:**
 ```json
@@ -49,19 +49,13 @@ Channel hoạt động tương tự về mặt khái niệm nhưng dùng định
 }
 ```
 
-**GoClaw:**
-```jsonc
-{
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "env:TELEGRAM_BOT_TOKEN"
-    }
-  }
-}
+**GoClaw:** channel được lưu trong database, không nằm trong file config. Khi gateway đang chạy, thêm channel trong dashboard (**Channels**), hoặc với Telegram và Discord thì từ dòng lệnh:
+
+```bash
+goclaw channels add
 ```
 
-Lưu ý: GoClaw giữ token trong biến môi trường, không đặt trong file config.
+Lệnh này hỏi bot token và agent sẽ trả lời trên channel.
 
 ### Context File
 
@@ -115,8 +109,7 @@ Các tính năng bạn có thêm sau khi chuyển:
 - **Delegation** — Agent A gọi Agent B cho các subtask chuyên biệt
 - **Multi-Tenancy** — Mỗi người dùng có session, memory, và context cách ly
 - **Traces** — Xem mọi LLM call, tool sử dụng, và chi phí token
-- **Custom Tool** — Định nghĩa tool của riêng bạn mà không cần chạm vào code Go
-- **MCP Integration** — Kết nối external tool server
+- **MCP Integration** — Kết nối external tool server để thêm tool của riêng bạn mà không cần chạm vào code Go
 - **Cron Job** — Lên lịch tác vụ agent định kỳ
 - **Thông tin xác thực mã hóa** — API key lưu với mã hóa AES-256-GCM
 
@@ -125,8 +118,8 @@ Các tính năng bạn có thêm sau khi chuyển:
 | Vấn đề | Giải pháp |
 |--------|-----------|
 | Context file không load | Upload qua dashboard hoặc API; đường dẫn filesystem khác với OpenClaw |
-| Hành vi phản hồi khác | Kiểm tra `max_tool_iterations` — mặc định GoClaw (20) có thể khác cài đặt OpenClaw của bạn |
-| Thiếu channel | GoClaw tập trung vào 7 channel core; một số channel OpenClaw (IRC, Signal, iMessage, LINE, v.v.) chưa được port |
+| Hành vi phản hồi khác | Kiểm tra `max_tool_iterations` — mặc định GoClaw (30) có thể khác cài đặt OpenClaw của bạn |
+| Thiếu channel | GoClaw hỗ trợ 10 channel; một số channel OpenClaw (IRC, Signal, iMessage, LINE, v.v.) chưa được port |
 
 ## Tiếp theo
 

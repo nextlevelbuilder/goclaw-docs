@@ -79,7 +79,7 @@ Cho production với TLS:
 GOCLAW_POSTGRES_DSN=postgres://goclaw:password@db.example.com:5432/goclaw?sslmode=require
 ```
 
-DSN là chuỗi kết nối chuẩn `lib/pq` / `pgx`. Tất cả tham số PostgreSQL tiêu chuẩn đều được hỗ trợ (`connect_timeout`, `pool_max_conns`, v.v.).
+DSN là chuỗi kết nối chuẩn `lib/pq` / `pgx`. Các tham số PostgreSQL tiêu chuẩn được hỗ trợ (`sslmode`, `connect_timeout`, v.v.). Các cài đặt pool như `pool_max_conns` thì không.
 
 ---
 
@@ -92,13 +92,16 @@ GoClaw dùng [golang-migrate](https://github.com/golang-migrate/migrate) với c
 ./goclaw migrate up
 
 # Kiểm tra phiên bản migration hiện tại
-./goclaw migrate status
+./goclaw migrate version
 
 # Rollback một bước
 ./goclaw migrate down
 
-# Rollback về phiên bản cụ thể
-./goclaw migrate down 3
+# Rollback ba bước
+./goclaw migrate down -n 3
+
+# Migrate tới phiên bản cụ thể (lên hoặc xuống)
+./goclaw migrate goto <version>
 ```
 
 Với Docker (dùng upgrade overlay):
@@ -150,7 +153,7 @@ docker compose \
 
 > Các migration `000045`–`000080` tiếp tục mở rộng schema: config model fallback, catalog REST endpoint, OAuth state của portal Bitrix24 (`bitrix_portals`), sync cookie browser phía server (`browser_cookies`), các bảng pricing và enforcement của usage-cap (`usage_pricing_catalog`, `usage_pricing_overrides`, `usage_cap_policies`, `usage_cap_counters`, `usage_cap_reservations`, `usage_cap_events`), bridge agent-budget, credential secure-CLI có kiểu, timeline run lưu trữ (`run_timeline_items`), các capability context theo từng channel (grant và credential MCP/secure-CLI có phạm vi), trích xuất bộ nhớ channel thụ động, credential secure-CLI theo từng agent, skill self-evolution (`skill_usage_metrics`, `skill_improvement_suggestions`, `skill_versions`), và phân tích usage event (`usage_events`, `usage_event_rollups`) — xem [Database Schema → Migration History](/database-schema).
 
-Chạy `./goclaw migrate status` sau khi deploy để xác nhận schema hiện tại là phiên bản **80**.
+Chạy `./goclaw migrate version` sau khi deploy để xác nhận schema hiện tại là phiên bản **80**.
 
 ---
 
@@ -160,7 +163,7 @@ GoClaw v3 hỗ trợ hai backend database:
 
 | Tính năng | PostgreSQL | SQLite (desktop) |
 |-----------|-----------|-----------------|
-| Schema đầy đủ (80 migration) | Có | Có |
+| Schema | Đầy đủ (cả 80 migration) | Schema riêng (phiên bản 49), thiếu một số bảng như usage caps và pricing |
 | Tìm kiếm vector similarity (HNSW) | Có — pgvector | Không |
 | Tìm kiếm vector episodic summaries | Có | Chỉ FTS |
 | Knowledge Vault tự động liên kết | Có — ngưỡng 0.7 | Không (chỉ tóm tắt) |
@@ -243,13 +246,9 @@ docker run --rm \
 
 ### Connection pooling
 
-GoClaw dùng `pgx/v5` với `database/sql`. Connection pool được cố định ở **25 max open / 10 max idle** connections. Với các triển khai high-concurrency, đảm bảo PostgreSQL `max_connections` đủ cho con số này. Bạn cũng có thể đặt tham số pool trong DSN:
+GoClaw dùng `pgx/v5` với `database/sql`. Connection pool được cố định ở **25 max open / 10 max idle** connections. Với các triển khai high-concurrency, đảm bảo PostgreSQL `max_connections` đủ cho con số này. Không thể thay đổi kích thước pool trong DSN; tham số `pool_max_conns` đặt ở đó có thể khiến kết nối thất bại.
 
-```bash
-GOCLAW_POSTGRES_DSN=postgres://goclaw:password@localhost:5432/goclaw?sslmode=disable&pool_max_conns=20
-```
-
-Hoặc dùng PgBouncer trước PostgreSQL để connection pooling ở quy mô lớn.
+Dùng PgBouncer trước PostgreSQL để connection pooling ở quy mô lớn.
 
 ### Các index quan trọng
 
@@ -273,7 +272,7 @@ Bảng `spans` tăng nhanh khi dùng nhiều (một row mỗi LLM call span). C�
 -- Xóa spans cũ hơn 30 ngày
 DELETE FROM spans WHERE created_at < NOW() - INTERVAL '30 days';
 
--- Xóa traces cũ hơn 90 ngày (cascade xuống spans)
+-- Xóa traces cũ hơn 90 ngày (spans của chúng không bị xóa theo, nên hãy dọn spans trước)
 DELETE FROM traces WHERE created_at < NOW() - INTERVAL '90 days';
 
 VACUUM ANALYZE traces, spans;

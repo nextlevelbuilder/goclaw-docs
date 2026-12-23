@@ -37,10 +37,10 @@ docker compose \
   -f docker-compose.yml \
   -f docker-compose.postgres.yml \
   -f docker-compose.tailscale.yml \
-  up
+  up --build
 ```
 
-Overlay truyền `ENABLE_TSNET: "true"` làm build arg, compile binary với `-tags tsnet`.
+Overlay truyền `ENABLE_TSNET: "true"` làm build arg, compile binary với `-tags tsnet`. Hãy giữ flag `--build`: các image đã publish không có hỗ trợ Tailscale.
 
 ## Cấu hình
 
@@ -50,14 +50,15 @@ Overlay truyền `ENABLE_TSNET: "true"` làm build arg, compile binary với `-t
 # Từ https://login.tailscale.com/admin/settings/keys
 # Dùng reusable auth key cho deployment lâu dài
 export GOCLAW_TSNET_AUTH_KEY=tskey-auth-xxxxxxxxxxxxxxxx
+
+# Tên thiết bị Tailscale. Thiếu biến này, Tailscale listener sẽ không khởi động.
+# (Docker Compose overlay tự đặt goclaw-gateway nếu bạn bỏ trống.)
+export GOCLAW_TSNET_HOSTNAME=my-goclaw
 ```
 
 ### Tùy chọn
 
 ```bash
-# Tên thiết bị Tailscale (mặc định: goclaw-gateway)
-export GOCLAW_TSNET_HOSTNAME=my-goclaw
-
 # Thư mục lưu Tailscale state (giữ qua các lần restart)
 # Mặc định: OS user config dir
 export GOCLAW_TSNET_DIR=/app/tsnet-state
@@ -78,14 +79,14 @@ Hoặc qua `config.json` (auth key **không bao giờ** lưu trong config — ch
 
 | Field | Mặc định | Mô tả |
 |-------|----------|-------|
-| `hostname` | `goclaw-gateway` | Tên thiết bị Tailscale |
+| `hostname` | — | Tên thiết bị Tailscale (bắt buộc) |
 | `state_dir` | OS user config dir | Giữ Tailscale identity qua các lần restart |
 | `ephemeral` | `false` | Nếu true, node tự động bị xóa khỏi tailnet khi GoClaw dừng — hữu ích cho CI/CD hoặc container ngắn hạn |
 | `enable_tls` | `false` | Dùng Tailscale-managed HTTPS certs qua Let's Encrypt (listen trên `:443` thay vì `:80`) |
 
 ## Docker Compose Setup
 
-Overlay `docker-compose.tailscale.yml` mount một named volume cho Tailscale state để node identity tồn tại qua các lần restart container:
+Overlay `docker-compose.tailscale.yml` mount một named volume cho Tailscale state. Đặt `GOCLAW_TSNET_DIR=/app/tsnet-state` trong `.env` để GoClaw lưu state vào đó và node identity vẫn còn khi container được tạo lại:
 
 ```yaml
 # docker-compose.tailscale.yml (full file)
@@ -104,17 +105,18 @@ volumes:
   tsnet-state:
 ```
 
-Đặt auth key trong `.env`:
+Đặt auth key và thư mục state trong `.env`:
 
 ```bash
 GOCLAW_TSNET_AUTH_KEY=tskey-auth-xxxxxxxxxxxxxxxx
 GOCLAW_TSNET_HOSTNAME=my-goclaw
+GOCLAW_TSNET_DIR=/app/tsnet-state
 ```
 
 Rồi khởi động:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml -f docker-compose.tailscale.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml -f docker-compose.tailscale.yml up -d --build
 ```
 
 ## Truy cập Gateway
@@ -133,9 +135,9 @@ Tìm hostname đầy đủ trong [Tailscale admin console](https://login.tailsca
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |--------|-------------|------------|
 | Node không xuất hiện trong Tailscale console | Auth key không hợp lệ hoặc hết hạn | Tạo reusable key mới tại admin/settings/keys |
-| Tailscale listener không khởi động | Binary build thiếu `-tags tsnet` | Rebuild với `go build -tags tsnet` |
+| Tailscale listener không khởi động | Binary build thiếu `-tags tsnet` | Rebuild với `go build -tags tsnet`, hoặc thêm `--build` vào `docker compose up` |
 | `GOCLAW_TSNET_HOSTNAME` bị bỏ qua | Thiếu build tag | Kiểm tra `ENABLE_TSNET: "true"` trong docker build args |
-| State mất sau khi restart container | Thiếu volume mount | Đảm bảo volume `tsnet-state` được mount vào `state_dir` |
+| State mất khi container được tạo lại | Thư mục state nằm ngoài volume | Đặt `GOCLAW_TSNET_DIR=/app/tsnet-state`, nơi volume `tsnet-state` được mount |
 | Connection refused từ Tailscale | `enable_tls` không khớp | Kiểm tra xem đang dùng HTTP hay HTTPS |
 
 ## Tiếp theo

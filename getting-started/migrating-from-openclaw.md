@@ -16,10 +16,10 @@ GoClaw is the multi-tenant evolution of OpenClaw. If you've been running OpenCla
 | Memory | SQLite + QMD semantic search | PostgreSQL + SQLite (FTS5 hybrid search) |
 | Tracing | No | Full LLM call traces with cost tracking |
 | MCP support | Yes (via mcporter bridge) | Yes (stdio, SSE, streamable-http) |
-| Custom tools | Yes (52+ built-in skills) | Yes (define via dashboard or API) |
+| Custom tools | Yes (52+ built-in skills) | Yes (through MCP servers) |
 | Code sandbox | Yes (Docker-based) | Yes (Docker-based with per-agent config) |
 | Database | SQLite | PostgreSQL |
-| Channels | 6 core (Telegram, Discord, Slack, Signal, iMessage, Web) + 35+ extension channels | 7 (Telegram, Discord, Slack, WhatsApp, Zalo OA, Zalo Personal, Feishu) |
+| Channels | 6 core (Telegram, Discord, Slack, Signal, iMessage, Web) + 35+ extension channels | 10 (Telegram, Discord, Slack, WhatsApp, Zalo OA, Zalo Personal, Feishu, Facebook, Pancake, Bitrix24) |
 | Dashboard | Basic web UI | Full management dashboard |
 
 ## Config Mapping
@@ -30,13 +30,13 @@ GoClaw is the multi-tenant evolution of OpenClaw. If you've been running OpenCla
 |----------|--------|-------|
 | `ai.provider` | `agents.defaults.provider` | Same provider names |
 | `ai.model` | `agents.defaults.model` | Same model identifiers |
-| `ai.maxTokens` | `agents.defaults.max_tokens` | Snake case in GoClaw |
-| `ai.temperature` | `agents.defaults.temperature` | Same range (0-2) |
+| `ai.maxTokens` | `max_tokens` on the agent | Set per agent in the dashboard |
+| `ai.temperature` | — | Agent runs always use `0.7` |
 | `commands.*` | `tools.*` | Tools replace commands |
 
 ### Channel Setup
 
-Channels work the same conceptually but use a different config format:
+Channels work the same conceptually but are set up differently:
 
 **OpenClaw:**
 ```json
@@ -47,19 +47,13 @@ Channels work the same conceptually but use a different config format:
 }
 ```
 
-**GoClaw:**
-```jsonc
-{
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "env:TELEGRAM_BOT_TOKEN"
-    }
-  }
-}
+**GoClaw:** channels are stored in the database, not in the config file. With the gateway running, add the channel in the dashboard (**Channels**), or for Telegram and Discord from the command line:
+
+```bash
+goclaw channels add
 ```
 
-Note: GoClaw keeps tokens in environment variables, not in the config file.
+The command asks for the bot token and the agent that answers on the channel.
 
 ### Context Files
 
@@ -113,8 +107,7 @@ Features you gain after migrating:
 - **Delegation** — Agent A calls Agent B for specialized subtasks
 - **Multi-Tenancy** — Each user gets isolated sessions, memory, and context
 - **Traces** — See every LLM call, tool use, and token cost
-- **Custom Tools** — Define your own tools without touching Go code
-- **MCP Integration** — Connect external tool servers
+- **MCP Integration** — Connect external tool servers to add your own tools without touching Go code
 - **Cron Jobs** — Schedule recurring agent tasks
 - **Encrypted Credentials** — API keys stored with AES-256-GCM encryption
 
@@ -123,8 +116,8 @@ Features you gain after migrating:
 | Problem | Solution |
 |---------|----------|
 | Context files not loading | Upload via dashboard or API; filesystem path differs from OpenClaw |
-| Different response behavior | Check `max_tool_iterations` — GoClaw default (20) may differ from your OpenClaw setup |
-| Missing channels | GoClaw focuses on 7 core channels; some OpenClaw channels (IRC, Signal, iMessage, LINE, etc.) aren't ported yet |
+| Different response behavior | Check `max_tool_iterations` — GoClaw default (30) may differ from your OpenClaw setup |
+| Missing channels | GoClaw supports 10 channels; some OpenClaw channels (IRC, Signal, iMessage, LINE, etc.) aren't ported yet |
 
 ## What's Next
 

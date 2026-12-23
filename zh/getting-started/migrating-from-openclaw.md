@@ -18,10 +18,10 @@ GoClaw 是 OpenClaw 的多租户演进版本。如果你一直在使用 OpenClaw
 | 记忆 | SQLite + QMD 语义搜索 | PostgreSQL + SQLite（FTS5 混合搜索） |
 | Tracing | 无 | 完整 LLM 调用 trace 含成本追踪 |
 | MCP 支持 | 有（通过 mcporter bridge） | 有（stdio、SSE、streamable-http） |
-| 自定义工具 | 有（52+ 内置 skills） | 有（通过 dashboard 或 API 定义） |
+| 自定义工具 | 有（52+ 内置 skills） | 有（通过 MCP 服务器） |
 | 代码沙箱 | 有（基于 Docker） | 有（基于 Docker，支持每 agent 配置） |
 | 数据库 | SQLite | PostgreSQL |
-| Channel | 6 个核心（Telegram、Discord、Slack、Signal、iMessage、Web）+ 35+ 扩展 channel | 7 个（Telegram、Discord、Slack、WhatsApp、Zalo OA、Zalo Personal、Feishu） |
+| Channel | 6 个核心（Telegram、Discord、Slack、Signal、iMessage、Web）+ 35+ 扩展 channel | 10 个（Telegram、Discord、Slack、WhatsApp、Zalo OA、Zalo Personal、Feishu、Facebook、Pancake、Bitrix24） |
 | Dashboard | 基础 Web UI | 完整管理 dashboard |
 
 ## 配置映射
@@ -32,13 +32,13 @@ GoClaw 是 OpenClaw 的多租户演进版本。如果你一直在使用 OpenClaw
 |----------|--------|------|
 | `ai.provider` | `agents.defaults.provider` | provider 名称相同 |
 | `ai.model` | `agents.defaults.model` | 模型标识符相同 |
-| `ai.maxTokens` | `agents.defaults.max_tokens` | GoClaw 使用 snake_case |
-| `ai.temperature` | `agents.defaults.temperature` | 范围相同（0-2） |
+| `ai.maxTokens` | agent 上的 `max_tokens` | 在 dashboard 中按 agent 设置 |
+| `ai.temperature` | — | agent 运行始终使用 `0.7` |
 | `commands.*` | `tools.*` | tools 取代 commands |
 
 ### Channel 设置
 
-Channel 概念相同，但配置格式不同：
+Channel 概念相同，但设置方式不同：
 
 **OpenClaw：**
 ```json
@@ -49,19 +49,13 @@ Channel 概念相同，但配置格式不同：
 }
 ```
 
-**GoClaw：**
-```jsonc
-{
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "env:TELEGRAM_BOT_TOKEN"
-    }
-  }
-}
+**GoClaw：** channel 存储在数据库中，而非配置文件。在 gateway 运行时，通过 dashboard（**Channels**）添加 channel；Telegram 和 Discord 也可以从命令行添加：
+
+```bash
+goclaw channels add
 ```
 
-注意：GoClaw 将 token 存储在环境变量中，而非配置文件。
+该命令会询问 bot token 以及在该 channel 上应答的 agent。
 
 ### 上下文文件
 
@@ -115,8 +109,7 @@ GoClaw 支持 agent 级别（共享）和每用户上下文文件覆盖。以上
 - **委托** — Agent A 将专项子任务委托给 Agent B
 - **多租户** — 每个用户拥有独立的 session、记忆和上下文
 - **Trace** — 查看每次 LLM 调用、工具使用和 token 成本
-- **自定义工具** — 无需修改 Go 代码即可定义自己的工具
-- **MCP 集成** — 连接外部工具服务器
+- **MCP 集成** — 连接外部工具服务器，无需修改 Go 代码即可添加自己的工具
 - **Cron 任务** — 调度定期 agent 任务
 - **加密凭证** — API key 使用 AES-256-GCM 加密存储
 
@@ -125,8 +118,8 @@ GoClaw 支持 agent 级别（共享）和每用户上下文文件覆盖。以上
 | 问题 | 解决方案 |
 |------|----------|
 | 上下文文件未加载 | 通过 dashboard 或 API 上传；文件系统路径与 OpenClaw 不同 |
-| 响应行为不同 | 检查 `max_tool_iterations`——GoClaw 默认值（20）可能与你的 OpenClaw 设置不同 |
-| Channel 缺失 | GoClaw 专注于 7 个核心 channel；部分 OpenClaw channel（IRC、Signal、iMessage、LINE 等）尚未移植 |
+| 响应行为不同 | 检查 `max_tool_iterations`——GoClaw 默认值（30）可能与你的 OpenClaw 设置不同 |
+| Channel 缺失 | GoClaw 支持 10 个 channel；部分 OpenClaw channel（IRC、Signal、iMessage、LINE 等）尚未移植 |
 
 ## 下一步
 

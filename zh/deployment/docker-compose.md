@@ -2,7 +2,7 @@
 
 # Docker Compose 部署
 
-> GoClaw 提供可组合的 docker-compose 配置：一个基础文件、一个 `compose.d/` 目录（包含始终生效的 overlay）以及一个 `compose.options/` 目录（包含可按需启用的 overlay）。
+> GoClaw 提供可组合的 docker-compose 配置：一个基础文件、一个 `compose.d/` 目录（包含已启用的 overlay）以及一个 `compose.options/` 目录（包含可按需启用的 overlay）。
 
 > **启动时自动升级：** Docker 入口点在启动 gateway 前会自动运行 `goclaw upgrade`，应用待执行的数据库迁移，无需单独执行升级步骤。生产环境建议显式先运行 upgrade overlay。
 
@@ -12,11 +12,21 @@ compose 配置是模块化的。基础 `docker-compose.yml` 定义核心 `goclaw
 
 ### `compose.d/` — 始终生效的 overlay
 
-`compose.d/` 中的文件由 `prepare-compose.sh` 按文件名排序自动加载：
+`compose.d/` 中的文件由 `prepare-compose.sh` 按文件名排序自动加载。该目录默认只包含核心服务：
 
 ```
 compose.d/
   00-goclaw.yml        # 核心服务定义
+```
+
+你至少还需要 PostgreSQL overlay——参见下一节。
+
+### `compose.options/` — 可选 overlay
+
+将需要的 overlay 从 `compose.options/` 复制到 `compose.d/` 即可激活：
+
+```
+compose.options/
   11-postgres.yml      # PostgreSQL 18 + pgvector
   12-selfservice.yml   # Web 仪表盘 UI（nginx + React，端口 3000）
   13-upgrade.yml       # 一次性 DB 迁移运行器
@@ -27,9 +37,9 @@ compose.d/
   18-tailscale.yml     # Tailscale tsnet（安全远程访问）
 ```
 
-### `compose.options/` — 可选 overlay
-
-`compose.options/` 目录保存同名 overlay 文件的参考副本。将需要的文件复制到 `compose.d/` 即可激活。
+```bash
+cp compose.options/11-postgres.yml compose.options/13-upgrade.yml compose.d/
+```
 
 ### `prepare-compose.sh` — 生成 COMPOSE_FILE
 
@@ -80,15 +90,15 @@ GOCLAW_OPENROUTER_API_KEY=sk-or-xxxxx
 | `GOCLAW_GATEWAY_TOKEN` | 是 | 由 `prepare-env.sh` 自动生成 |
 | `GOCLAW_ENCRYPTION_KEY` | 是 | 由 `prepare-env.sh` 自动生成 |
 | `GOCLAW_*_API_KEY` | 否 | LLM provider key——在 `.env` 中设置或通过仪表盘添加。聊天前必须配置 |
-| `GOCLAW_AUTO_UPGRADE` | 推荐 | 设为 `true` 以在启动时自动执行 DB 迁移 |
+| `GOCLAW_AUTO_UPGRADE` | 否 | Docker 中不需要：入口点每次启动都会运行 `goclaw upgrade` |
 | `POSTGRES_USER` | 否 | 默认：`goclaw` |
 | `POSTGRES_PASSWORD` | 否 | 默认：`goclaw`——**生产环境请修改** |
 
-> **重要：** 所有 `GOCLAW_*` 环境变量必须写在 `.env` 文件中，不能作为 shell 前缀传入（例如 `GOCLAW_AUTO_UPGRADE=true docker compose …` **不起效**，因为 compose 从 `env_file` 读取）。
+> **重要：** 请在 `.env` 文件中设置 `GOCLAW_*` 环境变量，不要作为 shell 前缀传入。只有 compose 文件直接引用的少数变量（如 `GOCLAW_PORT`、`GOCLAW_GATEWAY_TOKEN`、`GOCLAW_ENCRYPTION_KEY` 和 `GOCLAW_TRACE_VERBOSE`）可以来自 shell；其他变量（例如 `GOCLAW_OPENROUTER_API_KEY=… docker compose …`）**不起效**，因为 compose 从 `env_file` 读取它们。
 
 ### 启动服务栈
 
-运行 `prepare-compose.sh` 后，正常启动服务栈——`.env` 中的 `COMPOSE_FILE` 告知 Docker Compose 需要加载哪些文件：
+将所需的 overlay 复制到 `compose.d/` 并运行 `prepare-compose.sh` 后，正常启动服务栈——`.env` 中的 `COMPOSE_FILE` 告知 Docker Compose 需要加载哪些文件：
 
 ```bash
 ./prepare-compose.sh
@@ -99,7 +109,7 @@ docker compose up -d --build
 
 ### 最小化——仅核心 + PostgreSQL
 
-`compose.d/` 中只保留必要文件：
+从 `compose.options/` 复制 `11-postgres.yml` 和 `13-upgrade.yml`，使 `compose.d/` 包含：
 
 ```
 compose.d/00-goclaw.yml
@@ -114,6 +124,8 @@ compose.d/13-upgrade.yml
 ```
 
 ### 标准——+ 仪表盘 + 沙盒
+
+另外复制 `12-selfservice.yml` 和 `17-sandbox.yml`：
 
 ```
 compose.d/00-goclaw.yml
@@ -175,10 +187,10 @@ Jaeger UI：[http://localhost:16686](http://localhost:16686)
 
 | 变量 | 默认值 | 说明 |
 |----------|---------|-------------|
-| `GOCLAW_SANDBOX_MODE` | `all` | `off`、`non-main` 或 `all` |
+| `GOCLAW_SANDBOX_MODE` | `all` | `off`、`non-main` 或 `all`（`non-main` 和 `all` 都会对所有 agent 启用沙盒） |
 | `GOCLAW_SANDBOX_IMAGE` | `goclaw-sandbox:bookworm-slim` | 沙盒容器使用的镜像 |
 | `GOCLAW_SANDBOX_WORKSPACE_ACCESS` | `rw` | `none`、`ro` 或 `rw` |
-| `GOCLAW_SANDBOX_SCOPE` | `session` | `session`、`agent` 或 `shared` |
+| `GOCLAW_SANDBOX_SCOPE` | `session` | `session`、`agent` 或 `shared`（无论取哪个值，每个会话都有自己的容器） |
 | `GOCLAW_SANDBOX_MEMORY_MB` | `512` | 每个沙盒容器的内存限制 |
 | `GOCLAW_SANDBOX_CPUS` | `1.0` | 每个沙盒容器的 CPU 限制 |
 | `GOCLAW_SANDBOX_TIMEOUT_SEC` | `300` | 最大执行时间（秒） |
@@ -208,6 +220,7 @@ Jaeger UI：[http://localhost:16686](http://localhost:16686)
 |----------|----------|-------------|
 | `GOCLAW_TSNET_AUTH_KEY` | 是 | 来自管理控制台的 Tailscale auth key |
 | `GOCLAW_TSNET_HOSTNAME` | 否（默认：`goclaw-gateway`） | tailnet 上的设备名 |
+| `GOCLAW_TSNET_DIR` | 推荐 | 设为 `/app/tsnet-state`，将节点身份保存在 `tsnet-state` 卷上 |
 
 ### `docker-compose.redis.yml`
 
@@ -256,6 +269,7 @@ docker compose \
 
 | 构建参数 | 默认值 | 效果 |
 |-----------|---------|--------|
+| `ENABLE_EMBEDUI` | `false` | 内嵌 Web 仪表盘，在 gateway 端口上提供服务 |
 | `ENABLE_OTEL` | `false` | OpenTelemetry span exporter |
 | `ENABLE_TSNET` | `false` | Tailscale 网络 |
 | `ENABLE_REDIS` | `false` | Redis 缓存后端 |
@@ -264,6 +278,8 @@ docker compose \
 | `ENABLE_NODE` | `false` | Node.js 运行时（用于 skill） |
 | `ENABLE_FULL_SKILLS` | `false` | 预安装 skill 依赖（pandas、pypdf 等） |
 | `VERSION` | `dev` | 语义化版本字符串 |
+
+以上是 `Dockerfile` 的默认值。除非在 `.env` 中覆盖，`docker-compose.yml` 会使用 `ENABLE_EMBEDUI=true` 和 `ENABLE_PYTHON=true` 构建。
 
 ---
 
@@ -289,10 +305,9 @@ cap_add:
   - SETUID
   - SETGID
   - CHOWN
-  - DAC_OVERRIDE
 ```
 
-> 如果你在安全加固的 compose 设置中使用了 `cap_drop: ALL`，必须明确添加这四个 capability，否则 pkg-helper 将失败，通过管理 UI 安装包的功能将无法使用。
+> 如果你在安全加固的 compose 设置中使用了 `cap_drop: ALL`，必须明确添加这三个 capability，否则 pkg-helper 将失败，通过管理 UI 安装包的功能将无法使用。
 
 ### 运行时包目录
 
@@ -313,11 +328,11 @@ cap_add:
 
 | 卷 | 挂载路径 | 内容 |
 |--------|-----------|----------|
-| `goclaw-data` | `/app/data` | `config.json` 和运行时数据 |
+| `goclaw-data` | `/app/data` | `config.json`、skill 文件（`skills/` 和 `skills-store/`）以及运行时数据 |
 | `goclaw-workspace` | `/app/workspace` 或 `/app/.goclaw` | Agent 工作区 |
-| `goclaw-skills` | `/app/skills` | Skill 文件 |
+| `goclaw-skills` | `/app/skills` | gateway 不使用——要保留 skill，请备份 `goclaw-data` |
 | `postgres-data` | `/var/lib/postgresql` | PostgreSQL 数据 |
-| `tsnet-state` | `/app/tsnet-state` | Tailscale 节点状态 |
+| `tsnet-state` | `/app/tsnet-state` | Tailscale 节点状态（设置了 `GOCLAW_TSNET_DIR=/app/tsnet-state` 时） |
 | `redis-data` | `/data` | Redis AOF 持久化 |
 
 ---
@@ -331,7 +346,10 @@ security_opt:
   - no-new-privileges:true
 cap_drop:
   - ALL
-read_only: true
+cap_add:
+  - SETUID
+  - SETGID
+  - CHOWN
 tmpfs:
   - /tmp:rw,noexec,nosuid,size=256m
 deploy:
@@ -342,7 +360,7 @@ deploy:
       pids: 200
 ```
 
-> sandbox overlay（`docker-compose.sandbox.yml`）会覆盖 `cap_drop` 和 `security_opt`，因为 Docker socket 访问需要放宽能力限制。
+> sandbox overlay（`docker-compose.sandbox.yml`）还会在 `cap_add` 中添加 `NET_BIND_SERVICE`，并加入 Docker 组（`DOCKER_GID`，默认 `999`），使 GoClaw 能够使用 Docker socket。它保留基础文件中的 `no-new-privileges`。
 
 ---
 
@@ -359,7 +377,7 @@ docker compose run --rm upgrade
 docker compose up -d --build
 ```
 
-> `.env` 中的 `COMPOSE_FILE`（由 `prepare-compose.sh` 设置）已自动包含 `13-upgrade.yml`，无需手动指定 `-f` 参数。
+> `upgrade` 服务来自 `13-upgrade.yml`。将它从 `compose.options/` 复制到 `compose.d/` 并运行一次 `prepare-compose.sh`；此后 `.env` 中的 `COMPOSE_FILE` 就会包含它，无需手动指定 `-f` 参数。
 
 ---
 
@@ -381,6 +399,12 @@ curl -fsSL https://raw.githubusercontent.com/nextlevelbuilder/goclaw/main/script
 
 支持 Linux 和 macOS（amd64 和 arm64）。
 
+安装器将迁移文件放在 `/usr/local/share/goclaw/migrations`。运行 `goclaw onboard` 或 `goclaw upgrade` 之前，请告知 GoClaw 其位置：
+
+```bash
+export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'
+```
+
 ### 交互式 Docker 设置
 
 安装脚本生成 `.env` 并构建合适的 compose 命令：
@@ -390,7 +414,7 @@ curl -fsSL https://raw.githubusercontent.com/nextlevelbuilder/goclaw/main/script
 ./scripts/setup-docker.sh --variant full --with-ui   # 非交互模式
 ```
 
-变体：`alpine`（基础）、`node`、`python`、`full`。添加 `--with-ui` 启用仪表盘，`--dev` 启用带热重载的开发模式。
+变体：`alpine`（使用 `latest` 镜像）和 `full`。脚本还提供 `node` 和 `python` 选项，但发布版本中没有这些标签的镜像。添加 `--with-ui` 启用仪表盘，`--dev` 启用带热重载的开发模式。
 
 ---
 
@@ -405,41 +429,27 @@ curl -fsSL https://raw.githubusercontent.com/nextlevelbuilder/goclaw/main/script
 
 ### 标签变体
 
-镜像分为**运行时变体**（预装内容）和**构建标签变体**（编译特性）：
+每次发布提供三种 gateway 变体：
 
-**运行时变体：**
+| 标签 | Web 仪表盘 | Python | Node.js | Skill 依赖 | 适用场景 |
+|-----|---------------|--------|---------|------------|----------|
+| `latest` / `vX.Y.Z` | ✓ | ✓ | — | — | 推荐用于大多数部署 |
+| `base` / `vX.Y.Z-base` | — | — | — | — | 仅 API，最小镜像 |
+| `full` / `vX.Y.Z-full` | ✓ | ✓ | ✓ | ✓ | 预装所有 skill 依赖 |
 
-| 标签 | Node.js | Python | Skill 依赖 | 适用场景 |
-|-----|---------|--------|------------|----------|
-| `latest` / `vX.Y.Z` | — | — | — | 最小基础（约 50 MB） |
-| `node` / `vX.Y.Z-node` | ✓ | — | — | JS/TS skill |
-| `python` / `vX.Y.Z-python` | — | ✓ | — | Python skill |
-| `full` / `vX.Y.Z-full` | ✓ | ✓ | ✓ | 预装所有 skill 依赖 |
-
-**构建标签变体：**
-
-| 标签 | OTel | Tailscale | Redis | 适用场景 |
-|-----|------|-----------|-------|----------|
-| `otel` / `vX.Y.Z-otel` | ✓ | — | — | OpenTelemetry 链路追踪 |
-| `tsnet` / `vX.Y.Z-tsnet` | — | ✓ | — | Tailscale 远程访问 |
-| `redis` / `vX.Y.Z-redis` | — | — | ✓ | Redis 缓存 |
-
-> **提示：** 运行时变体和构建标签变体相互独立。如需 Python + OTel，请使用 `ENABLE_PYTHON=true` 和 `ENABLE_OTEL=true` 在本地构建。
+> **提示：** 已发布的镜像不包含 OpenTelemetry、Tailscale 和 Redis 支持。请使用 `ENABLE_OTEL=true`、`ENABLE_TSNET=true` 或 `ENABLE_REDIS=true` 在本地构建——传入 `--build` 时，对应的 overlay 会自动设置这些参数。
 
 拉取示例：
 
 ```bash
-# 最小基础镜像
+# 仪表盘 + Python
 docker pull digitop/goclaw:latest
 
-# 带 Python 运行时
-docker pull digitop/goclaw:python
+# 仅 API
+docker pull digitop/goclaw:base
 
 # 完整运行时（Node + Python + 所有依赖）
 docker pull digitop/goclaw:full
-
-# 带 OTel 链路追踪
-docker pull ghcr.io/nextlevelbuilder/goclaw:otel
 ```
 
 ---
@@ -453,7 +463,7 @@ docker pull ghcr.io/nextlevelbuilder/goclaw:otel
 | 仪表盘返回 502 | `goclaw` 服务尚未健康 | 检查 `docker compose logs goclaw`；仪表盘依赖 `goclaw` 正常运行 |
 | OTel 链路追踪未出现在 Jaeger | 二进制构建时未添加 `ENABLE_OTEL=true` | 使用 otel overlay 时添加 `--build` 标志重新构建 |
 | 端口 5432 已被占用 | 本地 Postgres 正在运行 | 在 `.env` 中设置 `POSTGRES_PORT=5433` |
-| `database schema is outdated` | 更新后未执行迁移 | 将 `GOCLAW_AUTO_UPGRADE=true` 添加到 `.env` **文件**（不能作为 shell 前缀——compose 从 `env_file` 读取），或在启动前运行 upgrade overlay |
+| `database schema is outdated` | 容器启动时运行的升级失败 | 在 `docker compose logs goclaw` 中查看 `Running database upgrade...` 步骤，修复原因后重启或运行 upgrade overlay |
 | `network goclaw-net … incorrect label` | 已存在标签冲突的 `goclaw-net` Docker 网络 | 运行 `docker network rm goclaw-net` 后重试——Compose 会自动创建 `goclaw-net` 网络 |
 
 ---

@@ -77,7 +77,7 @@ For production with TLS:
 GOCLAW_POSTGRES_DSN=postgres://goclaw:password@db.example.com:5432/goclaw?sslmode=require
 ```
 
-The DSN is a standard `lib/pq` / `pgx` connection string. All standard PostgreSQL parameters are supported (`connect_timeout`, `pool_max_conns`, etc.).
+The DSN is a standard `lib/pq` / `pgx` connection string. Standard PostgreSQL parameters are supported (`sslmode`, `connect_timeout`, etc.). Pool settings such as `pool_max_conns` are not.
 
 ---
 
@@ -90,13 +90,16 @@ GoClaw uses [golang-migrate](https://github.com/golang-migrate/migrate) with num
 ./goclaw migrate up
 
 # Check current migration version
-./goclaw migrate status
+./goclaw migrate version
 
 # Roll back one step
 ./goclaw migrate down
 
-# Roll back to a specific version
-./goclaw migrate down 3
+# Roll back three steps
+./goclaw migrate down -n 3
+
+# Migrate to a specific version (up or down)
+./goclaw migrate goto <version>
 ```
 
 With Docker (using the upgrade overlay):
@@ -148,7 +151,7 @@ docker compose \
 
 > Migrations `000045`–`000080` continue the schema: model fallback config, REST endpoint catalog, Bitrix24 portal OAuth state (`bitrix_portals`), server-side browser cookie sync (`browser_cookies`), the usage-cap pricing and enforcement tables (`usage_pricing_catalog`, `usage_pricing_overrides`, `usage_cap_policies`, `usage_cap_counters`, `usage_cap_reservations`, `usage_cap_events`), the agent-budget bridge, typed secure-CLI credentials, archived run timelines (`run_timeline_items`), per-channel context capabilities (scoped MCP/secure-CLI grants and credentials), passive channel memory extraction, per-agent secure-CLI credentials, skill self-evolution (`skill_usage_metrics`, `skill_improvement_suggestions`, `skill_versions`), and usage event analytics (`usage_events`, `usage_event_rollups`) — see [Database Schema → Migration History](/database-schema).
 
-Run `./goclaw migrate status` after deployment to confirm the current schema is version **80**.
+Run `./goclaw migrate version` after deployment to confirm the current schema is version **80**.
 
 ---
 
@@ -158,7 +161,7 @@ GoClaw v3 supports two database backends:
 
 | Feature | PostgreSQL | SQLite (desktop) |
 |---------|-----------|-----------------|
-| Full schema (all 80 migrations) | Yes | Yes |
+| Schema | Full (all 80 migrations) | Own schema (version 49), without some tables such as usage caps and pricing |
 | Vector similarity search (HNSW) | Yes — pgvector | No |
 | Episodic summaries vector search | Yes | Keyword (FTS) only |
 | Knowledge Vault auto-linking | Yes — similarity threshold 0.7 | No (summarise only) |
@@ -241,13 +244,9 @@ docker run --rm \
 
 ### Connection pooling
 
-GoClaw uses `pgx/v5` with `database/sql`. The connection pool is hard-coded to **25 max open / 10 max idle** connections. For high-concurrency deployments, ensure your PostgreSQL `max_connections` accommodates this. You can also set pool parameters in the DSN:
+GoClaw uses `pgx/v5` with `database/sql`. The connection pool is hard-coded to **25 max open / 10 max idle** connections. For high-concurrency deployments, ensure your PostgreSQL `max_connections` accommodates this. The size cannot be changed in the DSN; a `pool_max_conns` parameter there can make the connection fail.
 
-```bash
-GOCLAW_POSTGRES_DSN=postgres://goclaw:password@localhost:5432/goclaw?sslmode=disable&pool_max_conns=20
-```
-
-Or use PgBouncer in front of PostgreSQL for connection pooling at scale.
+Use PgBouncer in front of PostgreSQL for connection pooling at scale.
 
 ### Key indexes
 
@@ -271,7 +270,7 @@ The `spans` table grows quickly under heavy use (one row per LLM call span). Con
 -- Delete spans older than 30 days
 DELETE FROM spans WHERE created_at < NOW() - INTERVAL '30 days';
 
--- Delete traces older than 90 days (cascades to spans)
+-- Delete traces older than 90 days (their spans are not deleted with them, so prune spans first)
 DELETE FROM traces WHERE created_at < NOW() - INTERVAL '90 days';
 
 VACUUM ANALYZE traces, spans;

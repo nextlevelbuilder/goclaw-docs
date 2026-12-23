@@ -35,10 +35,10 @@ docker compose \
   -f docker-compose.yml \
   -f docker-compose.postgres.yml \
   -f docker-compose.tailscale.yml \
-  up
+  up --build
 ```
 
-The overlay passes `ENABLE_TSNET: "true"` as a build arg, which compiles the binary with `-tags tsnet`.
+The overlay passes `ENABLE_TSNET: "true"` as a build arg, which compiles the binary with `-tags tsnet`. Keep the `--build` flag: the published images do not include Tailscale support.
 
 ## Configuration
 
@@ -48,14 +48,15 @@ The overlay passes `ENABLE_TSNET: "true"` as a build arg, which compiles the bin
 # From https://login.tailscale.com/admin/settings/keys
 # Use a reusable auth key for long-lived deployments
 export GOCLAW_TSNET_AUTH_KEY=tskey-auth-xxxxxxxxxxxxxxxx
+
+# Tailscale device name. The Tailscale listener does not start without it.
+# (The Docker Compose overlay sets goclaw-gateway if you leave it out.)
+export GOCLAW_TSNET_HOSTNAME=my-goclaw
 ```
 
 ### Optional
 
 ```bash
-# Tailscale device name (default: goclaw-gateway)
-export GOCLAW_TSNET_HOSTNAME=my-goclaw
-
 # Directory for Tailscale state (persisted across restarts)
 # Default: OS user config dir
 export GOCLAW_TSNET_DIR=/app/tsnet-state
@@ -76,14 +77,14 @@ Or via `config.json` (auth key is **never** stored in config — env only):
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `hostname` | `goclaw-gateway` | Tailscale device name |
+| `hostname` | — | Tailscale device name (required) |
 | `state_dir` | OS user config dir | Persists Tailscale identity across restarts |
 | `ephemeral` | `false` | If true, node is automatically removed from your tailnet when GoClaw stops — useful for CI/CD or short-lived containers |
 | `enable_tls` | `false` | Use Tailscale-managed HTTPS certs via Let's Encrypt (listens on `:443` instead of `:80`) |
 
 ## Docker Compose Setup
 
-The `docker-compose.tailscale.yml` overlay mounts a named volume for Tailscale state so the node identity survives container restarts:
+The `docker-compose.tailscale.yml` overlay mounts a named volume for Tailscale state. Set `GOCLAW_TSNET_DIR=/app/tsnet-state` in `.env` so GoClaw stores its state there and the node identity survives when the container is recreated:
 
 ```yaml
 # docker-compose.tailscale.yml (full file)
@@ -102,17 +103,18 @@ volumes:
   tsnet-state:
 ```
 
-Set your auth key in `.env`:
+Set your auth key and state directory in `.env`:
 
 ```bash
 GOCLAW_TSNET_AUTH_KEY=tskey-auth-xxxxxxxxxxxxxxxx
 GOCLAW_TSNET_HOSTNAME=my-goclaw
+GOCLAW_TSNET_DIR=/app/tsnet-state
 ```
 
 Then bring it up:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml -f docker-compose.tailscale.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml -f docker-compose.tailscale.yml up -d --build
 ```
 
 ## Accessing the Gateway
@@ -131,9 +133,9 @@ You can find the full hostname in your [Tailscale admin console](https://login.t
 | Issue | Likely cause | Fix |
 |-------|-------------|-----|
 | Node not appearing in Tailscale console | Invalid or expired auth key | Generate a new reusable key at admin/settings/keys |
-| Tailscale listener not starting | Binary built without `-tags tsnet` | Rebuild with `go build -tags tsnet` |
+| Tailscale listener not starting | Binary built without `-tags tsnet` | Rebuild with `go build -tags tsnet`, or pass `--build` to `docker compose up` |
 | `GOCLAW_TSNET_HOSTNAME` ignored | Tag missing from build | Check `ENABLE_TSNET: "true"` in docker build args |
-| State lost on container restart | Missing volume mount | Ensure `tsnet-state` volume is mounted to `state_dir` |
+| State lost when the container is recreated | State directory is outside the volume | Set `GOCLAW_TSNET_DIR=/app/tsnet-state`, where the `tsnet-state` volume is mounted |
 | Connection refused from Tailscale | `enable_tls` mismatch | Check whether you're using HTTP or HTTPS |
 
 ## What's Next

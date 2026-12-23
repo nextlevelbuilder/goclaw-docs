@@ -33,7 +33,7 @@ source .env.local && ./goclaw          # 加载密钥后运行
 GOCLAW_CONFIG=/etc/goclaw.json ./goclaw
 ```
 
-首次运行（无配置文件）时，设置向导自动启动。
+如果没有配置文件，网关会以默认设置启动。它需要网关 token（`GOCLAW_GATEWAY_TOKEN`）和 `GOCLAW_POSTGRES_DSN`，因此请先运行 `goclaw onboard`。
 
 `gateway` 命令被拆分为多个专注文件以便于维护：
 
@@ -63,31 +63,30 @@ goclaw version
 
 ## `onboard`
 
-交互式设置向导——配置 provider、模型、网关端口、channel、功能和数据库。
+快速设置——配置数据库连接、生成密钥并运行迁移。
 
 ```bash
 goclaw onboard
 ```
 
 步骤：
-1. AI provider + API key（OpenRouter、Anthropic、OpenAI、Groq、DeepSeek、Gemini、Mistral、xAI、MiniMax、Cohere、Perplexity、Claude CLI、Custom）
-2. 网关端口（默认：18790）
-3. Channels（Telegram、Zalo OA、Feishu/Lark）
-4. 功能（memory、浏览器自动化）
-5. TTS provider
-6. PostgreSQL DSN
+1. PostgreSQL 连接——仅在未设置 `GOCLAW_POSTGRES_DSN` 时提示输入详情
+2. 连接测试
+3. 网关 token 和加密密钥——若尚未设置则自动生成
+4. 数据库迁移
+5. 占位 provider，方便在控制台中直接填写
 
-保存 `config.json`（不含密钥）和 `.env.local`（仅含密钥）。
+保存 `config.json`（不含密钥）和 `.env.local`（仅含密钥：PostgreSQL DSN、网关 token 和加密密钥）。
 
-**基于环境变量的自动 onboard**——若已设置必要的环境变量，向导将被跳过，设置以非交互方式运行（适用于 Docker/CI）。
+若已设置 `GOCLAW_POSTGRES_DSN`，onboard 不会询问任何问题。
 
-终端支持时可使用 TUI 版本的 onboard（`tui_onboard.go`），不支持时自动回退到普通交互模式。
+之后要添加 provider、agent 和 channel，请启动网关并运行 `goclaw setup`，或打开控制台。
 
 ---
 
 ## `agent`
 
-管理 agent——添加、列出、删除和聊天。
+管理 agent——添加、列出、删除和聊天。需要网关运行中。
 
 ### `agent list`
 
@@ -110,22 +109,22 @@ goclaw agent list --json
 goclaw agent add
 ```
 
-提示输入：agent 名称、显示名称、provider（或继承）、模型（或继承）、工作区目录。保存到 `config.json`。重启网关后生效。
+提示输入：agent key、显示名称、agent 类型、provider 和模型。Agent 通过网关在数据库中创建，并立即生效。请先添加至少一个 provider（`goclaw providers add`）。
 
 ### `agent delete`
 
-从配置中删除 agent。
+删除 agent。
 
 ```bash
 goclaw agent delete <agent-id>
-goclaw agent delete researcher --force
+goclaw agent delete <agent-id> --force
 ```
 
 | 标志 | 说明 |
 |------|------|
 | `--force` | 跳过确认提示 |
 
-同时删除引用该已删除 agent 的绑定关系。
+`<agent-id>` 是 agent 的 UUID，可通过 `goclaw agent list --json` 查看。`config.json` 中指向该 agent 的绑定不会被删除。
 
 ### `agent chat`
 
@@ -160,7 +159,7 @@ goclaw migrate [--migrations-dir <path>] <subcommand>
 
 | 标志 | 说明 |
 |------|------|
-| `--migrations-dir <path>` | 迁移目录路径（默认：`./migrations`） |
+| `--migrations-dir <path>` | 迁移目录路径（默认：`$GOCLAW_MIGRATIONS_DIR`，其次是 `goclaw` 可执行文件旁的 `migrations` 目录） |
 
 ### `migrate up`
 
@@ -256,32 +255,63 @@ goclaw backup --output /path/to/backup.tar.gz
 
 ## `restore`
 
-从备份归档中恢复。
+从备份归档中恢复。**此操作会覆盖数据库**——请先停止网关。不带 `--force` 或 `--dry-run` 时，命令会拒绝运行。
 
 ```bash
-goclaw restore /path/to/backup.tar.gz
+goclaw restore /path/to/backup.tar.gz --dry-run   # 预览，不做更改
+goclaw restore /path/to/backup.tar.gz --force
+goclaw restore --list-s3                          # 列出 S3 中的备份
+goclaw restore --from-s3 <key> --force
 ```
+
+| 标志 | 说明 |
+|------|------|
+| `--force` | 确认执行破坏性恢复（除非使用 `--dry-run`，否则必需） |
+| `--dry-run` | 检查归档并显示恢复计划，但不执行 |
+| `--skip-db` | 跳过数据库（仅恢复文件） |
+| `--skip-files` | 跳过文件（仅恢复数据库） |
+| `--from-s3 <key>` | 从该 S3 key 下载归档并恢复 |
+| `--list-s3` | 列出 S3 中可用的备份后退出 |
 
 ---
 
-## `tenant_backup`
+## `tenant-backup`
 
-备份单个租户的数据。
+备份单个租户的数据（仅 PostgreSQL）。
 
 ```bash
-goclaw tenant_backup --tenant <tenant-id>
-goclaw tenant_backup --tenant <tenant-id> --output /path/to/backup.tar.gz
+goclaw tenant-backup --tenant <tenant-slug>
+goclaw tenant-backup --tenant <tenant-slug> --output /path/to/backup.tar.gz
+goclaw tenant-backup --tenant-id <tenant-uuid>
 ```
+
+| 标志 | 说明 |
+|------|------|
+| `--tenant <slug>` | 租户 slug |
+| `--tenant-id <uuid>` | 租户 UUID（可代替 `--tenant`） |
+| `-o`, `--output <path>` | 输出归档路径（默认：当前目录下带时间戳的文件） |
+| `--upload-s3` | 创建后将归档上传到 S3 |
 
 ---
 
-## `tenant_restore`
+## `tenant-restore`
 
-从备份归档中恢复单个租户。
+从备份归档中恢复单个租户（仅 PostgreSQL）。
 
 ```bash
-goclaw tenant_restore --tenant <tenant-id> /path/to/backup.tar.gz
+goclaw tenant-restore --tenant <tenant-slug> /path/to/backup.tar.gz
+goclaw tenant-restore --tenant <tenant-slug> --mode replace --force /path/to/backup.tar.gz
+goclaw tenant-restore --mode new --new-tenant-slug <new-slug> /path/to/backup.tar.gz
 ```
+
+| 标志 | 说明 |
+|------|------|
+| `--tenant <slug>` | 目标租户 slug（`upsert` 和 `replace` 模式） |
+| `--tenant-id <uuid>` | 目标租户 UUID（可代替 `--tenant`） |
+| `--mode <mode>` | `upsert`（默认）添加缺失的行并保留现有行；`replace` 先清空该租户的数据；`new` 从归档创建新租户 |
+| `--new-tenant-slug <slug>` | 新租户的 slug（`--mode new` 时必需） |
+| `--force` | `--mode replace` 时必需 |
+| `--dry-run` | 检查归档但不做更改 |
 
 ---
 
@@ -551,11 +581,11 @@ goclaw config validate
 
 ## `channels`
 
-列出和管理消息 channel。
+列出和管理消息 channel 实例。需要网关运行中。
 
 ### `channels list`
 
-列出已配置的 channel 及其状态。
+列出 channel 实例及其状态。
 
 ```bash
 goclaw channels list
@@ -566,7 +596,30 @@ goclaw channels list --json
 |------|------|
 | `--json` | 以 JSON 格式输出 |
 
-输出列：`CHANNEL`、`ENABLED`、`CREDENTIALS`（ok/missing）。
+输出列：`ID`、`NAME`、`TYPE`、`ENABLED`、`STATUS`。只列出存储在数据库中的 channel 实例。
+
+### `channels add`
+
+以交互方式添加 channel 实例。适用于 Telegram 和 Discord。提示中也有 Slack 选项，但不会询问 Slack 所需的 app token（`xapp-...`），因此请在控制台中添加 Slack 和其他类型的 channel。
+
+```bash
+goclaw channels add
+```
+
+提示输入：channel 类型、实例名称、凭证以及要绑定的 agent。
+
+### `channels delete <id>`
+
+删除 channel 实例。
+
+```bash
+goclaw channels delete <id>
+goclaw channels delete <id> --force
+```
+
+| 标志 | 说明 |
+|------|------|
+| `--force` | 跳过确认提示 |
 
 ---
 
@@ -647,8 +700,8 @@ goclaw providers verify <id> --model anthropic/claude-sonnet-4
 **存储目录**（按顺序搜索）：
 
 1. `{workspace}/skills/` — agent 专属技能（per-agent 工作区，基于文件）
-2. `~/.goclaw/skills/` — 所有 agent 共享的全局技能（基于文件）
-3. `~/.goclaw/skills-store/` — 通过 API/控制台上传的托管技能（文件内容存储于此，元数据在 PostgreSQL 中）
+2. `~/.goclaw/data/skills/` — 所有 agent 共享的全局技能（基于文件；可用 `GOCLAW_SKILLS_DIR` 覆盖）
+3. `~/.goclaw/data/skills-store/` — 通过 API/控制台上传的托管技能（文件内容存储于此，元数据在 PostgreSQL 中）
 
 ### `skills list`
 
@@ -803,25 +856,6 @@ goclaw skills revoke user <skill-id> <user-id>
 
 ---
 
-## `models`
-
-列出已配置的 AI 模型和 provider。
-
-### `models list`
-
-```bash
-goclaw models list
-goclaw models list --json
-```
-
-| 标志 | 说明 |
-|------|------|
-| `--json` | 以 JSON 格式输出 |
-
-显示默认模型、per-agent 覆盖以及哪些 provider 已配置 API key。
-
----
-
 ## `auth`
 
 管理 LLM provider 的 OAuth 认证。需要网关运行中。
@@ -834,7 +868,7 @@ goclaw models list --json
 goclaw auth status
 ```
 
-使用 `GOCLAW_GATEWAY_URL`、`GOCLAW_HOST`、`GOCLAW_PORT` 和 `GOCLAW_TOKEN` 环境变量连接。
+网关 URL 依次取自 `--server`、`GOCLAW_SERVER`、`GOCLAW_GATEWAY_URL`，最后是配置的 host 和 port（`GOCLAW_HOST`、`GOCLAW_PORT`）。Token 依次取自 `--token`、`GOCLAW_GATEWAY_TOKEN` 和配置文件。
 
 ### `auth logout [provider]`
 
@@ -849,51 +883,18 @@ goclaw auth logout openai
 
 ## `setup` 命令
 
-各组件的引导式设置向导。每个命令交互运行并写入 `config.json`。
-
-### `setup agent`
-
-交互式添加或重新配置 agent。
-
-```bash
-goclaw setup agent
-```
-
-### `setup channel`
-
-配置消息 channel（Telegram、Zalo OA、Feishu/Lark 等）。
-
-```bash
-goclaw setup channel
-```
-
-### `setup provider`
-
-添加或重新配置 LLM provider。
-
-```bash
-goclaw setup provider
-```
-
-### `setup`（通用）
-
-运行完整设置流程（相当于已有安装的 `onboard`）。
+用于 provider、agent 和 channel 的引导式设置向导。需要网关运行中，所有内容都保存到数据库。
 
 ```bash
 goclaw setup
 ```
 
----
+向导始终按顺序执行以下步骤，没有单独的子命令：
+1. **Provider** — 添加一个或多个 LLM provider
+2. **Agent** — 使用 provider 和模型创建 agent
+3. **Channel**（可选）— 连接 Telegram 或 Discord（Slack 和其他 channel 请在控制台中添加）
 
-## TUI 命令
-
-设置和 onboard 流程的终端 UI 版本。终端支持交互式 TUI 渲染时可用，不支持的终端自动回退到普通 CLI。
-
-```bash
-goclaw tui           # 启动 TUI 应用
-goclaw tui onboard   # TUI 版 onboard 向导
-goclaw tui setup     # TUI 版设置向导
-```
+它不能替代 `goclaw onboard`：后者负责准备数据库和密钥，必须先运行。之后要单独添加某一项，请使用 `goclaw providers add`、`goclaw agent add` 或 `goclaw channels add`。
 
 ## `bitrix-portal`
 

@@ -8,7 +8,7 @@ You've completed [Installation](/installation) and the gateway is running on `ht
 
 ## Step 1: Open the Dashboard & Complete Setup
 
-Open `http://localhost:3000` (Docker) or `http://localhost:5173` (bare metal dev server) and log in:
+Open `http://localhost:18790` and log in. The gateway serves the dashboard on its own port in the `latest` and `full` Docker images, in the pre-built binaries, and in builds with the `embedui` tag. (Use `http://localhost:3000` if you added the selfservice overlay, or `http://localhost:5173` if you run the UI dev server.)
 
 - **User ID:** `system`
 - **Gateway Token:** found in `.env.local` (or `.env` for Docker) — look for `GOCLAW_GATEWAY_TOKEN`
@@ -33,7 +33,7 @@ To add additional providers later:
 
 ## Step 3: Chat
 
-> **Note:** Before making API or WebSocket calls, make sure you've added at least one provider during the Setup Wizard (Step 1 above). Without a provider, requests will return `no provider API key found`.
+> **Note:** Before making API or WebSocket calls, make sure you've added at least one provider during the Setup Wizard (Step 1 above). Without a provider, `chat.send` fails with `no providers configured for agent ...`, and the HTTP API answers that the agent was not found.
 
 > **Tip:** To verify GoClaw is running: `curl http://localhost:18790/health`
 
@@ -60,7 +60,7 @@ curl -X POST http://localhost:18790/v1/chat/completions \
 
 Replace `YOUR_GATEWAY_TOKEN` with the value from `.env.local` (bare metal) or `.env` (Docker) and `your-agent-key` with the agent key shown in the Agents page (e.g., `goclaw:my-assistant`).
 
-> **Agent identifier tip:** The Dashboard shows two identifiers per agent — `agent_key` (a human-readable display name) and `id` (a UUID). For HTTP API calls use `agent_key` in the `model` field. For WebSocket `chat.send`, use the agent's `id` (UUID) as `agentId`. Both are visible on the Agents page.
+> **Agent identifier tip:** The Dashboard shows two identifiers per agent — `agent_key` (a unique slug such as `my-assistant`, separate from the display name) and `id` (a UUID). For HTTP API calls use `agent_key` in the `model` field. For WebSocket `chat.send`, `agentId` accepts either one. Both are visible on the Agents page.
 
 ### Using WebSocket
 
@@ -95,7 +95,7 @@ websocat ws://localhost:18790/ws
   "payload": {
     "runId": "uuid-string",
     "content": "Hello! How can I help you today?",
-    "usage": { "input_tokens": 150, "output_tokens": 25 }
+    "usage": { "prompt_tokens": 150, "completion_tokens": 25, "total_tokens": 175 }
   }
 }
 ```
@@ -106,9 +106,9 @@ The `media` field appears in the payload only when the agent returns generated m
 
 | Problem | Solution |
 |---------|----------|
-| `no provider API key found` | Add a provider & API key in the Dashboard |
+| `no providers configured for agent ...` | Add a provider & API key in the Dashboard |
 | `unauthorized` on WebSocket | Check the `token` in your `connect` frame matches `GOCLAW_GATEWAY_TOKEN` |
-| Dashboard shows blank page | Ensure the web UI service is running |
+| Dashboard does not load on `http://localhost:18790` | The binary was built without the `embedui` tag; rebuild with it, or run the UI dev server on port 5173 |
 
 ## What's Next
 

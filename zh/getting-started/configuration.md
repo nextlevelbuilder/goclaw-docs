@@ -6,7 +6,9 @@
 
 ## 概述
 
-GoClaw 使用两层配置：`config.json` 文件用于结构性配置，环境变量用于密钥。配置文件支持 JSON5（允许注释），保存后热重载生效。
+GoClaw 使用两层配置：`config.json` 文件用于结构性配置，环境变量用于密钥。配置文件支持 JSON5（允许注释），在启动时读取，因此手动编辑后请重启 gateway。
+
+> **部分值会迁移到数据库。** 启动时，GoClaw 会将一组 `config.json` 值复制到 `system_configs` 表（表中已有的键保持不变），此后数据库中的值会覆盖该文件。这包括默认的 provider、模型、`context_window` 和 `max_tool_iterations`；embedding 设置；`agents.defaults.allowed_paths`；大多数 `gateway.*` 行为设置（`rate_limit_rpm`、`max_message_chars`、`inbound_debounce_ms` 等）；`tools.profile`、`tools.rate_limit_per_hour`、`tools.scrub_credentials` 和 `tools.browser.*`；通用的 `tts.*` 设置；`cron.default_timezone`；以及 `channels.pending_compaction`。首次启动后，请在 dashboard 中（或使用 `config.patch` RPC 方法）修改这些值，而不是在文件中修改。
 
 ## 配置文件位置
 
@@ -23,33 +25,34 @@ export GOCLAW_CONFIG=/path/to/config.json
 ```jsonc
 {
   "gateway": { ... },      // HTTP/WS 服务器设置、认证、配额
-  "agents": {              // 默认值 + 每 agent 覆盖
-    "defaults": { ... },
+  "agents": {              // Agent 默认值 + 默认 agent 选择
+    "defaults": {
+      "memory": { ... },         // 语义记忆（embedding、检索）
+      "compaction": { ... },     // 上下文压缩阈值
+      "contextPruning": { ... }, // 上下文裁剪策略
+      "subagents": { ... },      // 子 agent 并发限制
+      "sandbox": { ... }         // Docker 沙箱默认值
+    },
     "list": { ... }
   },
-  "memory": { ... },       // 语义记忆（embedding、检索）
-  "compaction": { ... },   // 上下文压缩阈值
-  "context_pruning": { ... }, // 上下文裁剪策略
-  "subagents": { ... },    // 子 agent 并发限制
-  "sandbox": { ... },      // Docker 沙箱默认值
-  "providers": { ... },    // LLM provider API key
-  "channels": { ... },     // 消息 channel 集成
+  "providers": { ... },    // LLM provider 设置
+  "channels": { ... },     // Channel 设置（channel 本身存储在数据库中）
   "tools": { ... },        // 工具策略、MCP 服务器
   "tts": { ... },          // 文字转语音
-  "sessions": { ... },     // Session 存储和范围
-  "cron": [],              // 定时任务
-  "bindings": {},          // 按 channel/peer 的 agent 路由
+  "sessions": { ... },     // Session 范围
+  "cron": { ... },         // Cron 设置（任务存储在数据库中）
+  "bindings": [ ... ],     // 按 channel/peer 的 agent 路由
   "telemetry": { ... },    // OpenTelemetry 导出
   "tailscale": { ... }     // Tailscale/tsnet 网络
 }
 ```
 
-**重要：** `env:` 前缀告诉 GoClaw 从环境变量读取值，而非使用字面字符串。
+**重要：** `config.json` 中的值按字面使用——文件内没有从环境变量读取密钥的语法。请改为设置对应的 `GOCLAW_*` 环境变量，它会覆盖该配置字段：
 
-- `"env:GOCLAW_OPENROUTER_API_KEY"` → 读取 `$GOCLAW_OPENROUTER_API_KEY`
-- `"my-secret-key"`（无 `env:`）→ 使用字面字符串（**不推荐**用于密钥）
+- `GOCLAW_OPENROUTER_API_KEY` → 设置 `providers.openrouter.api_key`
+- `GOCLAW_TTS_OPENAI_API_KEY` → 设置 `tts.openai.api_key`
 
-敏感值（如 API key、token、密码）请始终使用 `env:`。
+请始终不要将 API key、token、密码等敏感值写入 `config.json`：使用这些环境变量（完整列表见[环境变量](/env-vars)），或在 dashboard 中输入。
 
 ## 环境变量
 
@@ -87,17 +90,19 @@ export GOCLAW_CONFIG=/path/to/config.json
 | 变量 | 默认值 | 用途 |
 |------|--------|------|
 | `GOCLAW_CONFIG` | `./config.json` | 配置文件路径 |
-| `GOCLAW_WORKSPACE` | `./workspace` | Agent 工作目录 |
-| `GOCLAW_DATA_DIR` | `./data` | 数据目录 |
-| `GOCLAW_REDIS_DSN` | — | Redis DSN（使用 Redis session 存储时） |
+| `GOCLAW_WORKSPACE` | `~/.goclaw/workspace` | Agent 工作目录 |
+| `GOCLAW_DATA_DIR` | `~/.goclaw/data` | 数据目录 |
+| `GOCLAW_REDIS_DSN` | — | 可选缓存后端的 Redis DSN（需要使用 `-tags redis` 构建） |
 | `GOCLAW_TSNET_AUTH_KEY` | — | Tailscale 认证密钥 |
 | `GOCLAW_TRACE_VERBOSE` | `0` | 设为 `1` 开启调试 LLM trace |
 
 ## 热重载
 
-GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Agent、channel 和 provider 凭证会自动重载。
+GoClaw 不监控 `config.json`：直接在文件中所做的编辑只有在重启 gateway 后才会生效。
 
-**例外：** Gateway 设置（host、port）需要完整重启。
+从 dashboard 保存的更改（或使用 `config.apply` / `config.patch` RPC 方法所做的更改）会写入文件并更新正在运行的 gateway。配额限制、默认 cron 时区、web fetch 策略、shell deny groups 和 TTS 设置会立即生效。
+
+**例外：** 仅在启动时读取的设置需要重启。其中包括 gateway 的 host、port 和限速，沙箱、压缩和上下文裁剪的默认值，MCP 服务器，以及在 `config.json` 中定义的 provider 凭证。
 
 ## Gateway 配置
 
@@ -105,13 +110,13 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 "gateway": {
   "host": "0.0.0.0",
   "port": 18790,
-  "token": "env:GOCLAW_GATEWAY_TOKEN",
+  // token：在环境变量中设置 GOCLAW_GATEWAY_TOKEN
   "owner_ids": ["user123"],
   "max_message_chars": 32000,
   "rate_limit_rpm": 20,
   "allowed_origins": ["https://app.example.com"],
   "injection_action": "warn",
-  "inbound_debounce_ms": 1000,
+  "inbound_debounce_ms": 0,
   "block_reply": false,
   "tool_status": true,
   "quota": {
@@ -128,14 +133,14 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 |------|------|--------|------|
 | `host` | string | `"0.0.0.0"` | 绑定地址 |
 | `port` | int | `18790` | HTTP/WS 端口 |
-| `token` | string | — | WS/HTTP 认证的 Bearer token |
-| `owner_ids` | []string | — | 被视为"所有者"的发送者 ID（绕过配额/限制） |
+| `token` | string | — | WS/HTTP 认证的 Bearer token（通过 `GOCLAW_GATEWAY_TOKEN` 设置） |
+| `owner_ids` | []string | — | 具有"所有者"角色的发送者 ID：可完全访问 session、agent 和 cron 任务。配额和限速仍适用于所有者 |
 | `max_message_chars` | int | `32000` | 最大入站消息长度 |
-| `rate_limit_rpm` | int | `20` | 全局限速（每分钟请求数） |
+| `rate_limit_rpm` | int | `20` | 每分钟请求数限制，WebSocket 聊天按用户计数，HTTP 聊天 API 按 token 计数；`0` = 禁用 |
 | `allowed_origins` | []string | — | WebSocket CORS 白名单；空 = 允许全部 |
 | `injection_action` | string | `"warn"` | 提示词注入响应：`"log"`、`"warn"`、`"block"`、`"off"` |
-| `inbound_debounce_ms` | int | `1000` | 合并窗口内的快速消息；`-1` = 禁用 |
-| `block_reply` | bool | `false` | 为 true 时，工具迭代中抑制中间文本 |
+| `inbound_debounce_ms` | int | `0` | 合并此窗口（毫秒）内的快速消息；`0` = 对文本禁用。该值为 `0` 或更小时，带媒体的消息始终使用 1000 毫秒窗口 |
+| `block_reply` | bool | `false` | 为 true 时，在工具迭代期间向用户发送中间文本；`false` 时保持隐藏 |
 | `tool_status` | bool | `true` | 在流式预览中显示工具名称 |
 | `task_recovery_interval_sec` | int | `300` | 检查并恢复停滞团队任务的频率（秒） |
 | `quota` | object | — | 每用户/组请求配额（见下方） |
@@ -152,7 +157,14 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 
 ### 默认值
 
-`agents.defaults` 中的设置适用于所有 agent，除非被覆盖。
+Agent 存储在数据库中，每条 agent 记录都有自己的 provider、模型、`max_tokens`、`context_window`、`max_tool_iterations` 和 agent 类型。请在 dashboard 中直接修改 agent 上的这些值。`agents.defaults` 提供整个 gateway 范围的值：
+
+- `contextPruning` 和 `sandbox` 适用于所有没有自身设置的 agent。
+- `compaction` 仅适用于记录中没有压缩配置的 agent。在 dashboard 中、通过 CLI 或 HTTP API 创建的 agent 都有自己的压缩配置，因此请在 agent 上修改压缩设置。
+- `workspace` 是基础工作目录，`subagents` 设置子 agent 限制。
+- `provider` 和 `model` 用于通过 WebSocket 创建且未指定它们的 agent、子 agent，并作为后台 worker 的回退值。
+
+Agent 运行始终使用 `0.7` 的 temperature。
 
 ```jsonc
 "agents": {
@@ -161,15 +173,13 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
     "model": "anthropic/claude-sonnet-4-5-20250929",
     "max_tokens": 8192,
     "temperature": 0.7,
-    "max_tool_iterations": 20,
+    "max_tool_iterations": 30,
     "max_tool_calls": 25,
     "context_window": 200000,
-    "agent_type": "open",
-    "workspace": "./workspace",
-    "restrict_to_workspace": false,
+    "workspace": "~/.goclaw/workspace",
+    "restrict_to_workspace": true,
     "bootstrapMaxChars": 20000,
-    "bootstrapTotalMaxChars": 24000,
-    "memory": { "enabled": true }
+    "bootstrapTotalMaxChars": 24000
   }
 }
 ```
@@ -180,12 +190,12 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 | `model` | string | — | 模型名称 |
 | `max_tokens` | int | — | 最大输出 token 数 |
 | `temperature` | float | `0.7` | 采样温度 |
-| `max_tool_iterations` | int | `20` | 每次请求最大 LLM→工具循环次数 |
+| `max_tool_iterations` | int | `30` | 每次请求最大 LLM→工具循环次数 |
 | `max_tool_calls` | int | `25` | 每次请求最大工具调用总次数 |
 | `context_window` | int | — | 上下文窗口大小（token） |
-| `agent_type` | string | `"open"` | `"open"`（每 session 上下文：identity/soul/user 文件每次刷新）或 `"predefined"`（持久上下文：跨 session 共享 identity/soul 文件 + 每用户 USER.md） |
-| `workspace` | string | `"./workspace"` | 文件操作的工作目录 |
-| `restrict_to_workspace` | bool | `false` | 阻止访问工作目录外的文件 |
+| `agent_type` | string | — | 不应用于 agent。类型存储在 agent 记录中，新 agent 创建为 `predefined`（持久上下文：跨 session 共享 identity/soul 文件 + 每用户 USER.md） |
+| `workspace` | string | `"~/.goclaw/workspace"` | 文件操作的工作目录 |
+| `restrict_to_workspace` | bool | `true` | 阻止访问工作目录外的文件。Agent 运行始终受限，因此设为 `false` 不会为 agent 开放文件访问 |
 | `bootstrapMaxChars` | int | `20000` | 单个 bootstrap 文档的最大字符数 |
 | `bootstrapTotalMaxChars` | int | `24000` | 所有 bootstrap 文档的最大总字符数 |
 
@@ -193,24 +203,14 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 
 ### 每 Agent 覆盖
 
+`agents.list` 不会创建或配置 agent。请在 dashboard 中或使用 `goclaw agent add` 创建 agent，然后在 agent 本身上设置其模型、工具、skill、工作目录和沙箱。该列表的主要用途是选择默认 agent。默认 agent 处理尚未关联到任何 agent 且没有 binding 匹配的消息：
+
 ```jsonc
 "agents": {
   "list": {
     "code-helper": {
-      "displayName": "Code Helper",
-      "model": "anthropic/claude-opus-4-6",
-      "temperature": 0.3,
-      "max_tool_iterations": 50,
       "max_tool_calls": 40,
-      "default": false,
-      "skills": ["git", "code-review"],
-      "workspace": "./workspace/code",
-      "identity": { "name": "CodeBot", "emoji": "🤖" },
-      "tools": {
-        "profile": "coding",
-        "deny": ["web_search"]
-      },
-      "sandbox": { "mode": "non-main" }
+      "default": true
     }
   }
 }
@@ -218,58 +218,51 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `displayName` | string | UI 中显示的可读 agent 名称 |
-| `default` | bool | 标记为未匹配请求的默认 agent |
-| `skills` | []string | 启用的 skill ID；`null` = 所有可用 |
-| `tools` | object | 每 agent 工具策略（见 Tools 部分） |
-| `workspace` | string | 覆盖此 agent 的工作目录路径 |
-| `sandbox` | object | 覆盖此 agent 的沙箱配置 |
-| `identity` | object | `{ "name": "...", "emoji": "..." }` 显示标识 |
-| 所有 defaults 字段 | — | 任何 `defaults` 字段都可在此覆盖 |
+| *（条目键）* | string | 数据库中已存在的 agent 的 key |
+| `default` | bool | 标记为未匹配请求的默认 agent。若没有标记的条目，则使用 key 为 `default` 的 agent |
+| `displayName` | string | 在 key 为 `default` 的条目上："access approved" 配对消息中使用的 bot 名称 |
+| `provider` / `model` | string | 在 key 为 `default` 的条目上：子 agent 的默认 provider 和模型 |
 
 ## Memory（记忆）
 
 语义记忆使用向量 embedding 存储和检索对话上下文。
 
+在 `config.json` 中，`agents.defaults.memory` 只用于初始化 embedding 设置：
+
 ```jsonc
+// 位于 agents.defaults 下
 "memory": {
-  "enabled": true,
   "embedding_provider": "openai",
   "embedding_model": "text-embedding-3-small",
-  "embedding_api_base": "",
-  "max_results": 6,
-  "max_chunk_len": 1000,
-  "vector_weight": 0.7,
-  "text_weight": 0.3,
-  "min_score": 0.35
+  "max_chunk_len": 1000
 }
 ```
+
+下面的其他字段在此处无效。请在每个 agent 自身的记忆配置中设置（dashboard，或 agent API 中的 `memory_config`）。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `enabled` | bool | `true` | 启用语义记忆 |
-| `embedding_provider` | string | 自动 | `"openai"`、`"gemini"`、`"openrouter"` 或 `""`（自动检测） |
+| `embedding_provider` | string | 自动 | 在 dashboard 中添加的 provider 名称，或 `""` 表示使用第一个启用了 embedding 的 provider |
 | `embedding_model` | string | `"text-embedding-3-small"` | Embedding 模型 |
-| `embedding_api_base` | string | — | Embedding 的自定义 API base URL |
 | `max_results` | int | `6` | 每次查询检索的最大记忆块数 |
 | `max_chunk_len` | int | `1000` | 每个记忆块的最大字符数 |
 | `vector_weight` | float | `0.7` | 向量相似度分数的权重 |
 | `text_weight` | float | `0.3` | 文本（BM25）分数的权重 |
-| `min_score` | float | `0.35` | 检索的最低分数阈值 |
+| `min_score` | float | — | 检索的最低分数阈值（未设置则无阈值） |
 
 ## Compaction（压缩）
 
 控制 GoClaw 何时以及如何压缩长对话历史以保持在上下文限制内。
 
 ```jsonc
+// 位于 agents.defaults 下
 "compaction": {
   "reserveTokensFloor": 20000,
-  "maxHistoryShare": 0.75,
-  "minMessages": 50,
+  "maxHistoryShare": 0.85,
   "keepLastMessages": 4,
   "memoryFlush": {
     "enabled": true,
-    "softThresholdTokens": 4000,
     "prompt": "",
     "systemPrompt": ""
   }
@@ -278,12 +271,10 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `reserveTokensFloor` | int | `20000` | 始终为响应保留的最小 token 数 |
-| `maxHistoryShare` | float | `0.75` | 历史占上下文窗口的最大比例 |
-| `minMessages` | int | `50` | 历史消息达到此数量前不压缩 |
+| `reserveTokensFloor` | int | `0` | 在响应限制之外，从历史预算中额外预留的 token 数 |
+| `maxHistoryShare` | float | `0.85` | 历史占上下文窗口的最大比例 |
 | `keepLastMessages` | int | `4` | 始终保留最近 N 条消息 |
-| `memoryFlush.enabled` | bool | `true` | 压缩时将摘要内容刷新到记忆 |
-| `memoryFlush.softThresholdTokens` | int | `4000` | 接近此 token 数时触发刷新 |
+| `memoryFlush.enabled` | bool | `true` | 每次触发压缩时将内容刷新到记忆 |
 | `memoryFlush.prompt` | string | — | 自定义摘要用户提示词 |
 | `memoryFlush.systemPrompt` | string | — | 自定义摘要系统提示词 |
 
@@ -292,16 +283,17 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 在接近限制时裁剪上下文中的旧工具结果。
 
 ```jsonc
-"context_pruning": {
+// 位于 agents.defaults 下
+"contextPruning": {
   "mode": "cache-ttl",
   "keepLastAssistants": 3,
   "softTrimRatio": 0.3,
   "hardClearRatio": 0.5,
   "minPrunableToolChars": 50000,
   "softTrim": {
-    "maxChars": 4000,
-    "headChars": 1500,
-    "tailChars": 1500
+    "maxChars": 6000,
+    "headChars": 3000,
+    "tailChars": 3000
   },
   "hardClear": {
     "enabled": true,
@@ -312,14 +304,14 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `mode` | string | `"off"` | `"off"` 或 `"cache-ttl"`（按时间裁剪） |
+| `mode` | string | `"cache-ttl"` | `"cache-ttl"`（按时间裁剪）或 `"off"`。除非设为 `"off"`，否则裁剪对所有 agent 启用 |
 | `keepLastAssistants` | int | `3` | 保留最近 N 个完整的 assistant 轮次 |
 | `softTrimRatio` | float | `0.3` | 上下文超过此比例时开始软裁剪 |
 | `hardClearRatio` | float | `0.5` | 上下文超过此比例时开始硬清除 |
 | `minPrunableToolChars` | int | `50000` | 工具字符总数达到此值前不激活裁剪 |
-| `softTrim.maxChars` | int | `4000` | 超过此长度的工具结果被裁剪 |
-| `softTrim.headChars` | int | `1500` | 保留裁剪结果开头的字符数 |
-| `softTrim.tailChars` | int | `1500` | 保留裁剪结果结尾的字符数 |
+| `softTrim.maxChars` | int | `6000` | 超过此长度的工具结果被裁剪 |
+| `softTrim.headChars` | int | `3000` | 保留裁剪结果开头的字符数 |
+| `softTrim.tailChars` | int | `3000` | 保留裁剪结果结尾的字符数 |
 | `hardClear.enabled` | bool | `true` | 启用非常旧的工具结果的硬清除 |
 | `hardClear.placeholder` | string | `"[Old tool result content cleared]"` | 替换被清除结果的文本 |
 
@@ -328,6 +320,7 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 控制 agent 如何生成子 agent。
 
 ```jsonc
+// 位于 agents.defaults 下
 "subagents": {
   "maxConcurrent": 20,
   "maxSpawnDepth": 1,
@@ -350,6 +343,7 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 基于 Docker 的代码执行隔离。可全局设置或每 agent 覆盖。
 
 ```jsonc
+// 位于 agents.defaults 下
 "sandbox": {
   "mode": "non-main",
   "image": "goclaw-sandbox:bookworm-slim",
@@ -371,10 +365,10 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `mode` | string | `"off"` | `"off"`、`"non-main"`（仅沙箱子 agent）、`"all"` |
+| `mode` | string | `"off"` | `"off"`、`"non-main"` 或 `"all"`。`"non-main"` 和 `"all"` 都会对所有 agent 启用沙箱 |
 | `image` | string | `"goclaw-sandbox:bookworm-slim"` | Docker 镜像 |
 | `workspace_access` | string | `"rw"` | 挂载工作目录：`"none"`、`"ro"`、`"rw"` |
-| `scope` | string | `"session"` | 容器生命周期：`"session"`、`"agent"`、`"shared"` |
+| `scope` | string | `"session"` | `"session"`、`"agent"` 或 `"shared"`。无论取哪个值，每个 session 都有自己的容器 |
 | `memory_mb` | int | `512` | 内存限制（MB） |
 | `cpus` | float | `1.0` | CPU 配额 |
 | `timeout_sec` | int | `300` | 每条命令的最大执行时间 |
@@ -389,21 +383,11 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 
 ## Providers（Provider）
 
+API key 来自上文 **Provider API Key** 中列出的环境变量或 dashboard。此配置块用于非密钥设置：
+
 ```jsonc
 "providers": {
-  "anthropic":   { "api_key": "env:GOCLAW_ANTHROPIC_API_KEY" },
-  "openai":      { "api_key": "env:GOCLAW_OPENAI_API_KEY" },
-  "openrouter":  { "api_key": "env:GOCLAW_OPENROUTER_API_KEY" },
-  "groq":        { "api_key": "env:GOCLAW_GROQ_API_KEY" },
-  "gemini":      { "api_key": "env:GOCLAW_GEMINI_API_KEY" },
-  "deepseek":    { "api_key": "env:GOCLAW_DEEPSEEK_API_KEY" },
-  "mistral":     { "api_key": "env:GOCLAW_MISTRAL_API_KEY" },
-  "xai":         { "api_key": "env:GOCLAW_XAI_API_KEY" },
-  "minimax":     { "api_key": "env:GOCLAW_MINIMAX_API_KEY" },
-  "cohere":      { "api_key": "env:GOCLAW_COHERE_API_KEY" },
-  "perplexity":  { "api_key": "env:GOCLAW_PERPLEXITY_API_KEY" },
-  "dashscope":   { "api_key": "env:GOCLAW_DASHSCOPE_API_KEY" },
-  "bailian":     { "api_key": "env:GOCLAW_BAILIAN_API_KEY" },
+  "openai":      { "api_base": "https://openai-proxy.example.com/v1" },
   "ollama":      { "host": "http://localhost:11434" },
   "claude_cli":  {
     "cli_path": "/usr/local/bin/claude",
@@ -423,23 +407,26 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 ```
 
 **说明：**
+- 所有基于 key 的 provider（`anthropic`、`openai`、`openrouter`、`groq`、`gemini`、`deepseek`、`mistral`、`xai`、`minimax`、`cohere`、`perplexity`、`dashscope`、`bailian`、`zai`、`zai_coding`、`ollama_cloud`）都接受 `api_key` 和 `api_base`
 - `ollama` — 本地 Ollama；不需要 API key，只需 `host`
 - `claude_cli` — 通过 CLI 子进程运行 Claude；特殊字段：`cli_path`、`base_work_dir`、`perm_mode`
 - `acp` — 通过 JSON-RPC 2.0 stdio 将任意 ACP 兼容 agent（Claude Code、Codex CLI、Gemini CLI）作为子进程编排
 
 ## Channels（Channel）
 
+Channel 从存储在数据库中的 channel 实例运行。请在 dashboard 中或使用 `goclaw channels add` 创建它们并填写 token。Gateway 不会根据 `config.json` 的 `channels` 部分或 `GOCLAW_TELEGRAM_TOKEN` 之类的 token 变量启动 channel。下面的配置块展示每种 channel 的示例设置，表格列出默认值；对于 dashboard 中提供的设置，请在 channel 实例上设置。Gateway 仍会从 `config.json` 读取[待处理压缩](#待处理压缩pending-compaction)和 `stt_*` 代理设置。
+
 ### Telegram
 
 ```jsonc
 "telegram": {
   "enabled": true,
-  "token": "env:TELEGRAM_BOT_TOKEN",
+  // token：创建 channel 时输入
   "allow_from": ["123456789"],
   "dm_policy": "pairing",
   "group_policy": "allowlist",
   "require_mention": true,
-  "history_limit": 50,
+  "history_limit": 200,
   "dm_stream": false,
   "group_stream": false,
   "reaction_level": "full"
@@ -451,33 +438,40 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 | `token` | string | — | 来自 @BotFather 的 bot token |
 | `allow_from` | []string | — | 白名单用户/聊天 ID；空 = 允许所有 |
 | `dm_policy` | string | `"pairing"` | 私聊访问：`"pairing"`、`"allowlist"`、`"open"`、`"disabled"` |
-| `group_policy` | string | `"open"` | 群组访问：`"open"`、`"allowlist"`、`"disabled"` |
+| `group_policy` | string | `"pairing"` | 群组访问：`"open"`、`"pairing"`、`"allowlist"`、`"disabled"` |
 | `require_mention` | bool | `true` | 在群组中需要 @bot 提及 |
-| `history_limit` | int | `50` | 新对话时获取的上下文消息数 |
+| `history_limit` | int | `200` | 群组上下文最大待处理消息数；`0` = 使用默认值 |
 | `dm_stream` | bool | `false` | 在私聊中流式响应 |
 | `group_stream` | bool | `false` | 在群组中流式响应 |
-| `reaction_level` | string | `"full"` | Emoji 反应：`"off"`、`"minimal"`、`"full"` |
+| `reaction_level` | string | `"off"` | Emoji 反应：`"off"`、`"minimal"`、`"full"` |
+| `block_reply` | bool | — | 覆盖此 channel 的 gateway `block_reply`（未设置 = 继承） |
 
 ### Discord
 
 ```jsonc
 "discord": {
   "enabled": true,
-  "token": "env:DISCORD_BOT_TOKEN",
+  // token：创建 channel 时输入
   "allow_from": [],
   "dm_policy": "open",
   "require_mention": true,
-  "history_limit": 50
+  "history_limit": 200
 }
 ```
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `dm_policy` | string | `"pairing"` | 私聊策略：`"pairing"`、`"allowlist"`、`"open"`、`"disabled"` |
+| `group_policy` | string | `"pairing"` | 服务器/频道策略 |
+| `history_limit` | int | `200` | 群组上下文最大待处理消息数；`0` = 使用默认值 |
+| `block_reply` | bool | — | 覆盖此 channel 的 gateway `block_reply`（未设置 = 继承） |
 
 ### Slack
 
 ```jsonc
 "slack": {
   "enabled": true,
-  "bot_token": "env:SLACK_BOT_TOKEN",
-  "app_token": "env:SLACK_APP_TOKEN",
+  // token：创建 channel 时输入
   "allow_from": [],
   "dm_policy": "pairing",
   "require_mention": true,
@@ -489,6 +483,7 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 |------|------|
 | `bot_token` | Bot OAuth token（`xoxb-...`） |
 | `app_token` | Socket Mode 的 App 级 token（`xapp-...`） |
+| `group_policy` | 频道访问策略；默认 `"pairing"` |
 | `thread_ttl` | 维持 thread 上下文的小时数；`0` = 禁用 |
 
 ### WhatsApp
@@ -505,16 +500,26 @@ GoClaw 使用 `fsnotify` 监控 `config.json` 的变化，带 300ms 防抖。Age
 }
 ```
 
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `group_policy` | string | `"pairing"` | 群组访问策略 |
+| `history_limit` | int | `200` | 群组上下文最大待处理消息数；`0` = 使用默认值 |
+| `block_reply` | bool | — | 覆盖此 channel 的 gateway `block_reply`（未设置 = 继承） |
+
 ### Zalo
 
 ```jsonc
 "zalo": {
   "enabled": true,
-  "token": "env:ZALO_OA_TOKEN",
+  // token：创建 channel 时输入
   "webhook_url": "https://example.com/zalo/webhook",
-  "webhook_secret": "env:ZALO_WEBHOOK_SECRET"
+  "webhook_secret": "your-webhook-secret"
 }
 ```
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `block_reply` | bool | — | 覆盖此 channel 的 gateway `block_reply`（未设置 = 继承） |
 
 ### Larksuite（Feishu）
 
@@ -523,8 +528,7 @@ JSON key：`"feishu"`
 ```jsonc
 "feishu": {
   "enabled": true,
-  "app_id": "env:LARK_APP_ID",
-  "app_secret": "env:LARK_APP_SECRET",
+  // 凭证：创建 channel 时输入
   "domain": "lark",
   "connection_mode": "websocket",
   "require_mention": true,
@@ -542,11 +546,11 @@ JSON key：`"feishu"`
 ```jsonc
 "zalo_personal": {
   "enabled": true,
-  "allow_from": [],
-  "dm_policy": "pairing",
-  "group_policy": "disabled",
-  "require_mention": false,
-  "history_limit": 50,
+  "allow_from": ["1234567890"],
+  "dm_policy": "allowlist",
+  "group_policy": "allowlist",
+  "require_mention": true,
+  "history_limit": 200,
   "credentials_path": "./zalo-creds.json",
   "block_reply": false
 }
@@ -555,12 +559,12 @@ JSON key：`"feishu"`
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
 | `allow_from` | []string | — | 白名单用户 ID |
-| `dm_policy` | string | `"pairing"` | 私信访问策略 |
-| `group_policy` | string | `"disabled"` | 群组访问策略 |
-| `require_mention` | bool | `false` | 群组中是否需要 @提及 |
-| `history_limit` | int | `50` | 上下文历史限制 |
+| `dm_policy` | string | `"allowlist"` | 私信访问策略 |
+| `group_policy` | string | `"allowlist"` | 群组访问策略 |
+| `require_mention` | bool | `true` | 群组中是否需要 @提及 |
+| `history_limit` | int | `200` | 群组上下文最大待处理消息数；`0` = 使用默认值 |
 | `credentials_path` | string | — | Zalo 会话凭据文件路径 |
-| `block_reply` | bool | `false` | 抑制中间回复 |
+| `block_reply` | bool | — | 覆盖此 channel 的 gateway `block_reply`（未设置 = 继承） |
 
 ### 待处理压缩（Pending Compaction）
 
@@ -569,8 +573,8 @@ JSON key：`"feishu"`
 ```jsonc
 "channels": {
   "pending_compaction": {
-    "threshold": 50,
-    "keep_recent": 15,
+    "threshold": 200,
+    "keep_recent": 40,
     "max_tokens": 4096,
     "provider": "openrouter",
     "model": "anthropic/claude-haiku-4-5-20251001"
@@ -580,8 +584,8 @@ JSON key：`"feishu"`
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `threshold` | int | `50` | 待处理消息超过此数量时触发压缩 |
-| `keep_recent` | int | `15` | 始终保留最近的消息条数 |
+| `threshold` | int | `200` | 待处理消息超过此数量时触发压缩 |
+| `keep_recent` | int | `40` | 始终保留最近的消息条数 |
 | `max_tokens` | int | `4096` | 压缩摘要的最大 token 数 |
 | `provider` | string | — | 压缩 LLM 调用使用的 provider |
 | `model` | string | — | 压缩 LLM 调用使用的模型 |
@@ -594,7 +598,7 @@ JSON key：`"feishu"`
   "allow": ["bash", "read_file"],
   "deny": ["web_search"],
   "alsoAllow": ["special_tool"],
-  "rate_limit_per_hour": 500,
+  "rate_limit_per_hour": 150,
   "scrub_credentials": true,
   "execApproval": {
     "security": "allowlist",
@@ -619,8 +623,16 @@ JSON key：`"feishu"`
 | `allow` | []string | 明确允许的工具 ID |
 | `deny` | []string | 明确禁止的工具 ID |
 | `alsoAllow` | []string | 在当前 profile 基础上追加工具 |
-| `rate_limit_per_hour` | int | 全局每小时最大工具调用次数 |
+| `rate_limit_per_hour` | int | 每小时最大工具调用次数，按 session 计数（默认 `150`；`0` = 禁用） |
 | `scrub_credentials` | bool | 从工具输出中清除凭证 |
+
+Web 搜索 provider 不在 `config.json` 中配置。请在 dashboard 的 `web_search` 工具设置中设置它们的顺序和 API key。
+
+Web fetch 策略在 `tools.web_fetch` 下设置：`policy`（`"allow_all"` 或 `"allowlist"`）、`allowed_domains` 和 `blocked_domains`。
+
+MCP 服务器的 `headers` 按原样发送。`env:NAME` 仅对 `HOME`、`LANG` 等少数非密钥变量有效；使用其他名称时，该服务器会被跳过。
+
+按 agent 的工具策略还支持 `toolCallPrefix`（要从模型的工具调用名称中去除的前缀）和 `wait`（`wait` 工具的 `{ "min_ms": 0, "max_ms": 0 }` 上下限）。
 
 ## Exec Approval（执行审批）
 
@@ -651,6 +663,8 @@ JSON key：`"feishu"`
 
 ## TTS（文字转语音）
 
+请将 API key 保存在环境变量（`GOCLAW_TTS_OPENAI_API_KEY`、`GOCLAW_TTS_ELEVENLABS_API_KEY`、`GOCLAW_TTS_MINIMAX_API_KEY`）中，或在 dashboard 中设置。
+
 ```jsonc
 "tts": {
   "provider": "openai",
@@ -658,15 +672,18 @@ JSON key：`"feishu"`
   "mode": "final",
   "max_length": 1500,
   "openai": { "model": "gpt-4o-mini-tts", "voice": "alloy" },
-  "elevenlabs": { "api_key": "env:ELEVENLABS_API_KEY", "model_id": "eleven_multilingual_v2" },
-  "edge": { "enabled": true, "voice": "en-US-MichelleNeural" },
-  "minimax": { "model": "speech-02-hd", "voice_id": "Wise_Woman" }
+  "elevenlabs": { "model_id": "eleven_multilingual_v2" },
+  "edge": { "voice": "en-US-MichelleNeural" },
+  "minimax": { "model": "speech-02-hd", "voice_id": "Wise_Woman" },
+  "gemini": { "voice": "Kore", "model": "gemini-3.1-flash-tts-preview" }
 }
 ```
 
+Edge TTS 无需 API key，始终可用。
+
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
-| `provider` | — | 活跃的 TTS provider：`"openai"`、`"elevenlabs"`、`"edge"`、`"minimax"` |
+| `provider` | — | 活跃的 TTS provider：`"openai"`、`"elevenlabs"`、`"edge"`、`"minimax"`、`"gemini"` |
 | `auto` | `"off"` | 自动语音模式：`"off"`、`"always"`、`"inbound"`、`"tagged"` |
 | `mode` | `"final"` | 只朗读 `"final"` 响应，或朗读 `"all"` 块 |
 | `max_length` | `1500` | 每次 TTS 请求的最大字符数 |
@@ -674,54 +691,41 @@ JSON key：`"feishu"`
 
 ## Sessions
 
-控制会话的作用域和存储方式。
+会话作用域是固定的：每个发送者拥有自己的 session，私信按 channel 和对端分开。以下设置已弃用；其他值会被忽略，并在启动时给出警告。
 
 ```jsonc
 "sessions": {
   "scope": "per-sender",
-  "dm_scope": "per-channel-peer",
-  "main_key": "main"
+  "dm_scope": "per-channel-peer"
 }
 ```
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `scope` | string | `"per-sender"` | Session 作用域：`"per-sender"` 或 `"global"` |
-| `dm_scope` | string | `"per-channel-peer"` | DM session 粒度：`"main"`、`"per-peer"`、`"per-channel-peer"`、`"per-account-channel-peer"` |
-| `main_key` | string | `"main"` | 主/默认 session 使用的 key |
+| `scope` | string | `"per-sender"` | 始终为 `"per-sender"` |
+| `dm_scope` | string | `"per-channel-peer"` | 始终为 `"per-channel-peer"` |
 
-> **注意：** 存储后端（PostgreSQL 或 Redis）由构建标志和环境变量（`GOCLAW_POSTGRES_DSN`、`GOCLAW_REDIS_DSN`）决定，而非 config.json 中的字段。
+> **注意：** Session 存储在由 `GOCLAW_POSTGRES_DSN` 指定的数据库中，而非由 config.json 中的字段决定。Redis（`GOCLAW_REDIS_DSN`）只是可选缓存。
 
 ## Cron
 
-触发 agent 操作的定时任务。
+触发 agent 操作的定时任务的设置。任务本身存储在数据库中：请在 dashboard 中创建，或让 agent 安排一个任务。
 
 ```jsonc
-"cron": [
-  {
-    "schedule": "0 9 * * *",
-    "agent_id": "assistant",
-    "message": "Good morning! Summarize today's agenda.",
-    "channel": "telegram",
-    "target": "123456789"
-  }
-],
-"cron_config": {
-  "max_retries": 3,
-  "retry_base_delay": "2s",
-  "retry_max_delay": "30s",
-  "default_timezone": "America/New_York"
+"cron": {
+  "default_timezone": "America/New_York",
+  "job_timeout": "10m"
 }
 ```
 
-**cron_config 字段：**
+**cron 字段：**
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `max_retries` | int | `3` | 失败重试次数 |
-| `retry_base_delay` | string | `"2s"` | 初始退避延迟 |
-| `retry_max_delay` | string | `"30s"` | 最大退避延迟 |
 | `default_timezone` | string | — | Cron 表达式使用的 IANA 时区（例如 `"America/New_York"`） |
+| `job_timeout` | string | `"10m"` | 单次任务运行的最长时间 |
+
+失败的任务最多重试 3 次，退避时间从 2 秒开始，上限为 30 秒。`max_retries`、`retry_base_delay` 和 `retry_max_delay` 字段会被接受，但不会改变这一行为。
 
 ## Bindings
 
@@ -749,7 +753,7 @@ JSON key：`"feishu"`
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `agentId` | string | `agents.list` 中的目标 agent ID |
+| `agentId` | string | 目标 agent 的 key |
 | `match.channel` | string | Channel 名称：`"telegram"`、`"discord"`、`"slack"` 等 |
 | `match.accountId` | string | 特定账号/机器人 ID（多账号场景） |
 | `match.peer.kind` | string | `"direct"`（私聊）或 `"group"` |
@@ -763,12 +767,12 @@ JSON key：`"feishu"`
 ```jsonc
 "telemetry": {
   "enabled": false,
-  "endpoint": "http://otel-collector:4317",
+  "endpoint": "otel-collector:4317",
   "protocol": "grpc",
-  "insecure": false,
+  "insecure": true,
   "service_name": "goclaw-gateway",
   "headers": {
-    "x-api-key": "env:OTEL_API_KEY"
+    "x-api-key": "your-otel-api-key"
   }
 }
 ```
@@ -776,11 +780,11 @@ JSON key：`"feishu"`
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `enabled` | bool | `false` | 启用 OTLP 导出 |
-| `endpoint` | string | — | OTLP collector 端点 |
+| `endpoint` | string | — | OTLP collector 端点，格式为 `host:port`，不带 scheme |
 | `protocol` | string | `"grpc"` | `"grpc"` 或 `"http"` |
-| `insecure` | bool | `false` | 跳过 TLS 验证 |
+| `insecure` | bool | `false` | 不使用 TLS 连接；对于明文 collector 请设为 `true` |
 | `service_name` | string | `"goclaw-gateway"` | Trace 中的服务名称 |
-| `headers` | map | — | 附加 header（支持 `env:` 前缀） |
+| `headers` | map | — | 附加 header，按原样发送 |
 
 ## Tailscale
 
@@ -809,10 +813,10 @@ JSON key：`"feishu"`
 | 问题 | 解决方案 |
 |------|----------|
 | 配置未加载 | 检查 `GOCLAW_CONFIG` 路径；确保 JSON5 语法正确 |
-| 热重载不工作 | 确认文件已保存；检查操作系统的 fsnotify 支持 |
+| 编辑 `config.json` 后无效果 | 重启 gateway。如果该值属于会迁移到数据库的值（见上文**概述**），请在 dashboard 中修改 |
 | API key 未找到 | 确保环境变量已在当前 shell session 中导出 |
-| 配额错误 | 检查 `gateway.quota` 设置；验证 `owner_ids` 以跳过限制 |
-| Sandbox 未启动 | 确保 Docker 正在运行；验证 `sandbox.image` 中的镜像名 |
+| 配额错误 | 检查 `gateway.quota` 设置 |
+| Sandbox 未启动 | 确保 Docker 正在运行；确认该配置块位于 `agents.defaults.sandbox` 下，并检查其 `image` |
 | MCP server 无法连接 | 检查 `transport` 类型、`command`/`url` 和服务器日志 |
 
 ## 下一步

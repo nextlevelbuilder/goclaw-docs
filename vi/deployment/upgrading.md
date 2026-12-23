@@ -199,7 +199,7 @@ Chỉ làm điều này nếu bạn hiểu migration lỗi đã làm gì. Khi kh
 ```bash
 ./goclaw migrate up              # Áp dụng migration đang chờ
 ./goclaw migrate down            # Rollback một bước
-./goclaw migrate down 3          # Rollback 3 bước
+./goclaw migrate down -n 3       # Rollback 3 bước
 ./goclaw migrate version         # Hiển thị version hiện tại + dirty state
 ./goclaw migrate force <version> # Force version (chỉ dùng khi recovery)
 ./goclaw migrate goto <version>  # Migrate đến version cụ thể
@@ -242,10 +242,10 @@ Các migration `000074`–`000080` được áp dụng tự động ở lần kh
 - fix(migrations): `000057_heartbeat_provider_fk_set_null` — dọn sạch orphan phòng thủ; drop FK hiện có bằng cách tra tên constraint (xử lý tên tự sinh bị lệch), thêm lại với `ON DELETE SET NULL`. Khóa `ACCESS EXCLUSIVE` ngắn trên `agent_heartbeats` trong `ALTER TABLE` (dưới một giây với bảng nhỏ; heartbeat worker có thể tạm dừng ngắn).
 - SQLite: schema v25 → v26 — rebuild toàn bộ bảng `agent_heartbeats` với mệnh đề FK mới; `INSERT … SELECT` tường minh 25 cột giữ nguyên toàn bộ dữ liệu hiện có. `idx_heartbeats_due` được tạo lại.
 
-**Docker users:** BẮT BUỘC pull `ghcr.io/nextlevelbuilder/goclaw:v3.11.3` VÀ chạy `goclaw upgrade`. Image v3.11.2 cũ sẽ lỗi khi khởi động với:
+**Docker users:** BẮT BUỘC pull `ghcr.io/nextlevelbuilder/goclaw:v3.11.3` VÀ chạy `goclaw upgrade`. Khi schema đã được nâng cấp, image v3.11.2 cũ sẽ lỗi khi khởi động với:
 
 ```
-schema version mismatch: required 57, current 56
+Database schema (v57) is newer than this binary (requires v56).
 ```
 
 **Bare-metal users:** rebuild binary và chạy `./goclaw upgrade`.
@@ -304,7 +304,7 @@ Migration 048–056 bổ sung vault media linking, vault scope consistency enfor
 | 048 | `vault_media_linking` — thêm cột generated `base_name` vào `team_task_attachments`, `metadata JSONB` vào `vault_links`, sửa CASCADE FK constraints |
 | 049 | `vault_path_prefix_index` — thêm concurrent index `idx_vault_docs_path_prefix` với `text_pattern_ops` cho truy vấn prefix nhanh |
 | 050 | Seed tool `stt` (Speech-to-Text) vào `builtin_tools`. Xem [TTS & Voice](/advanced/tts-voice) để cấu hình. `ON CONFLICT DO NOTHING` — cài đặt tùy chỉnh được giữ nguyên. |
-| 051 | Backfill `mode: "cache-ttl"` vào `agents.context_pruning` cho các agent đã có `context_pruning` tùy chỉnh nhưng thiếu trường `mode`. **Pruning vẫn là opt-in toàn cục** — migration này chỉ đặt `mode` cho agent đã có config tùy chỉnh; không tự động bật pruning cho agent nào. |
+| 051 | Backfill `mode: "cache-ttl"` vào `agents.context_pruning` cho các agent đã có `context_pruning` tùy chỉnh nhưng thiếu trường `mode`. Migration này chỉ đặt `mode` cho agent đã có config tùy chỉnh mà thiếu trường đó. Pruning được bật mặc định cho mọi agent; đặt `mode` thành `"off"` để tắt. |
 | 052 | Hệ thống agent hooks mới: tạo ba bảng `agent_hooks`, `hook_executions` và `tenant_hook_budget`. Xem [Hooks & Quality Gates](/advanced/hooks-quality-gates). |
 | 053 | Mở rộng `agent_hooks`: thêm handler type `script` (script inline goja) và source marker `builtin`; xóa unique index theo scope để cho phép nhiều hook trên cùng một event. |
 | 054 | Thêm cột `name` vào `agent_hooks` để đặt tên cho hook; tạo bảng junction N:M `agent_hook_agents` (thay FK `agent_id` 1:N); chuyển dữ liệu agent hiện có sang junction; đổi tên `agent_hooks` → `hooks` và `agent_hook_agents` → `hook_agents`. |
@@ -390,7 +390,7 @@ Trước mỗi lần upgrade, kiểm tra release notes về:
 | Status `DIRTY` | Migration trước lỗi giữa chừng | `./goclaw migrate force <version-1>` rồi retry |
 | `BINARY TOO OLD` | Đang chạy binary cũ với schema mới hơn | Download hoặc build binary mới nhất |
 | Upgrade bị treo | DB không kết nối được hoặc bị lock | Kiểm tra DB connectivity; tìm long-running transaction |
-| Data hooks không chạy | Schema đã ở phiên bản yêu cầu | Data hooks chỉ chạy nếu schema vừa được migrate hoặc đang chờ |
+| Data hooks không chạy | Tự động upgrade khi khởi động bỏ qua data hooks nếu schema đã ở phiên bản yêu cầu | Chạy `./goclaw upgrade`, lệnh này luôn chạy các data hook đang chờ |
 
 ## Tiếp theo
 

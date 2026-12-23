@@ -10,7 +10,7 @@ Bạn đã hoàn thành [Cài đặt](/installation) và gateway đang chạy t�
 
 ## Bước 1: Mở Dashboard & Hoàn tất Setup
 
-Mở `http://localhost:3000` (Docker) hoặc `http://localhost:5173` (cài trực tiếp, chạy dev server) và đăng nhập:
+Mở `http://localhost:18790` và đăng nhập. Gateway phục vụ dashboard ngay trên cổng của nó trong các Docker image `latest` và `full`, trong các binary dựng sẵn, và trong các bản build với tag `embedui`. (Dùng `http://localhost:3000` nếu bạn đã thêm selfservice overlay, hoặc `http://localhost:5173` nếu bạn chạy UI dev server.)
 
 - **User ID:** `system`
 - **Gateway Token:** tìm trong `.env.local` (hoặc `.env` với Docker) — tìm dòng `GOCLAW_GATEWAY_TOKEN`
@@ -35,7 +35,7 @@ Sau khi hoàn tất wizard, bạn đã sẵn sàng chat.
 
 ## Bước 3: Chat
 
-> **Lưu ý:** Trước khi gọi API hoặc WebSocket, hãy đảm bảo bạn đã thêm ít nhất một provider trong Setup Wizard (Bước 1 ở trên). Không có provider, yêu cầu sẽ trả về `no provider API key found`.
+> **Lưu ý:** Trước khi gọi API hoặc WebSocket, hãy đảm bảo bạn đã thêm ít nhất một provider trong Setup Wizard (Bước 1 ở trên). Không có provider, `chat.send` sẽ thất bại với `no providers configured for agent ...`, còn HTTP API sẽ trả lời là không tìm thấy agent.
 
 > **Mẹo:** Kiểm tra GoClaw đang chạy: `curl http://localhost:18790/health`
 
@@ -62,7 +62,7 @@ curl -X POST http://localhost:18790/v1/chat/completions \
 
 Thay `YOUR_GATEWAY_TOKEN` bằng giá trị từ `.env.local` (cài trực tiếp) hoặc `.env` (Docker) và `your-agent-key` bằng agent key hiển thị trên trang Agents (ví dụ: `goclaw:my-assistant`).
 
-> **Mẹo về agent identifier:** Dashboard hiển thị hai identifier cho mỗi agent — `agent_key` (tên hiển thị dễ đọc) và `id` (UUID). Dùng `agent_key` trong trường `model` cho HTTP API. Dùng `id` (UUID) làm `agentId` cho WebSocket `chat.send`. Cả hai đều hiển thị trên trang Agents.
+> **Mẹo về agent identifier:** Dashboard hiển thị hai identifier cho mỗi agent — `agent_key` (slug duy nhất như `my-assistant`, tách biệt với tên hiển thị) và `id` (UUID). Dùng `agent_key` trong trường `model` cho HTTP API. Với WebSocket `chat.send`, `agentId` chấp nhận cả hai. Cả hai đều hiển thị trên trang Agents.
 
 ### Dùng WebSocket
 
@@ -97,7 +97,7 @@ websocat ws://localhost:18790/ws
   "payload": {
     "runId": "uuid-string",
     "content": "Xin chào! Tôi có thể giúp gì cho bạn?",
-    "usage": { "input_tokens": 150, "output_tokens": 25 }
+    "usage": { "prompt_tokens": 150, "completion_tokens": 25, "total_tokens": 175 }
   }
 }
 ```
@@ -108,9 +108,9 @@ Trường `media` chỉ xuất hiện trong payload khi agent trả về file me
 
 | Vấn đề | Giải pháp |
 |--------|-----------|
-| `no provider API key found` | Thêm provider và API key trong Dashboard |
+| `no providers configured for agent ...` | Thêm provider và API key trong Dashboard |
 | `unauthorized` trên WebSocket | Kiểm tra `token` trong frame `connect` khớp với `GOCLAW_GATEWAY_TOKEN` |
-| Dashboard hiển thị trang trắng | Đảm bảo web UI service đang chạy |
+| Dashboard không tải được tại `http://localhost:18790` | Binary được build thiếu tag `embedui`; hãy build lại với tag này, hoặc chạy UI dev server trên cổng 5173 |
 
 ## Tiếp theo
 

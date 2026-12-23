@@ -37,10 +37,10 @@ docker compose \
   -f docker-compose.yml \
   -f docker-compose.postgres.yml \
   -f docker-compose.tailscale.yml \
-  up
+  up --build
 ```
 
-Overlay 传入构建参数 `ENABLE_TSNET: "true"`，使二进制以 `-tags tsnet` 编译。
+Overlay 传入构建参数 `ENABLE_TSNET: "true"`，使二进制以 `-tags tsnet` 编译。请保留 `--build` 标志：已发布的镜像不包含 Tailscale 支持。
 
 ## 配置
 
@@ -50,14 +50,15 @@ Overlay 传入构建参数 `ENABLE_TSNET: "true"`，使二进制以 `-tags tsnet
 # 来自 https://login.tailscale.com/admin/settings/keys
 # 长期部署建议使用可复用的 auth key
 export GOCLAW_TSNET_AUTH_KEY=tskey-auth-xxxxxxxxxxxxxxxx
+
+# Tailscale 设备名。未设置时 Tailscale 监听器不会启动。
+# （如果省略，Docker Compose overlay 会将其设为 goclaw-gateway。）
+export GOCLAW_TSNET_HOSTNAME=my-goclaw
 ```
 
 ### 可选
 
 ```bash
-# Tailscale 设备名（默认：goclaw-gateway）
-export GOCLAW_TSNET_HOSTNAME=my-goclaw
-
 # Tailscale 状态目录（跨重启持久化）
 # 默认：操作系统用户配置目录
 export GOCLAW_TSNET_DIR=/app/tsnet-state
@@ -78,14 +79,14 @@ export GOCLAW_TSNET_DIR=/app/tsnet-state
 
 | 字段 | 默认值 | 说明 |
 |-------|---------|-------------|
-| `hostname` | `goclaw-gateway` | Tailscale 设备名 |
+| `hostname` | — | Tailscale 设备名（必填） |
 | `state_dir` | 操作系统用户配置目录 | 跨重启持久化 Tailscale 身份 |
 | `ephemeral` | `false` | 若为 true，GoClaw 停止时自动从 tailnet 移除节点——适用于 CI/CD 或短期容器 |
 | `enable_tls` | `false` | 通过 Let's Encrypt 使用 Tailscale 托管的 HTTPS 证书（监听 `:443` 而非 `:80`） |
 
 ## Docker Compose 设置
 
-`docker-compose.tailscale.yml` overlay 挂载命名卷保存 Tailscale 状态，使节点身份在容器重启后继续存在：
+`docker-compose.tailscale.yml` overlay 为 Tailscale 状态挂载命名卷。在 `.env` 中设置 `GOCLAW_TSNET_DIR=/app/tsnet-state`，GoClaw 就会把状态保存在该卷中，容器重建后节点身份依然保留：
 
 ```yaml
 # docker-compose.tailscale.yml（完整文件）
@@ -104,17 +105,18 @@ volumes:
   tsnet-state:
 ```
 
-在 `.env` 中设置 auth key：
+在 `.env` 中设置 auth key 和状态目录：
 
 ```bash
 GOCLAW_TSNET_AUTH_KEY=tskey-auth-xxxxxxxxxxxxxxxx
 GOCLAW_TSNET_HOSTNAME=my-goclaw
+GOCLAW_TSNET_DIR=/app/tsnet-state
 ```
 
 然后启动：
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml -f docker-compose.tailscale.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml -f docker-compose.tailscale.yml up -d --build
 ```
 
 ## 访问 Gateway
@@ -133,9 +135,9 @@ https://my-goclaw.your-tailnet.ts.net    # HTTPS（如果 enable_tls: true）
 | 问题 | 可能原因 | 解决方案 |
 |-------|-------------|-----|
 | 节点未出现在 Tailscale 控制台 | Auth key 无效或已过期 | 在 admin/settings/keys 生成新的可复用 key |
-| Tailscale 监听器未启动 | 二进制构建时未加 `-tags tsnet` | 使用 `go build -tags tsnet` 重新构建 |
+| Tailscale 监听器未启动 | 二进制构建时未加 `-tags tsnet` | 使用 `go build -tags tsnet` 重新构建，或在 `docker compose up` 时加上 `--build` |
 | `GOCLAW_TSNET_HOSTNAME` 被忽略 | 构建时缺少标签 | 检查 docker 构建参数中的 `ENABLE_TSNET: "true"` |
-| 容器重启后状态丢失 | 缺少卷挂载 | 确保 `tsnet-state` 卷挂载到 `state_dir` |
+| 容器重建后状态丢失 | 状态目录在卷之外 | 设置 `GOCLAW_TSNET_DIR=/app/tsnet-state`，即 `tsnet-state` 卷的挂载位置 |
 | 来自 Tailscale 的连接被拒绝 | `enable_tls` 不匹配 | 检查是否使用 HTTP 或 HTTPS |
 
 ## 下一步

@@ -2,7 +2,7 @@
 
 # Docker Compose Deployment
 
-> GoClaw cung cấp cấu trúc docker-compose có thể kết hợp: một file base, thư mục `compose.d/` chứa các overlay luôn hoạt động, và thư mục `compose.options/` chứa các overlay tùy chọn để bạn chọn lựa.
+> GoClaw cung cấp cấu trúc docker-compose có thể kết hợp: một file base, thư mục `compose.d/` chứa các overlay đang hoạt động, và thư mục `compose.options/` chứa các overlay tùy chọn để bạn chọn lựa.
 
 > **Tự động upgrade khi khởi động:** Docker entrypoint tự động chạy `goclaw upgrade` trước khi khởi động gateway. Điều này áp dụng các database migration đang chờ, nên bạn không cần bước upgrade riêng cho các triển khai đơn giản. Với môi trường production, hãy cân nhắc chạy upgrade overlay riêng trước.
 
@@ -12,11 +12,21 @@ Cấu trúc compose được thiết kế theo module. File `docker-compose.yml`
 
 ### `compose.d/` — overlay luôn hoạt động
 
-Các file trong `compose.d/` được `prepare-compose.sh` tải tự động (theo thứ tự tên file):
+Các file trong `compose.d/` được `prepare-compose.sh` tải tự động (theo thứ tự tên file). Thư mục này chỉ có sẵn service cốt lõi:
 
 ```
 compose.d/
   00-goclaw.yml        # Định nghĩa service cốt lõi
+```
+
+Bạn cần thêm ít nhất overlay PostgreSQL — xem phần tiếp theo.
+
+### `compose.options/` — overlay tùy chọn
+
+Copy các overlay bạn muốn từ `compose.options/` vào `compose.d/` để kích hoạt:
+
+```
+compose.options/
   11-postgres.yml      # PostgreSQL 18 + pgvector
   12-selfservice.yml   # Web dashboard UI (nginx + React, port 3000)
   13-upgrade.yml       # One-shot DB migration runner
@@ -27,9 +37,9 @@ compose.d/
   18-tailscale.yml     # Tailscale tsnet để truy cập từ xa an toàn
 ```
 
-### `compose.options/` — overlay tùy chọn
-
-Thư mục `compose.options/` chứa các file overlay tham chiếu. Copy file bạn muốn vào `compose.d/` để kích hoạt.
+```bash
+cp compose.options/11-postgres.yml compose.options/13-upgrade.yml compose.d/
+```
 
 ### `prepare-compose.sh` — tạo COMPOSE_FILE
 
@@ -80,15 +90,15 @@ GOCLAW_OPENROUTER_API_KEY=sk-or-xxxxx
 | `GOCLAW_GATEWAY_TOKEN` | Có | Tự sinh bởi `prepare-env.sh` |
 | `GOCLAW_ENCRYPTION_KEY` | Có | Tự sinh bởi `prepare-env.sh` |
 | `GOCLAW_*_API_KEY` | Không | Key của LLM provider — đặt trong `.env` hoặc thêm qua dashboard. Cần có trước khi chat |
-| `GOCLAW_AUTO_UPGRADE` | Khuyến nghị | Đặt `true` để tự chạy DB migration khi khởi động |
+| `GOCLAW_AUTO_UPGRADE` | Không | Không cần trong Docker: entrypoint chạy `goclaw upgrade` mỗi lần khởi động |
 | `POSTGRES_USER` | Không | Mặc định: `goclaw` |
 | `POSTGRES_PASSWORD` | Không | Mặc định: `goclaw` — **đổi cho production** |
 
-> **Quan trọng:** Tất cả biến `GOCLAW_*` phải đặt trong file `.env`, không dùng prefix trước command (ví dụ `GOCLAW_AUTO_UPGRADE=true docker compose …` sẽ **không hoạt động** vì compose đọc từ `env_file`).
+> **Quan trọng:** Đặt các biến `GOCLAW_*` trong file `.env`, không dùng prefix trước command. Chỉ một vài biến được file compose tham chiếu trực tiếp (như `GOCLAW_PORT`, `GOCLAW_GATEWAY_TOKEN`, `GOCLAW_ENCRYPTION_KEY`, và `GOCLAW_TRACE_VERBOSE`) có thể lấy từ shell; tất cả biến khác (ví dụ `GOCLAW_OPENROUTER_API_KEY=… docker compose …`) sẽ **không hoạt động** vì compose đọc chúng từ `env_file`.
 
 ### Khởi động stack
 
-Sau khi chạy `prepare-compose.sh`, khởi động stack bình thường — `COMPOSE_FILE` trong `.env` cho Docker Compose biết cần load file nào:
+Sau khi copy các overlay cần thiết vào `compose.d/` và chạy `prepare-compose.sh`, khởi động stack bình thường — `COMPOSE_FILE` trong `.env` cho Docker Compose biết cần load file nào:
 
 ```bash
 ./prepare-compose.sh
@@ -99,7 +109,7 @@ docker compose up -d --build
 
 ### Tối giản — chỉ core + PostgreSQL
 
-Chỉ giữ các file cần thiết trong `compose.d/`:
+Copy `11-postgres.yml` và `13-upgrade.yml` từ `compose.options/`, để `compose.d/` có:
 
 ```
 compose.d/00-goclaw.yml
@@ -114,6 +124,8 @@ Sau đó:
 ```
 
 ### Chuẩn — + dashboard + sandbox
+
+Copy thêm `12-selfservice.yml` và `17-sandbox.yml`:
 
 ```
 compose.d/00-goclaw.yml
@@ -175,10 +187,10 @@ Mount `/var/run/docker.sock` để GoClaw có thể tạo container cô lập ch
 
 | Biến | Mặc định | Mô tả |
 |------|----------|-------|
-| `GOCLAW_SANDBOX_MODE` | `all` | `off`, `non-main`, hoặc `all` |
+| `GOCLAW_SANDBOX_MODE` | `all` | `off`, `non-main`, hoặc `all` (`non-main` và `all` đều sandbox mọi agent) |
 | `GOCLAW_SANDBOX_IMAGE` | `goclaw-sandbox:bookworm-slim` | Image dùng cho sandbox container |
 | `GOCLAW_SANDBOX_WORKSPACE_ACCESS` | `rw` | `none`, `ro`, hoặc `rw` |
-| `GOCLAW_SANDBOX_SCOPE` | `session` | `session`, `agent`, hoặc `shared` |
+| `GOCLAW_SANDBOX_SCOPE` | `session` | `session`, `agent`, hoặc `shared` (với mọi giá trị, mỗi session đều có container riêng) |
 | `GOCLAW_SANDBOX_MEMORY_MB` | `512` | Giới hạn bộ nhớ mỗi sandbox container |
 | `GOCLAW_SANDBOX_CPUS` | `1.0` | Giới hạn CPU mỗi sandbox container |
 | `GOCLAW_SANDBOX_TIMEOUT_SEC` | `300` | Thời gian thực thi tối đa (giây) |
@@ -208,6 +220,7 @@ Rebuild với `ENABLE_TSNET=true` để nhúng Tailscale trực tiếp vào bina
 |------|----------|-------|
 | `GOCLAW_TSNET_AUTH_KEY` | Có | Tailscale auth key từ admin console |
 | `GOCLAW_TSNET_HOSTNAME` | Không (mặc định: `goclaw-gateway`) | Tên thiết bị trên tailnet |
+| `GOCLAW_TSNET_DIR` | Khuyến nghị | Đặt `/app/tsnet-state` để giữ node identity trên volume `tsnet-state` |
 
 ### `docker-compose.redis.yml`
 
@@ -256,6 +269,7 @@ docker compose \
 
 | Build Arg | Mặc định | Tác dụng |
 |-----------|----------|----------|
+| `ENABLE_EMBEDUI` | `false` | Nhúng web dashboard, phục vụ trên cổng gateway |
 | `ENABLE_OTEL` | `false` | OpenTelemetry span exporter |
 | `ENABLE_TSNET` | `false` | Tailscale networking |
 | `ENABLE_REDIS` | `false` | Redis cache backend |
@@ -265,6 +279,8 @@ docker compose \
 | `ENABLE_FULL_SKILLS` | `false` | Cài sẵn các skill dependency (pandas, pypdf, v.v.) |
 | `ENABLE_CLAUDE_CLI` | `false` | Cài npm package `@anthropic-ai/claude-code` |
 | `VERSION` | `dev` | Chuỗi semantic version |
+
+Các giá trị mặc định trên là của `Dockerfile`. `docker-compose.yml` build với `ENABLE_EMBEDUI=true` và `ENABLE_PYTHON=true`, trừ khi bạn ghi đè trong `.env`.
 
 ---
 
@@ -290,10 +306,9 @@ cap_add:
   - SETUID
   - SETGID
   - CHOWN
-  - DAC_OVERRIDE
 ```
 
-> Nếu bạn ghi đè `cap_drop: ALL` trong cấu hình compose bảo mật cao, bạn phải thêm lại bốn capability này, nếu không pkg-helper sẽ lỗi và cài đặt package qua admin UI sẽ không hoạt động.
+> Nếu bạn ghi đè `cap_drop: ALL` trong cấu hình compose bảo mật cao, bạn phải thêm lại ba capability này, nếu không pkg-helper sẽ lỗi và cài đặt package qua admin UI sẽ không hoạt động.
 
 ### Thư mục Runtime Package
 
@@ -314,11 +329,11 @@ Các thư mục này tồn tại qua các lần tạo lại container vì chúng
 
 | Volume | Mount path | Nội dung |
 |--------|-----------|----------|
-| `goclaw-data` | `/app/data` | `config.json` và runtime data |
+| `goclaw-data` | `/app/data` | `config.json`, skill files (`skills/` và `skills-store/`), và runtime data |
 | `goclaw-workspace` | `/app/workspace` hoặc `/app/.goclaw` | Agent workspaces |
-| `goclaw-skills` | `/app/skills` | Skill files |
+| `goclaw-skills` | `/app/skills` | Gateway không dùng — hãy backup `goclaw-data` để giữ skills |
 | `postgres-data` | `/var/lib/postgresql` | Dữ liệu PostgreSQL |
-| `tsnet-state` | `/app/tsnet-state` | Tailscale node state |
+| `tsnet-state` | `/app/tsnet-state` | Tailscale node state, khi đặt `GOCLAW_TSNET_DIR=/app/tsnet-state` |
 | `redis-data` | `/data` | Redis AOF persistence |
 
 ---
@@ -332,7 +347,10 @@ security_opt:
   - no-new-privileges:true
 cap_drop:
   - ALL
-read_only: true
+cap_add:
+  - SETUID
+  - SETGID
+  - CHOWN
 tmpfs:
   - /tmp:rw,noexec,nosuid,size=256m
 deploy:
@@ -343,7 +361,7 @@ deploy:
       pids: 200
 ```
 
-> Sandbox overlay (`docker-compose.sandbox.yml`) ghi đè `cap_drop` và `security_opt` vì Docker socket cần quyền mở rộng hơn.
+> Sandbox overlay (`docker-compose.sandbox.yml`) còn thêm `NET_BIND_SERVICE` vào `cap_add` và nhóm Docker (`DOCKER_GID`, mặc định `999`) để GoClaw dùng được Docker socket. Nó giữ nguyên `no-new-privileges` từ file base.
 
 ---
 
@@ -360,7 +378,7 @@ docker compose run --rm upgrade
 docker compose up -d --build
 ```
 
-> `COMPOSE_FILE` trong `.env` (được đặt bởi `prepare-compose.sh`) đã bao gồm `13-upgrade.yml` tự động, nên không cần chỉ định `-f` thủ công.
+> Service `upgrade` đến từ `13-upgrade.yml`. Copy file này từ `compose.options/` vào `compose.d/` và chạy `prepare-compose.sh` một lần; khi đó `COMPOSE_FILE` trong `.env` sẽ bao gồm nó, nên không cần chỉ định `-f` thủ công.
 
 ---
 
@@ -382,6 +400,12 @@ curl -fsSL https://raw.githubusercontent.com/nextlevelbuilder/goclaw/main/script
 
 Hỗ trợ Linux và macOS (amd64 và arm64).
 
+Trình cài đặt đặt các file migration trong `/usr/local/share/goclaw/migrations`. Hãy cho GoClaw biết vị trí này trước khi chạy `goclaw onboard` hoặc `goclaw upgrade`:
+
+```bash
+export GOCLAW_MIGRATIONS_DIR='/usr/local/share/goclaw/migrations'
+```
+
 ### Cài đặt Docker tương tác
 
 Script setup tự sinh `.env` và tạo lệnh compose phù hợp:
@@ -391,7 +415,7 @@ Script setup tự sinh `.env` và tạo lệnh compose phù hợp:
 ./scripts/setup-docker.sh --variant full --with-ui   # Không tương tác
 ```
 
-Variant: `alpine` (base), `node`, `python`, `full`. Thêm `--with-ui` để bật dashboard, `--dev` cho chế độ development với live reload.
+Variant: `alpine` (dùng image `latest`) và `full`. Script cũng đưa ra `node` và `python`, nhưng các release không publish image với những tag đó. Thêm `--with-ui` để bật dashboard, `--dev` cho chế độ development với live reload.
 
 ---
 
@@ -406,41 +430,27 @@ Các image multi-arch (amd64 + arm64) chính thức được publish sau mỗi r
 
 ### Các tag variant
 
-Image được chia thành **runtime variant** (những gì được cài sẵn) và **build-tag variant** (tính năng biên dịch sẵn):
+Mỗi release publish ba biến thể gateway:
 
-**Runtime variants:**
+| Tag | Web dashboard | Python | Node.js | Skill deps | Trường hợp sử dụng |
+|-----|---------------|--------|---------|------------|-------------------|
+| `latest` / `vX.Y.Z` | ✓ | ✓ | — | — | Khuyến nghị cho hầu hết trường hợp |
+| `base` / `vX.Y.Z-base` | — | — | — | — | Chỉ API, image tối giản |
+| `full` / `vX.Y.Z-full` | ✓ | ✓ | ✓ | ✓ | Tất cả skill dependency được cài sẵn |
 
-| Tag | Node.js | Python | Skill deps | Trường hợp sử dụng |
-|-----|---------|--------|------------|-------------------|
-| `latest` / `vX.Y.Z` | — | — | — | Base tối giản (~50 MB) |
-| `node` / `vX.Y.Z-node` | ✓ | — | — | Skill JS/TS |
-| `python` / `vX.Y.Z-python` | — | ✓ | — | Skill Python |
-| `full` / `vX.Y.Z-full` | ✓ | ✓ | ✓ | Tất cả skill dependency được cài sẵn |
-
-**Build-tag variants:**
-
-| Tag | OTel | Tailscale | Redis | Trường hợp sử dụng |
-|-----|------|-----------|-------|-------------------|
-| `otel` / `vX.Y.Z-otel` | ✓ | — | — | OpenTelemetry tracing |
-| `tsnet` / `vX.Y.Z-tsnet` | — | ✓ | — | Truy cập từ xa qua Tailscale |
-| `redis` / `vX.Y.Z-redis` | — | — | ✓ | Redis caching |
-
-> **Mẹo:** Runtime variant và build-tag variant độc lập với nhau. Nếu cần Python + OTel, hãy build local với `ENABLE_PYTHON=true` và `ENABLE_OTEL=true`.
+> **Mẹo:** Các image đã publish không có hỗ trợ OpenTelemetry, Tailscale và Redis. Hãy build local với `ENABLE_OTEL=true`, `ENABLE_TSNET=true`, hoặc `ENABLE_REDIS=true` — các overlay tương ứng tự đặt những giá trị này khi bạn truyền `--build`.
 
 Ví dụ pull image:
 
 ```bash
-# Bản tối giản mới nhất
+# Dashboard + Python
 docker pull digitop/goclaw:latest
 
-# Với Python runtime
-docker pull digitop/goclaw:python
+# Chỉ API
+docker pull digitop/goclaw:base
 
 # Full runtime (Node + Python + tất cả deps)
 docker pull digitop/goclaw:full
-
-# Với OTel tracing
-docker pull ghcr.io/nextlevelbuilder/goclaw:otel
 ```
 
 ---
@@ -454,7 +464,7 @@ docker pull ghcr.io/nextlevelbuilder/goclaw:otel
 | Dashboard trả về 502 | Service `goclaw` chưa healthy | Kiểm tra `docker compose logs goclaw`; dashboard phụ thuộc vào goclaw |
 | OTel traces không hiện trong Jaeger | Binary build thiếu `ENABLE_OTEL=true` | Thêm flag `--build` khi dùng otel overlay; nó sẽ rebuild với build arg |
 | Port 5432 đã bị chiếm | Postgres local đang chạy | Đặt `POSTGRES_PORT=5433` trong `.env` |
-| `database schema is outdated` | Migration chưa chạy sau khi update | Thêm `GOCLAW_AUTO_UPGRADE=true` vào **file** `.env` (không dùng prefix trước command — compose đọc từ `env_file`), hoặc chạy upgrade overlay trước khi start |
+| `database schema is outdated` | Bước upgrade chạy khi container khởi động bị lỗi | Kiểm tra bước `Running database upgrade...` trong `docker compose logs goclaw`, sửa nguyên nhân, rồi restart hoặc chạy upgrade overlay |
 | `network goclaw-net … incorrect label` | Docker network `goclaw-net` đã tồn tại với label xung đột | Chạy `docker network rm goclaw-net` rồi thử lại — Compose tự tạo network `goclaw-net` |
 
 ---
