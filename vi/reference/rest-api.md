@@ -8,7 +8,7 @@
 
 > **Cần index đầy đủ?** Xem [Danh mục Endpoint API](api-endpoints-catalog.md) — danh sách auto-gen của toàn bộ REST endpoint.
 
-HTTP API của GoClaw được serve trên cùng port với WebSocket gateway. Tất cả endpoint đều yêu cầu `Bearer` token trong header `Authorization` khớp với `GOCLAW_GATEWAY_TOKEN`.
+HTTP API của GoClaw được serve trên cùng port với WebSocket gateway. Trừ một số endpoint công khai (`/health`, `/v1/edition`, `/v1/openapi.json`, `/docs`) và các webhook receiver, request cần có `Bearer` token trong header `Authorization`: gateway token (`GOCLAW_GATEWAY_TOKEN`) hoặc một [API key](/api-keys-rbac).
 
 Tài liệu tương tác: `/docs` (Swagger UI) · spec thô: `/v1/openapi.json`
 
@@ -24,6 +24,8 @@ Authorization: Bearer YOUR_GATEWAY_TOKEN
 X-GoClaw-User-Id: user123
 ```
 
+Một số endpoint bên dưới yêu cầu **system owner**. Để gọi chúng, hãy dùng gateway token và gửi một user ID nằm trong `gateway.owner_ids` qua header `X-GoClaw-User-Id`. Xem [API Keys & RBAC](/api-keys-rbac#tổng-quan).
+
 ### Header phổ biến
 
 | Header | Mục đích |
@@ -33,7 +35,6 @@ X-GoClaw-User-Id: user123
 | `X-GoClaw-Agent-Id` | Agent identifier cho scoped operation |
 | `X-GoClaw-Tenant-Id` | Tenant scope — UUID hoặc slug |
 | `Accept-Language` | Locale (`en`, `vi`, `zh`) cho i18n error message |
-| `X-GoClaw-No-Image-Gen` | (tùy chọn) Gửi để opt-out native image generation cho request đó. Bypass cả provider capability lẫn agent flag tri-level gate. Áp dụng cho chat endpoints. |
 
 **Kiểm tra input:** Tất cả string input được sanitize — ký tự đặc biệt SQL được escape trong ILIKE query, request body giới hạn 1 MB, tên agent/provider/tool được kiểm tra theo allowlist pattern (`[a-zA-Z0-9_-]`).
 
@@ -41,13 +42,14 @@ X-GoClaw-User-Id: user123
 
 ## Chat Completions
 
-API chat tương thích OpenAI để truy cập agent theo chương trình.
+API chat tương thích OpenAI để truy cập agent theo chương trình. Chỉ message `user` cuối cùng trong `messages` được chuyển tới agent; system message và các lượt trước đó trong request bị bỏ qua. Lịch sử hội thoại được lấy từ session của agent.
 
 ### `POST /v1/chat/completions`
 
 ```bash
 curl -X POST http://localhost:18790/v1/chat/completions \
   -H "Authorization: Bearer TOKEN" \
+  -H "X-GoClaw-User-Id: user123" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "goclaw:agent-id-or-key",
@@ -71,9 +73,9 @@ curl -X POST http://localhost:18790/v1/chat/completions \
 }
 ```
 
-Đặt `"stream": true` để nhận SSE chunk kết thúc bằng `data: [DONE]`.
+Đặt `"stream": true` để nhận SSE chunk kết thúc bằng `data: [DONE]`. Toàn bộ câu trả lời được gửi trong một content chunk sau khi run kết thúc, không phải từng token.
 
-`X-GoClaw-User-Id` cũng quyết định session identity của Chat Completions. Các request được resolve về cùng user ID và agent sẽ dùng lại một session ổn định, nhờ đó giữ context hội thoại giữa các lần gọi. Nếu không resolve được user identity (ví dụ không có header và API key cũng không bind owner), GoClaw tạo session key ngẫu nhiên theo từng run, nên call là stateless. Deployment managed có thể bắt buộc user identity thay vì cho phép fallback này.
+`X-GoClaw-User-Id` cũng quyết định session identity của Chat Completions. Các request được resolve về cùng user ID và agent sẽ dùng lại một session ổn định, nhờ đó giữ context hội thoại giữa các lần gọi. Nếu không resolve được user identity (không có header và API key cũng không bind owner), request bị từ chối với `400`.
 
 ---
 
@@ -81,7 +83,11 @@ curl -X POST http://localhost:18790/v1/chat/completions \
 
 ### `POST /v1/responses`
 
-Protocol dựa trên response thay thế (tương thích OpenAI Responses API). Nhận cùng auth và trả về response object có cấu trúc.
+Protocol dựa trên response thay thế. Nhận cùng auth và trả về response object có cấu trúc. Đây không phải là bản thay thế trực tiếp cho OpenAI Responses API:
+
+- Body nhận `model`, `messages` (bắt buộc; không có field `input`), và `stream`. Chỉ message `user` cuối cùng được chuyển tới agent.
+- Với `"stream": true`, endpoint phát các SSE event riêng của GoClaw: `response.started`, một `response.delta` chứa toàn bộ câu trả lời, rồi `response.done`.
+- Mỗi lần gọi bắt đầu một session mới.
 
 ---
 
@@ -203,7 +209,7 @@ curl -X POST http://localhost:18790/v1/agents \
   -d '{
     "agent_key": "researcher",
     "display_name": "Research Assistant",
-    "agent_type": "open",
+    "agent_type": "predefined",
     "provider": "anthropic",
     "model": "claude-sonnet-4-5-20250929",
     "context_window": 200000,
@@ -211,6 +217,8 @@ curl -X POST http://localhost:18790/v1/agents \
     "workspace": "~/.goclaw/workspace-researcher"
   }'
 ```
+
+Agent mới luôn là `predefined`: gửi `"agent_type": "open"` cũng tạo ra agent `predefined`.
 
 ### `GET /v1/agents/{id}`
 
@@ -226,7 +234,13 @@ Xóa agent.
 
 ### `POST /v1/agents/{id}/regenerate`
 
-Tạo lại context file của agent từ template.
+Tạo lại context file của agent bằng LLM. Body phải chứa `prompt`, mô tả thay đổi bạn muốn:
+
+```json
+{ "prompt": "Make the tone more formal" }
+```
+
+Trả về `202 Accepted` với `{"ok": "true", "status": "summoning"}` trong khi công việc chạy nền. Thiếu `prompt` trả về `400`.
 
 ### `POST /v1/agents/{id}/resummon`
 
@@ -267,12 +281,12 @@ JSON không hợp lệ, `workspace` rỗng, hoặc path chứa `..` trả về `
 | Method | Path | Mô tả |
 |--------|------|-------|
 | `GET` | `/v1/agents/{id}/instances` | Liệt kê user instance |
-| `GET` | `/v1/agents/{id}/instances/{userID}/files` | Liệt kê context file của user |
-| `PUT` | `/v1/agents/{id}/instances/{userID}/files/{fileName}` | Cập nhật user file (admin) |
+| `GET` | `/v1/agents/{id}/instances/{userID}/files` | Liệt kê context file của user, bao gồm cả nội dung |
+| `PUT` | `/v1/agents/{id}/instances/{userID}/files/{fileName}` | Cập nhật `USER.md` của user (admin). Mọi tên file khác trả về `400` |
 | `PATCH` | `/v1/agents/{id}/instances/{userID}/metadata` | Cập nhật instance metadata |
 | `GET` | `/v1/agents/{id}/system-prompt-preview` | Xem trước system prompt đã render (admin) |
 
-> Để đọc nội dung file, hãy liệt kê file qua `GET /v1/agents/{id}/instances/{userID}/files` rồi truy xuất qua API [Vault](#knowledge-vault) hoặc [Storage](#storage). Không có endpoint GET đơn lẻ cho instance file.
+> Để đọc nội dung file, hãy gọi `GET /v1/agents/{id}/instances/{userID}/files`: mỗi mục trong `files` có kèm `content`. Không có endpoint GET đơn lẻ cho instance file.
 
 ### Export / Import Agent
 
@@ -287,11 +301,13 @@ Xuất và nhập cấu hình + dữ liệu agent dưới dạng archive tar.gz.
 | `POST` | `/v1/agents/import/preview` | Parse archive và trả manifest mà không import |
 | `POST` | `/v1/agents/{id}/import` | **Merge** dữ liệu archive vào agent hiện có |
 
+Import và import preview yêu cầu **system owner**. Merge import yêu cầu owner của agent hoặc system owner.
+
 **Query params cho export:**
 
 | Param | Kiểu | Mô tả |
 |-------|------|-------|
-| `sections` | string | Danh sách section cách nhau bởi dấu phẩy. Mặc định: `config,context_files`. Có thể chọn: `config`, `context_files`, `memory`, `knowledge_graph`, `cron`, `user_profiles`, `user_overrides`, `workspace` |
+| `sections` | string | Danh sách section cách nhau bởi dấu phẩy. Mặc định: `config,context_files`. Có thể chọn: `config`, `context_files`, `memory`, `knowledge_graph`, `cron`, `user_profiles`, `user_overrides`, `workspace`, `team`, `episodic`, `evolution`, `vault` |
 | `stream` | `bool` | Khi `true`, trả SSE progress rồi event `complete` kèm `download_url` |
 
 **Import query params (`POST /v1/agents/import`):**
@@ -452,7 +468,7 @@ curl -X POST http://localhost:18790/v1/providers \
   }'
 ```
 
-**Loại được hỗ trợ:** `anthropic_native`, `openai_compat`, `chatgpt_oauth`, `gemini_native`, `dashscope`, `bailian`, `minimax`, `claude_cli`, `acp`
+**Loại được hỗ trợ:** `anthropic_native`, `openai_compat`, `chatgpt_oauth`, `gemini_native`, `openrouter`, `groq`, `deepseek`, `mistral`, `xai`, `minimax_native`, `cohere`, `perplexity`, `dashscope`, `bailian`, `claude_cli`, `yescale`, `zai`, `zai_coding`, `ollama`, `ollama_cloud`, `acp`, `novita`, `byteplus`, `byteplus_coding`, `vertex`, `kimi_coding`. Mọi giá trị khác trả về `400`.
 
 ### `GET /v1/providers/{id}`
 
@@ -474,7 +490,7 @@ Liệt kê model có sẵn từ provider (proxy đến upstream API).
 
 Xác minh kết nối provider hoặc một model cụ thể. Request body là tùy chọn (`requestBody.required: false`).
 
-**Ping mode** — bỏ qua body (hoặc gửi `{}`). Trả về `{"valid": true}` nếu provider đã được đăng ký và có thể kết nối. Tương đương kiểm tra `/healthz`; không thực hiện LLM call.
+**Ping mode** — bỏ qua body (hoặc gửi `{}`). Trả về `{"valid": true}` nếu provider đã được đăng ký trong gateway. Không có network call nào được thực hiện, nên URL hoặc API key sai sẽ không bị phát hiện; hãy truyền `model` để kiểm tra kết nối.
 
 ```bash
 curl -X POST http://localhost:18790/v1/providers/{id}/verify \
@@ -518,7 +534,7 @@ Request body là tùy chọn. Gửi `{"verify": true}` sẽ bị từ chối v�
 }
 ```
 
-`status` là `reconnected` (đã đăng ký lại in-memory), `not_registered` (đang bật nhưng đăng ký thất bại), hoặc `disabled` (provider bị tắt). Một event `cache_invalidate` được phát ra để các agent đang kết nối cập nhật thay đổi.
+`status` là `reconnected` (đã đăng ký lại in-memory), `not_registered` (đang bật nhưng đăng ký thất bại), hoặc `disabled` (provider bị tắt). Một event `cache.invalidate` được phát ra để các agent đang kết nối cập nhật thay đổi.
 
 ### `GET /v1/providers/{id}/codex-pool-activity`
 
@@ -542,7 +558,7 @@ Liệt kê tất cả skills.
 
 ### `POST /v1/skills/upload`
 
-Upload skill dưới dạng file `.zip` (tối đa 20 MB).
+Upload skill dưới dạng file `.zip`. Giới hạn kích thước mặc định là 20 MB; đặt `skills.max_upload_size_mb` để thay đổi (1–500).
 
 ```bash
 curl -X POST http://localhost:18790/v1/skills/upload \
@@ -670,32 +686,32 @@ Skill có thể thu thập metric sử dụng và tự đề xuất cải tiến
 
 ### Kiểm soát truy cập & Grant của Skill (batch)
 
-Đọc và quản lý ai có thể dùng một skill. Các route số nhiều `grants/agents` và `grants/users` nhận tập **batch**; các route số ít đã mô tả ở [Skill Grants](#skill-grants) vẫn dùng được cho grant đơn lẻ. Tất cả route yêu cầu **vai trò admin**.
+Đọc và quản lý ai có thể dùng một skill. Các route số nhiều `grants/agents` và `grants/users` là alias của các route số ít đã mô tả ở [Skill Grants](#skill-grants). Mỗi `POST` cấp quyền cho một agent hoặc một user. Tất cả route yêu cầu **vai trò admin**.
 
 | Method | Path | Mô tả |
 |--------|------|-------|
 | `GET` | `/v1/skills/{id}/access` | Đọc cấu hình access (visibility + agent/user grants) |
 | `PATCH` | `/v1/skills/{id}/access` | Cập nhật cấu hình access (ví dụ `visibility`) |
-| `GET` | `/v1/skills/{id}/access/effective` | Access hiệu lực cho skill này |
-| `GET` | `/v1/skills/access/effective` | Access hiệu lực trên tất cả skill |
-| `GET` | `/v1/skills/{id}/grants/agents` | Liệt kê agent grant (chế độ batch) |
-| `POST` | `/v1/skills/{id}/grants/agents` | Batch-set agent grant (`agent_id`, tùy chọn `version`/`pinned_version`, `can_manage`) |
+| `GET` | `/v1/skills/{id}/access/effective` | Access hiệu lực tới skill này cho `?agent_id=` (UUID, bắt buộc) và `?user_id=` |
+| `GET` | `/v1/skills/access/effective` | Access hiệu lực trên tất cả skill cho `?agent_id=` (UUID, bắt buộc) và `?user_id=` |
+| `GET` | `/v1/skills/{id}/grants/agents` | Liệt kê agent grant |
+| `POST` | `/v1/skills/{id}/grants/agents` | Cấp quyền cho một agent (`agent_id`, tùy chọn `version`/`pinned_version`, `can_manage`) |
 | `DELETE` | `/v1/skills/{id}/grants/agents/{agentID}` | Xóa một agent grant |
-| `GET` | `/v1/skills/{id}/grants/users` | Liệt kê user grant (chế độ batch) |
-| `POST` | `/v1/skills/{id}/grants/users` | Batch-set user grant (`user_id`) |
+| `GET` | `/v1/skills/{id}/grants/users` | Liệt kê user grant |
+| `POST` | `/v1/skills/{id}/grants/users` | Cấp quyền cho một user (`user_id`) |
 | `DELETE` | `/v1/skills/{id}/grants/users/{userID}` | Xóa một user grant |
 
 **Response access-hiệu-lực** bao gồm `accessible`, `reason`, `can_manage`, và tùy chọn `pinned_version` cho mỗi skill.
 
 ### Skill Dependencies
 
-Kiểm tra và giải quyết runtime dependency của một skill. Yêu cầu **vai trò admin**.
+Kiểm tra và giải quyết runtime dependency của một skill. Yêu cầu **vai trò admin** trong **master scope**; admin của tenant khác nhận `403`.
 
 | Method | Path | Mô tả |
 |--------|------|-------|
 | `GET` | `/v1/skills/{id}/dependencies` | Liệt kê dependency của skill và trạng thái của chúng |
-| `POST` | `/v1/skills/{id}/dependencies/scan` | Quét lại các dependency khai báo và làm mới trạng thái |
-| `POST` | `/v1/skills/{id}/dependencies/check` | Kiểm tra xem dependency đã được thỏa mãn chưa |
+| `POST` | `/v1/skills/{id}/dependencies/scan` | Trạng thái chỉ đọc giống route `GET` |
+| `POST` | `/v1/skills/{id}/dependencies/check` | Trạng thái chỉ đọc giống route `GET` |
 | `POST` | `/v1/skills/{id}/dependencies/install` | Cài đặt dependency còn thiếu cho skill |
 
 ---
@@ -730,7 +746,7 @@ POST /v1/tools/invoke
 | `GET` | `/v1/tools/builtin` | Liệt kê tất cả built-in tool |
 | `GET` | `/v1/tools/builtin/{name}` | Lấy định nghĩa tool |
 | `GET` | `/v1/tools/builtin/{name}/tenant-config` | Lấy cấu hình theo tenant của built-in tool |
-| `PUT` | `/v1/tools/builtin/{name}` | Cập nhật enabled/settings |
+| `PUT` | `/v1/tools/builtin/{name}` | Cập nhật enabled/settings cho toàn gateway (admin, master scope). Các tenant khác dùng route `tenant-config` |
 | `PUT` | `/v1/tools/builtin/{name}/tenant-config` | Đặt cấu hình ghi đè theo tenant (admin) |
 | `DELETE` | `/v1/tools/builtin/{name}/tenant-config` | Xóa cấu hình ghi đè theo tenant (admin) |
 
@@ -754,7 +770,7 @@ Vector memory per-agent sử dụng pgvector.
 | `POST` | `/v1/agents/{agentID}/memory/index-all` | Index tất cả document |
 | `POST` | `/v1/agents/{agentID}/memory/search` | Semantic search |
 
-Query param tùy chọn `?user_id=` để scope theo user.
+Để scope theo user, truyền `user_id`. `GET` và `DELETE` đọc giá trị này từ query string (`?user_id=`). `PUT`, `index`, `index-all`, và `search` đọc từ JSON body và bỏ qua query param.
 
 ---
 
@@ -770,7 +786,9 @@ Theo dõi metric sử dụng tool và nhận gợi ý cải thiện tự động
 |--------|------|-------|
 | `GET` | `/v1/agents/{agentID}/evolution/metrics` | Liệt kê metric evolution thô hoặc tổng hợp |
 | `GET` | `/v1/agents/{agentID}/evolution/suggestions` | Liệt kê gợi ý evolution |
-| `PATCH` | `/v1/agents/{agentID}/evolution/suggestions/{suggestionID}` | Cập nhật trạng thái gợi ý (`pending` → `approved`/`rejected`/`rolled_back`) |
+| `PATCH` | `/v1/agents/{agentID}/evolution/suggestions/{suggestionID}` | Cập nhật trạng thái gợi ý (`pending` → `approved`/`rejected`/`rolled_back`). Xem ghi chú về việc duyệt bên dưới |
+
+> **Duyệt sẽ áp dụng thay đổi ngay lập tức.** Tùy loại gợi ý, thao tác này tạo một skill, thay đổi ngưỡng retrieval của agent, hoặc tắt một tool cho toàn bộ tenant. Trạng thái cuối cùng của gợi ý khi đó là `applied`.
 
 **Query params của `GET .../evolution/metrics`:** `type` (lọc: `tool`/`retrieval`/`feedback`), `aggregate` (boolean), `since` (ISO 8601), `limit`
 
@@ -803,7 +821,7 @@ Lưu trữ tài liệu bền vững với embedding vector và liên kết đồ
 | `GET` | `/v1/vault/documents/{docID}` | Lấy một vault document cross-agent theo ID |
 | `GET` | `/v1/vault/documents/{docID}/links` | Lấy outlink, backlink và tên document đích |
 | `GET` | `/v1/vault/tree` | Cấu trúc cây phân cấp của vault document |
-| `GET` | `/v1/vault/graph` | Dữ liệu đồ thị vault để trực quan hóa (cross-tenant, giới hạn 2000 node) |
+| `GET` | `/v1/vault/graph` | Dữ liệu đồ thị vault để trực quan hóa cho tenant hiện tại (`limit` mặc định 2000 node, tối đa 10000) |
 | `POST` | `/v1/vault/enrichment/stop` | Dừng enrichment worker cho agent hiện tại |
 | `GET` | `/v1/agents/{agentID}/vault/documents` | Liệt kê tài liệu của agent |
 | `GET` | `/v1/agents/{agentID}/vault/documents/{docID}` | Lấy một tài liệu (nội dung đầy đủ) |
@@ -846,7 +864,7 @@ Response document object có thêm field `chat_id` (nullable string, thêm trong
 
 `outlinks` chứa đầy đủ link record. `backlinks` chứa metadata của document nguồn (`from_doc_id`, `context`, `title`, `path`, và `team_id` tùy chọn). `doc_names` map ID document đích của từng outlink sang title, fallback về basename của path. Khi không có kết quả, API trả mảng rỗng; backlink của caller không phải owner được lọc theo team boundary của document đích.
 
-**Body tìm kiếm:** `{ "query": "...", "scope": "team", "doc_types": ["guide"], "max_results": 10 }`
+**Body tìm kiếm:** `{ "query": "...", "scope": "team", "doc_types": ["note"], "max_results": 10 }`. Các loại document gồm `context`, `memory`, `note`, `skill`, `episodic`, và `media`.
 
 ---
 
@@ -871,7 +889,7 @@ Các cờ tính năng theo từng agent kiểm soát các hệ thống con v3.
 | `GET` | `/v1/agents/{agentID}/v3-flags` | Lấy tất cả v3 flag của agent |
 | `PATCH` | `/v1/agents/{agentID}/v3-flags` | Cập nhật flag (chấp nhận partial update) |
 
-**Các flag:** `evolution_enabled`, `episodic_enabled`, `vault_enabled`, `orchestration_enabled`, `skill_evolve`, `self_evolve`
+**Các flag:** `self_evolution_metrics`, `self_evolution_suggestions`. Các key `v3_pipeline_enabled`, `v3_memory_enabled`, và `v3_retrieval_enabled` vẫn được chấp nhận nhưng đã deprecated: các hệ thống con đó luôn bật. Mọi key khác trả về `400`.
 
 ---
 
@@ -885,7 +903,7 @@ Các cờ tính năng theo từng agent kiểm soát các hệ thống con v3.
 | `GET` | `/v1/agents/{agentID}/kg/entities/{entityID}` | Lấy entity kèm relation |
 | `POST` | `/v1/agents/{agentID}/kg/entities` | Upsert entity |
 | `DELETE` | `/v1/agents/{agentID}/kg/entities/{entityID}` | Xóa entity |
-| `POST` | `/v1/agents/{agentID}/kg/traverse` | Duyệt đồ thị (tối đa độ sâu 3) |
+| `POST` | `/v1/agents/{agentID}/kg/traverse` | Duyệt đồ thị từ `entity_id` (`max_depth` mặc định 2, tối đa 5) |
 | `POST` | `/v1/agents/{agentID}/kg/extract` | Trích xuất entity bằng LLM |
 | `GET` | `/v1/agents/{agentID}/kg/stats` | Thống kê knowledge graph |
 | `GET` | `/v1/agents/{agentID}/kg/graph` | Toàn bộ đồ thị để trực quan hóa |
@@ -904,7 +922,7 @@ Các cờ tính năng theo từng agent kiểm soát các hệ thống con v3.
 Liệt kê LLM traces.
 
 ```bash
-curl "http://localhost:18790/v1/traces?agentId=UUID&q=timeout&min_input_tokens=1000&limit=50" \
+curl "http://localhost:18790/v1/traces?agent_id=UUID&q=timeout&min_input_tokens=1000&limit=50" \
   -H "Authorization: Bearer TOKEN"
 ```
 
@@ -912,8 +930,8 @@ curl "http://localhost:18790/v1/traces?agentId=UUID&q=timeout&min_input_tokens=1
 
 | Param | Kiểu | Mô tả |
 |-------|------|-------|
-| `agentId` | string | Lọc theo agent |
-| `userId` | string | Lọc theo user |
+| `agent_id` | UUID | Lọc theo agent |
+| `user_id` | string | Lọc theo user |
 | `status` | string | Lọc theo trạng thái |
 | `channel` | string | Lọc theo channel |
 | `q` | string | Tìm kiếm contains rộng trên các field của trace/span |
@@ -974,9 +992,11 @@ Trả về timeline archive đã lưu trữ, an toàn để hiển thị (displa
 | `GET` | `/v1/usage/summary` | Tóm tắt với so sánh kỳ trước |
 | `GET` | `/v1/usage/events/timeseries` | Time-series dựa trên event (tính từ raw usage event) |
 | `GET` | `/v1/usage/events/breakdown` | Phân tích dựa trên event theo provider/model/channel |
-| `GET` | `/v1/usage/events/summary` | Tóm tắt dựa trên event với so sánh kỳ trước |
+| `GET` | `/v1/usage/events/summary` | Tóm tắt dựa trên event cho khoảng thời gian được yêu cầu |
 
-**Query param:** `from`, `to` (RFC 3339), `agent_id`, `provider`, `model`, `channel`, `group_by`
+**Query param:** `from`, `to` (RFC 3339), `agent_id`, `provider`, `model`, `channel`, `group_by`. `from` và `to` là bắt buộc; request thiếu chúng trả về `400`.
+
+`/v1/usage/summary` là ngoại lệ: endpoint này bỏ qua `from` và `to`, và nhận `period` thay thế (mặc định `24h`, hoặc `today`, `7d`, `30d`).
 
 > Các biến thể `/v1/usage/events/*` tính cùng các shape từ kho raw usage-event thay vì snapshot đã tính sẵn — hữu ích cho số liệu chính xác, cập nhật đến từng event.
 
@@ -1076,7 +1096,7 @@ curl -X PUT http://localhost:18790/v1/model-pricing/overrides \
 
 ## Browser Cookie Sync
 
-Lưu các cookie trình duyệt được chọn để session browser phía server (ví dụ browser tool) tái sử dụng trạng thái đã đăng nhập. Mọi endpoint yêu cầu **operator role**. Cookie được giới hạn theo tenant + user (+ agent tùy chọn) và mã hóa khi lưu — phải đặt `GOCLAW_ENCRYPTION_KEY`, nếu không sync trả về `503`.
+Lưu các cookie trình duyệt được chọn để session browser phía server (ví dụ browser tool) tái sử dụng trạng thái đã đăng nhập. Mọi endpoint yêu cầu **operator role**. Cookie được giới hạn theo tenant + user + agent và mã hóa khi lưu — phải đặt `GOCLAW_ENCRYPTION_KEY`, nếu không sync trả về `503`.
 
 | Method | Path | Mô tả |
 |--------|------|-------|
@@ -1111,7 +1131,7 @@ curl -X POST http://localhost:18790/v1/browser/cookies/sync \
 
 | Field | Kiểu | Mô tả |
 |-------|------|-------|
-| `agent_id` | string | Scope agent tùy chọn (alias: `agent`) |
+| `agent_id` | string | Bắt buộc. Scope agent (alias: `agent`) |
 | `source` | string | Nhãn nguồn (mặc định `chrome-extension`) |
 | `cookies` | array | Danh sách cookie. Bắt buộc, không rỗng, tối đa 200 |
 
@@ -1121,11 +1141,11 @@ curl -X POST http://localhost:18790/v1/browser/cookies/sync \
 
 ### `GET /v1/browser/cookies`
 
-Chỉ trả về **metadata** cookie — giá trị không bao giờ được phơi bày. Query filter tùy chọn: `agent_id`, `domain`, `name`, `path`. Response `{ "items": [ { "domain", "name", "path", "secure", "httpOnly", "sameSite", "expiresAt", "source", "updatedAt" } ] }`.
+Chỉ trả về **metadata** cookie — giá trị không bao giờ được phơi bày. Query param `agent_id` là bắt buộc (thiếu sẽ trả về `400`). Query filter tùy chọn: `domain`, `name`, `path`. Response `{ "items": [ { "domain", "name", "path", "secure", "httpOnly", "sameSite", "expiresAt", "source", "updatedAt" } ] }`.
 
 ### `DELETE /v1/browser/cookies`
 
-Xóa cookie trong scope hiện tại. Cùng các filter tùy chọn như endpoint list. Response `{ "deleted": N }`.
+Xóa cookie trong scope hiện tại. Cùng các query param như endpoint list, bao gồm `agent_id` bắt buộc. Response `{ "deleted": N }`.
 
 ---
 
@@ -1164,7 +1184,7 @@ Cập nhật MCP server. Các field có thể cập nhật:
 
 | Field | Type | Mô tả |
 |-------|------|-------|
-| `name` | string | Tên hiển thị server |
+| `name` | string | Tên server. Chỉ gồm chữ thường, chữ số và gạch nối (nếu không sẽ trả về `400`) |
 | `transport` | string | `"stdio"`, `"sse"`, `"streamable-http"` |
 | `command` | string | Lệnh chạy (stdio) |
 | `args` | string[] | Tham số lệnh |
@@ -1175,9 +1195,9 @@ Cập nhật MCP server. Các field có thể cập nhật:
 | `enabled` | boolean | Bật/tắt |
 | `tool_prefix` | string | Tiền tố cho tên tool |
 | `timeout_sec` | integer | Timeout request (giây) |
-| `agent_id` | string | Gắn với agent cụ thể |
-| `config` | object | Cấu hình bổ sung |
 | `settings` | object | Cài đặt server |
+
+Để cấp cho agent quyền truy cập server, hãy dùng agent grant thay vì một field của server.
 
 ### `DELETE /v1/mcp/servers/{id}`
 
@@ -1308,7 +1328,7 @@ curl -X POST http://localhost:18790/v1/channels/instances \
   }'
 ```
 
-**Channel được hỗ trợ:** `telegram`, `discord`, `slack`, `whatsapp`, `zalo_oa`, `zalo_personal`, `feishu`
+**Channel được hỗ trợ:** `telegram`, `discord`, `slack`, `whatsapp`, `zalo_oa`, `zalo_personal`, `feishu`, `facebook`, `pancake`, `bitrix24`
 
 ### `GET /v1/channels/instances/{id}`
 
@@ -1325,11 +1345,7 @@ Cập nhật channel instance. Các field có thể cập nhật:
 | `agent_id` | string | UUID agent gắn kết |
 | `enabled` | boolean | Bật/tắt |
 | `display_name` | string | Tên hiển thị |
-| `group_policy` | string | Chính sách tin nhắn nhóm |
-| `allow_from` | string[] | Danh sách sender ID được phép |
-| `metadata` | object | Metadata tùy chỉnh |
-| `webhook_secret` | string | Secret xác minh webhook |
-| `config` | object | Cấu hình bổ sung |
+| `config` | object | Cài đặt riêng theo channel, như `group_policy` và `allow_from` |
 
 ### `DELETE /v1/channels/instances/{id}`
 
@@ -1345,7 +1361,7 @@ Xóa channel instance.
 | `POST` | `/v1/channels/instances/{id}/writers` | Thêm writer |
 | `DELETE` | `/v1/channels/instances/{id}/writers/{userId}` | Xóa writer |
 
-**`POST .../writers/test`** — kiểm tra thử quyền writer trước khi lưu. Body `{ "group_id": "...", "user_id": "..." }` (cả hai bắt buộc). Luôn trả về `200` kèm kết quả đánh giá:
+**`POST .../writers/test`** — kiểm tra thử quyền writer trước khi lưu. Body `{ "group_id": "...", "user_id": "..." }` (cả hai bắt buộc). `group_id` có dạng `group:<tên channel instance>:<chatId>`; mọi dạng khác, hoặc tên của instance khác, cho kết quả `invalid_group`. Luôn trả về `200` kèm kết quả đánh giá:
 
 ```json
 {
@@ -1353,7 +1369,7 @@ Xóa channel instance.
   "reason": "writer",
   "instance_id": "uuid",
   "agent_id": "uuid",
-  "group_id": "telegram:-100123",
+  "group_id": "group:my-telegram-bot:-100123",
   "user_id": "user123",
   "writer_count": 3
 }
@@ -1379,7 +1395,7 @@ Trích xuất memory thụ động theo từng channel-instance — khai thác h
 
 ### Context Capability Administration
 
-Quản lý quyền truy cập tool theo từng context (theo scope) cho một channel instance. Một context được định danh bằng `{scopeType}/{scopeKey}` (ví dụ một group hoặc DM). Các route grant/credential yêu cầu **vai trò admin**; các thao tác đọc list/capabilities cho phép viewer truy cập.
+Quản lý quyền truy cập tool theo từng context (theo scope) cho một channel instance. Một context được định danh bằng `{scopeType}/{scopeKey}` (ví dụ một group hoặc DM). Các route grant/credential yêu cầu **vai trò admin** cùng quyền tenant-admin (system owner, hoặc user ID có vai trò `owner` hay `admin` trong tenant); các thao tác đọc list/capabilities cho phép viewer truy cập.
 
 | Method | Path | Mô tả |
 |--------|------|-------|
@@ -1406,7 +1422,7 @@ Quản lý quyền truy cập tool theo từng context (theo scope) cho một ch
 | Method | Path | Mô tả |
 |--------|------|-------|
 | `GET` | `/v1/contacts` | Liệt kê contact (có phân trang) |
-| `GET` | `/v1/contacts/resolve` | Resolve contact theo ID (query string `ids=` lặp lại; tối đa 100) |
+| `GET` | `/v1/contacts/resolve` | Resolve contact theo sender ID (một giá trị `ids=` phân cách bằng dấu phẩy, ví dụ `?ids=123,456`; tối đa 100) |
 | `POST` | `/v1/contacts/merge` | Gộp các contact trùng lặp |
 | `POST` | `/v1/contacts/unmerge` | Tách các contact đã gộp |
 | `GET` | `/v1/contacts/merged/{tenantUserId}` | Liệt kê contact đã gộp của tenant user |
@@ -1505,11 +1521,13 @@ Endpoint tải xuống dùng chung (dùng chung với token export agent):
 | `DELETE` | `/v1/pending-messages` | Xóa message group |
 | `POST` | `/v1/pending-messages/compact` | Tóm tắt bằng LLM (async, 202) |
 
+> **Mất dữ liệu:** nếu không có LLM provider nào dùng được, `compact` sẽ **xóa toàn bộ message group** thay vì tóm tắt, và trả về `200` với `{"status": "ok", "method": "deleted"}`.
+
 ---
 
 ## Secure CLI Credentials
 
-Yêu cầu **admin role** (full gateway token hoặc gateway token rỗng ở chế độ dev/single-user).
+Yêu cầu **admin role** (gateway token, API key có `operator.admin`, hoặc không cần token ở chế độ local/dev; xem [Tương thích ngược](/api-keys-rbac#tương-thích-ngược)).
 
 | Method | Path | Mô tả |
 |--------|------|-------|
@@ -1519,7 +1537,7 @@ Yêu cầu **admin role** (full gateway token hoặc gateway token rỗng ở ch
 | `PUT` | `/v1/cli-credentials/{id}` | Cập nhật credential |
 | `DELETE` | `/v1/cli-credentials/{id}` | Xóa credential |
 | `GET` | `/v1/cli-credentials/presets` | Lấy preset credential template |
-| `POST` | `/v1/cli-credentials/{id}/test` | Test kết nối credential (dry-run) |
+| `POST` | `/v1/cli-credentials/{id}/test` | Kiểm tra lệnh theo các deny pattern của credential. Body: `{"test_commands": ["gh repo list"]}`; mỗi kết quả có `command`, `allowed`, và `matched_deny`. Không chạy lệnh nào và không test credential |
 | `POST` | `/v1/cli-credentials/check-binary` | Xác thực đường dẫn binary cho CLI credential |
 
 ### Per-User CLI Credentials
@@ -1544,7 +1562,7 @@ Lưu trữ credential theo từng agent cho một CLI config — lưu các giá 
 
 ### CLI Credential Agent Grants
 
-Per-agent binary grants — kiểm soát agent nào được phép dùng một CLI credential binary cụ thể, với các giới hạn tùy chọn về đối số, verbose output, và timeout. Yêu cầu **admin role**.
+Per-agent binary grants — kiểm soát agent nào được phép dùng một CLI credential binary cụ thể, với các giới hạn tùy chọn về đối số, verbose output, và timeout. Yêu cầu **admin role** cùng quyền tenant-admin (system owner, hoặc user ID có vai trò `owner` hay `admin` trong tenant).
 
 | Method | Path | Mô tả |
 |--------|------|-------|
@@ -1569,15 +1587,15 @@ Per-agent binary grants — kiểm soát agent nào được phép dùng một C
 
 **Response khi tạo** (`201 Created`): đối tượng grant vừa tạo (không có giá trị env plaintext — chỉ trả `env_keys` + `env_set`).
 
-> **`env:reveal`** trả về plaintext đã giải mã cho env vars của grant. Endpoint bị rate-limit theo credential (cấu hình RPM + burst) và được ghi log. Yêu cầu đặt `GOCLAW_ENCRYPTION_KEY`; nếu không có thì grant lưu env chưa mã hóa trên disk chỉ khi cấu hình tường minh.
+> **`env:reveal`** trả về plaintext đã giải mã cho env vars của grant. Endpoint được ghi audit log và bị rate-limit theo user gọi (10 request mỗi phút, burst 3; không cấu hình được). Endpoint luôn trả về `403` trong master tenant scope, nên không dùng được trên bản cài single-tenant. Env var của grant yêu cầu `GOCLAW_ENCRYPTION_KEY`: nếu thiếu, cả lưu lẫn đọc đều thất bại.
 
-Thay đổi grant sẽ phát sự kiện `cache_invalidate` trên message bus để các agent đang kết nối cập nhật ngay lập tức.
+Thay đổi grant sẽ phát sự kiện `cache.invalidate` trên message bus để các agent đang kết nối cập nhật ngay lập tức.
 
 ---
 
 ## Text-to-Speech (TTS)
 
-Tổng hợp giọng nói và cấu hình TTS per-tenant. Các endpoint synthesis/test yêu cầu `RoleOperator`; endpoint config yêu cầu `RoleAdmin`.
+Tổng hợp giọng nói và cấu hình TTS per-tenant. Các endpoint synthesis/test yêu cầu `RoleOperator`; endpoint config yêu cầu `RoleAdmin` cùng quyền tenant-admin (system owner, hoặc user ID có vai trò `owner` hay `admin` trong tenant).
 
 ### `POST /v1/tts/synthesize`
 
@@ -1632,7 +1650,7 @@ Kiểm tra kết nối đến TTS provider bằng credentials cung cấp (không
 | `model_id` | string | ID model. Tùy chọn. |
 | `group_id` | string | Group ID của MiniMax. Bắt buộc với `minimax`. |
 | `rate` | string | Tốc độ giọng đọc (chỉ Edge TTS). Tùy chọn. |
-| `timeout_ms` | integer | Timeout yêu cầu tính bằng ms. Tùy chọn (mặc định: 10 000). |
+| `timeout_ms` | integer | Timeout yêu cầu tính bằng ms. Tùy chọn (mặc định: `tts.timeout_ms` của tenant, nếu không có thì 120 000). |
 | `params` | object | Blob params riêng theo provider. Tùy chọn. |
 
 **Response:**
@@ -1662,7 +1680,7 @@ Trả về catalog metadata tĩnh cho tất cả TTS provider — độc lập v
       "provider": "openai",
       "models": ["tts-1", "tts-1-hd"],
       "params": [
-        { "key": "speed", "type": "float", "min": 0.25, "max": 4.0, "default": 1.0 }
+        { "key": "speed", "type": "range", "label": "Speed", "min": 0.25, "max": 4.0, "default": 1.0 }
       ]
     },
     ...
@@ -1670,13 +1688,13 @@ Trả về catalog metadata tĩnh cho tất cả TTS provider — độc lập v
 }
 ```
 
-Mỗi phần tử trong `params` gồm: `key`, `type` (`string`|`float`|`int`|`bool`|`enum`), tùy chọn `min`/`max`/`default`/`enum_values`, và điều kiện `depends_on`.
+Mỗi phần tử trong `params` gồm: `key`, `label`, `type` (`range`|`number`|`integer`|`enum`|`boolean`|`string`|`text`), tùy chọn `min`/`max`/`step`/`default`, `enum` (danh sách lựa chọn `{value, label}`, cho param kiểu `enum`), và tùy chọn các điều kiện `depends_on`.
 
 **Auth:** `RoleOperator`
 
 ### `GET /v1/tts/config`
 
-Trả về cấu hình TTS của tenant hiện tại. API key được che dưới dạng `"***"`. Yêu cầu `RoleAdmin` và tenant context hợp lệ.
+Trả về cấu hình TTS của tenant hiện tại. API key được che dưới dạng `"***"`. Yêu cầu `RoleAdmin`, quyền tenant-admin, và tenant context hợp lệ.
 
 **Response:**
 
@@ -1697,7 +1715,7 @@ Trả về cấu hình TTS của tenant hiện tại. API key được che dư�
 
 ### `POST /v1/tts/config`
 
-Lưu cấu hình TTS cho tenant hiện tại. Yêu cầu `RoleAdmin`.
+Lưu cấu hình TTS cho tenant hiện tại. Yêu cầu `RoleAdmin` và quyền tenant-admin.
 
 **Request body:**
 
@@ -1719,7 +1737,7 @@ Lưu cấu hình TTS cho tenant hiện tại. Yêu cầu `RoleAdmin`.
     "api_key": "...",
     "voice_id": "Aoede",
     "model_id": "gemini-2.5-flash-preview-tts",
-    "speakers": "[{\"name\":\"Speaker1\",\"voice\":\"Aoede\"}]"
+    "speakers": "[{\"speaker\":\"Speaker1\",\"voiceId\":\"Aoede\"}]"
   }
 }
 ```
@@ -1727,13 +1745,13 @@ Lưu cấu hình TTS cho tenant hiện tại. Yêu cầu `RoleAdmin`.
 | Field | Type | Mô tả |
 |-------|------|-------|
 | `provider` | string | Slug TTS provider đang dùng. |
-| `auto` | string | Chế độ tự động: `off`, `final`, `all`. |
-| `mode` | string | Trigger tổng hợp: `final` (cuối lượt) hoặc `chunk` (streaming). |
+| `auto` | string | Khi nào reply được đọc thành tiếng: `off`, `always`, `inbound` (chỉ khi user gửi voice), hoặc `tagged` (chỉ các reply chứa `[[tts]]`). Không được validate khi lưu. |
+| `mode` | string | Reply nào đủ điều kiện: `final` (chỉ reply cuối cùng) hoặc `all` (cả tool reply và block reply). Không được validate khi lưu. |
 | `max_length` | integer | Số ký tự tối đa mỗi lần tổng hợp. |
 | `timeout_ms` | integer | Timeout yêu cầu provider tính bằng ms. |
 | `{provider}` | object | Cấu hình theo provider. `api_key: "***"` giữ nguyên key đã lưu. |
 | `{provider}.params` | object | Blob params riêng của provider (được validate theo capability schema). |
-| `gemini.speakers` | string | JSON-encoded `[]SpeakerVoice` cho chế độ multi-speaker Gemini. |
+| `gemini.speakers` | string | Danh sách object `{speaker, voiceId}` dạng JSON-encoded cho chế độ multi-speaker Gemini. |
 
 **Response:** `{ "ok": true }`
 
@@ -1753,6 +1771,8 @@ Danh sách giọng nói với cache theo tenant. Hỗ trợ ElevenLabs và MiniM
 | Param | Type | Mô tả |
 |-------|------|-------|
 | `provider` | string | Provider giọng nói: `elevenlabs` (mặc định) hoặc `minimax`. |
+
+> Cache được lưu theo tenant, không theo provider. Khi giọng nói của một provider đang được cache, request cho provider kia vẫn trả về danh sách đã cache. Để chuyển, hãy gọi `POST /v1/voices/refresh?provider=...` trước.
 
 **Response của `GET /v1/voices`:**
 
@@ -1779,6 +1799,8 @@ Liệt kê tất cả package đã cài, nhóm theo category (system, pip, npm).
 
 ### `POST /v1/packages/install`
 
+Cài đặt package. Yêu cầu **admin role** trong **master scope**; gỡ cài đặt cũng vậy.
+
 ```json
 { "package": "github-cli" }
 ```
@@ -1794,8 +1816,20 @@ Cùng format với install.
 Kiểm tra Python và Node runtime có sẵn hay không.
 
 ```json
-{ "python": true, "node": true }
+{
+  "runtimes": [
+    { "name": "python3", "available": true, "version": "Python 3.12.8" },
+    { "name": "pip3", "available": true, "version": "pip 24.3.1" },
+    { "name": "node", "available": true, "version": "v22.12.0" },
+    { "name": "npm", "available": false },
+    { "name": "pkg-helper", "available": true, "version": "socket" },
+    { "name": "github-bin", "available": false }
+  ],
+  "ready": true
+}
 ```
+
+`ready` là `true` khi cả `python3` và `pip3` đều có sẵn.
 
 ### `GET /v1/packages/github-releases`
 
@@ -1829,16 +1863,16 @@ Liệt kê GitHub release của một repository (dùng cho giao diện chọn p
 
 ### Cập nhật Package
 
-Theo dõi và áp dụng cập nhật package từ các registry system / pip / npm. Đọc yêu cầu viewer+; ghi yêu cầu admin.
+Theo dõi và áp dụng cập nhật package từ các registry system / pip / npm. Đọc yêu cầu viewer+; ghi yêu cầu admin role trong master scope (admin của tenant khác nhận `403`).
 
 | Method | Path | Mô tả |
 |--------|------|-------|
 | `GET` | `/v1/packages/updates` | Liệt kê các bản cập nhật đang chờ từ mỗi registry |
 | `POST` | `/v1/packages/updates/refresh` | Buộc làm mới cache registry cập nhật |
 | `POST` | `/v1/packages/update` | Áp dụng một bản cập nhật — body `{ "package": "pip:pandas" }` |
-| `POST` | `/v1/packages/updates/apply-all` | Áp dụng toàn bộ bản cập nhật đang chờ (chạy lâu; trả SSE progress khi `?stream=true`) |
+| `POST` | `/v1/packages/updates/apply-all` | Áp dụng toàn bộ bản cập nhật đang chờ, hoặc chỉ những bản được liệt kê trong mảng `packages` tùy chọn. Chờ đến khi hoàn tất rồi trả về `{succeeded, failed, durationMs}` |
 
-Cập nhật phát sự kiện `cache_invalidate` trên bus để client đang kết nối làm mới danh sách package.
+Cập nhật phát các sự kiện `package.update.checked`, `package.update.started`, `package.update.succeeded`, và `package.update.failed` trên bus.
 
 ### `GET /v1/shell-deny-groups`
 
@@ -1870,7 +1904,7 @@ Quản lý file workspace.
 | `POST` | `/v1/media/upload` | Upload file (multipart, tối đa 50 MB) |
 | `GET` | `/v1/media/{id}` | Serve media theo ID kèm cache |
 
-Auth qua Bearer token hoặc query param `?token=` (dùng cho tag `<img>` và `<audio>`).
+Auth qua Bearer token, hoặc file token có chữ ký, ngắn hạn trong query param `?ft=` (dùng cho tag `<img>` và `<audio>`). GoClaw tự thêm `?ft=` vào media URL mà nó trả về; không bao giờ đặt gateway token trong URL.
 
 ---
 
@@ -1939,7 +1973,7 @@ Alias tương thích cho provider mặc định `openai-codex`:
 
 ## Tenants
 
-Quản lý multi-tenant (chỉ gateway token scope).
+Quản lý multi-tenant. Mọi endpoint yêu cầu **system owner**; các admin khác nhận `403`.
 
 | Method | Path | Mô tả |
 |--------|------|-------|
@@ -1957,11 +1991,11 @@ Quản lý multi-tenant (chỉ gateway token scope).
 
 ### System Backup (Admin)
 
-Backup toàn hệ thống để phục hồi sau sự cố. Yêu cầu quyền admin.
+Backup toàn hệ thống để phục hồi sau sự cố. Yêu cầu **system owner**. Preflight chỉ cần admin role.
 
 | Method | Path | Mô tả |
 |--------|------|-------|
-| `POST` | `/v1/system/backup` | Kích hoạt backup hệ thống (trả về archive hoặc SSE progress) |
+| `POST` | `/v1/system/backup` | Kích hoạt backup hệ thống. Stream SSE progress; event `complete` có `download_url` của archive |
 | `GET` | `/v1/system/backup/preflight` | Kiểm tra điều kiện trước khi backup |
 | `GET` | `/v1/system/backup/download/{token}` | Tải archive backup theo token ngắn hạn |
 
@@ -1969,9 +2003,11 @@ Backup toàn hệ thống để phục hồi sau sự cố. Yêu cầu quyền a
 
 | Method | Path | Mô tả |
 |--------|------|-------|
-| `POST` | `/v1/system/restore` | Khôi phục tenant/hệ thống từ archive backup. Yêu cầu quyền admin. |
+| `POST` | `/v1/system/restore` | Khôi phục hệ thống từ archive backup. Yêu cầu system owner. |
 
 ### System Backup S3
+
+Yêu cầu system owner.
 
 | Method | Path | Mô tả |
 |--------|------|-------|
@@ -1983,11 +2019,11 @@ Backup toàn hệ thống để phục hồi sau sự cố. Yêu cầu quyền a
 
 ### Tenant Backup
 
-Backup và khôi phục theo tenant. Yêu cầu quyền admin.
+Backup và khôi phục theo tenant. Yêu cầu quyền admin. Tạo backup còn yêu cầu system owner, hoặc user ID có vai trò `owner` hay `admin` trong tenant đó; khôi phục yêu cầu system owner. Backup, preflight, và khôi phục cần query param `tenant_id` hoặc `tenant_slug` (thiếu sẽ trả về `400`); khôi phục với `mode=new` chỉ chấp nhận `tenant_slug`.
 
 | Method | Path | Mô tả |
 |--------|------|-------|
-| `POST` | `/v1/tenant/backup` | Kích hoạt backup tenant |
+| `POST` | `/v1/tenant/backup` | Kích hoạt backup tenant. Stream SSE progress; event `complete` có `download_url` của archive |
 | `GET` | `/v1/tenant/backup/preflight` | Kiểm tra điều kiện trước khi backup tenant |
 | `GET` | `/v1/tenant/backup/download/{token}` | Tải archive backup tenant theo token ngắn hạn |
 | `POST` | `/v1/tenant/restore` | Khôi phục tenant từ archive backup |
@@ -2070,7 +2106,7 @@ Kho cấu hình key-value theo tenant. Đọc cho tất cả user đã xác th�
 
 ## Workstations
 
-> **Chỉ bản Standard edition.** Gateway trả `403` trên Lite. Yêu cầu admin role.
+> **Chỉ bản Standard edition.** Các route không được đăng ký trên Lite nên request trả về `404`. Yêu cầu admin role cùng quyền tenant-admin (system owner, hoặc user ID có vai trò `owner` hay `admin` trong tenant).
 
 Workstation là các remote execution endpoint (SSH hoặc Docker) mà agent có thể dùng để thực thi lệnh trong môi trường sandbox. Mỗi workstation có danh sách cho phép (allowlist) các mẫu lệnh được phép và audit log tamper-evident.
 
@@ -2079,9 +2115,9 @@ Workstation là các remote execution endpoint (SSH hoặc Docker) mà agent có
 | `GET` | `/v1/workstations` | Liệt kê workstation cho tenant hiện tại |
 | `POST` | `/v1/workstations` | Tạo workstation |
 | `GET` | `/v1/workstations/{id}` | Lấy thông tin workstation theo ID |
-| `PUT` | `/v1/workstations/{id}` | Cập nhật workstation |
+| `PUT` | `/v1/workstations/{id}` | Cập nhật workstation. Các field trong body ở đây dùng snake_case, như `name`, `default_cwd`, hoặc `active` |
 | `DELETE` | `/v1/workstations/{id}` | Xóa workstation |
-| `POST` | `/v1/workstations/{id}/test` | Kiểm tra kết nối (SSH probe hoặc `docker ps`) — không thực thi lệnh |
+| `POST` | `/v1/workstations/{id}/test` | Chưa được triển khai: luôn trả về `501` |
 | `GET` | `/v1/workstations/{id}/permissions` | Liệt kê các mẫu allowlist |
 | `POST` | `/v1/workstations/{id}/permissions` | Thêm mẫu allowlist |
 | `DELETE` | `/v1/workstations/{id}/permissions/{permId}` | Xóa một mẫu |
@@ -2092,29 +2128,30 @@ Workstation là các remote execution endpoint (SSH hoặc Docker) mà agent có
 
 ```json
 {
-  "workstation_key": "build-host",
+  "workstationKey": "build-host",
   "name": "Build host",
-  "backend_type": "ssh",
+  "backendType": "ssh",
   "metadata": {
     "host": "build.internal",
     "port": 22,
     "user": "claw",
-    "private_key_ref": "kms://..."
+    "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n..."
   },
-  "default_cwd": "/srv/builds",
-  "default_env": {"PATH": "/usr/local/bin:/usr/bin"}
+  "defaultCwd": "/srv/builds",
+  "defaultEnv": {"PATH": "/usr/local/bin:/usr/bin"}
 }
 ```
 
 | Field | Type | Mô tả |
 |-------|------|-------|
-| `workstation_key` | string | Key ổn định phía client — duy nhất theo tenant |
+| `workstationKey` | string | Key ổn định phía client — duy nhất theo tenant |
 | `name` | string | Tên hiển thị |
-| `backend_type` | enum | `ssh` hoặc `docker` (ràng buộc CHECK trong DB) |
-| `metadata` | object | Cấu hình kết nối theo backend — mã hóa lúc lưu |
-| `default_cwd` | string | Thư mục làm việc mặc định cho các lần gọi exec |
-| `default_env` | object | Env var được merge vào mọi exec — mã hóa lúc lưu |
-| `active` | boolean | Workstation có thể chọn để liên kết với agent |
+| `backendType` | enum | `ssh` hoặc `docker` (ràng buộc CHECK trong DB) |
+| `metadata` | object | Cấu hình kết nối theo backend — mã hóa lúc lưu. Với `ssh`: `host`, `user`, `port` tùy chọn, và một trong hai `privateKey` (PEM inline) hoặc `password` |
+| `defaultCwd` | string | Thư mục làm việc mặc định cho các lần gọi exec |
+| `defaultEnv` | object | Env var được merge vào mọi exec — mã hóa lúc lưu |
+
+Workstation mới luôn được tạo ở trạng thái active.
 
 **Mục log hoạt động:**
 
@@ -2127,7 +2164,7 @@ Workstation là các remote execution endpoint (SSH hoặc Docker) mà agent có
 | `duration_ms` | integer | Thời gian thực tế (null nếu `deny`) |
 | `agent_id` | UUID | Agent đã khởi tạo lệnh gọi |
 
-> Các backend workstation dùng chung rate limit theo tenant và tuân theo danh sách shell deny-groups toàn cục.
+> Trong một tenant, mỗi workstation cho phép 30 lệnh mỗi phút trên mỗi agent và tổng cộng 300 lệnh mỗi giờ. Các backend workstation cũng tuân theo danh sách shell deny-groups toàn cục.
 
 ---
 
@@ -2135,8 +2172,8 @@ Workstation là các remote execution endpoint (SSH hoặc Docker) mà agent có
 
 Hai bề mặt:
 
-1. **Inbound webhook endpoints** — nhận request có chữ ký HMAC từ hệ thống bên ngoài và định tuyến qua agent hoặc channel. Không cần bearer token; xác thực qua `X-GoClaw-Signature` (HMAC-SHA256) + IP allowlist + tùy chọn gate `localhost_only`.
-2. **Quản trị webhook** — CRUD trên registry webhook. Yêu cầu admin role và gateway token.
+1. **Inbound webhook endpoints** — nhận request từ hệ thống bên ngoài và định tuyến qua agent hoặc channel. Các endpoint này không dùng gateway token. Caller xác thực bằng secret riêng của webhook, qua `Authorization: Bearer wh_...` (bị từ chối khi `require_hmac` là `true`) hoặc bằng cách ký request với `X-GoClaw-Signature` (HMAC-SHA256). IP allowlist và gate `localhost_only` là tùy chọn.
+2. **Quản trị webhook** — CRUD trên registry webhook. Yêu cầu admin role cùng quyền tenant-admin.
 
 > Inbound webhook yêu cầu đặt `GOCLAW_ENCRYPTION_KEY` để secret có thể lưu mã hóa lúc lưu. Xem [Biến môi trường](environment-variables.md#secrets).
 
@@ -2144,19 +2181,18 @@ Hai bề mặt:
 
 | Method | Path | Mô tả |
 |--------|------|-------|
-| `POST` | `/v1/webhooks/llm` | Entrypoint webhook kiểu LLM (payload tương thích OpenAI được định tuyến đến agent đã cấu hình) |
+| `POST` | `/v1/webhooks/llm` | Entrypoint webhook kiểu LLM (chạy agent đã cấu hình). Body: `input` (string hoặc array `[{role, content}]`, bắt buộc), `session_key`, `user_id`, `model`, `mode`, `callback_url`, `metadata` |
 | `POST` | `/v1/webhooks/message` | Entrypoint webhook kiểu message (gửi đến channel/chat) |
 
-Cả hai receiver yêu cầu header:
+Request ký HMAC tới cả hai receiver dùng các header sau:
 
 | Header | Mục đích |
 |--------|---------|
-| `X-GoClaw-Webhook-Id` | UUID của webhook |
-| `X-GoClaw-Signature` | `sha256=...` HMAC của raw body dùng signing key của webhook |
-| `X-GoClaw-Timestamp` | Timestamp RFC3339 (lệch tối đa 5 phút) |
+| `X-Webhook-Id` | UUID của webhook |
+| `X-GoClaw-Signature` | `t=<unix_seconds>,v1=<hex>`, trong đó `v1` là HMAC-SHA256 của `{unix_seconds}.{raw body}` dùng signing key của webhook (lệch tối đa 5 phút) |
 | `Idempotency-Key` | Tùy chọn — chống gửi trùng lặp (TTL lưu trong `webhook_calls`) |
 
-Mode được chọn qua query string `?mode=sync|async` (mặc định `sync` cho `llm`, `async` cho `message`).
+Với `llm`, `mode` trong JSON body chọn `sync` (mặc định) hoặc `async`; có `callback_url` cũng khiến call chạy async. Call `message` luôn đồng bộ. Xem [Webhooks](/webhooks) để có ví dụ ký request.
 
 ### Quản trị Webhook
 
@@ -2168,6 +2204,46 @@ Mode được chọn qua query string `?mode=sync|async` (mặc định `sync` c
 | `PATCH` | `/v1/webhooks/{id}` | Cập nhật các field có thể thay đổi (scopes, rate limits, allowlist, flags) |
 | `POST` | `/v1/webhooks/{id}/rotate` | Xoay vòng signing key — trả secret mới một lần |
 | `DELETE` | `/v1/webhooks/{id}` | Thu hồi webhook (soft-delete; đặt `revoked=true`) |
+
+**Body khi tạo:**
+
+```json
+{
+  "name": "Datadog incidents",
+  "kind": "message",
+  "agent_id": "uuid (dùng cho kind=llm)",
+  "channel_id": "uuid (tùy chọn, dùng cho kind=message)",
+  "rate_limit_per_min": 60,
+  "ip_allowlist": ["10.0.0.0/8", "203.0.113.42"],
+  "require_hmac": true,
+  "localhost_only": false
+}
+```
+
+| Field | Type | Mô tả |
+|-------|------|-------|
+| `kind` | enum | `llm` hoặc `message` (ràng buộc CHECK trong DB) |
+| `agent_id` | UUID | Agent mà webhook `llm` chạy. Không được kiểm tra khi tạo, nhưng call tới webhook `llm` thiếu field này trả về `400`; bị bỏ qua với `message` |
+| `channel_id` | UUID | Tùy chọn. Cố định webhook `message` vào một channel instance; nếu không có, mỗi request chỉ định channel qua `channel_name`. Bị bỏ qua với `llm` |
+| `rate_limit_per_min` | integer | Rate limit theo từng webhook (mặc định dùng giới hạn chung của tenant) |
+| `ip_allowlist` | string[] | Các mục CIDR hoặc IP đơn lẻ; rỗng = không giới hạn IP |
+| `require_hmac` | boolean | Bắt buộc chữ ký HMAC và từ chối bearer auth (mặc định `false`) |
+| `localhost_only` | boolean | Từ chối caller không phải loopback (Lite edition ép thành `true`) |
+
+**Response khi tạo** (`201 Created`):
+
+```json
+{
+  "id": "uuid",
+  "secret": "wh_...",
+  "hmac_signing_key": "wh_... (cùng chuỗi với secret)",
+  "secret_prefix": "wh_xxxxx",
+  "kind": "message",
+  "...": "..."
+}
+```
+
+> `secret` và `hmac_signing_key` **chỉ được trả về khi tạo và khi rotate**. Các lần GET sau chỉ hiển thị `secret_prefix` (8 ký tự đầu của secret). Bảng `webhook_calls` ghi lại mọi delivery với `attempts`, `status` (`queued|running|done|failed|dead`), `mode` (`sync|async`), `delivery_id`, và `lease_token` tùy chọn cho async dispatch dựa trên lease.
 
 ---
 
@@ -2207,13 +2283,21 @@ Mở GoClaw tools cho Claude CLI qua streamable HTTP tại `/mcp/bridge`. Chỉ 
 ```json
 {
   "error": {
-    "code": "ERR_AGENT_NOT_FOUND",
-    "message": "Agent not found. Verify the agent ID and try again."
+    "code": "NOT_FOUND",
+    "message": "agent not found: researcher"
   }
 }
 ```
 
-Error response dùng envelope chuẩn với `code` (mã lỗi machine-readable) và `message` (thông báo cho người dùng, hỗ trợ i18n).
+Một số endpoint trả về envelope có cấu trúc này với `code` (mã lỗi machine-readable, như `INVALID_REQUEST`, `UNAUTHORIZED`, `NOT_FOUND`, `ALREADY_EXISTS`, hoặc `INTERNAL`) và `message` (thông báo cho người dùng, hỗ trợ i18n).
+
+Nhiều endpoint khác, bao gồm lỗi xác thực và các endpoint provider, skill, trace, MCP, package, và TTS, trả về một chuỗi thuần:
+
+```json
+{ "error": "unauthorized" }
+```
+
+Hãy dựa vào HTTP status code trước, và kiểm tra `error` là object hay string trước khi đọc `error.code`.
 
 | Code | Ý nghĩa |
 |------|---------|
@@ -2235,18 +2319,16 @@ Error message được localize theo header `Accept-Language`.
 
 Các endpoint sau **chỉ có trên WebSocket RPC**, không có HTTP:
 
-- **Sessions:** Liệt kê, xem trước, patch, xóa, reset (`sessions.*`)
+- **Sessions:** Xem trước, patch, xóa, reset, compact (`sessions.*`); liệt kê, branch và đọc history [có sẵn qua HTTP](#sessions)
 - **Cron jobs:** Liệt kê, tạo, cập nhật, xóa, toggle, status, run, runs (`cron.*`)
 - **Config management:** Lấy, áp dụng, patch, schema (`config.*`)
 - **Config permissions:** Liệt kê, kiểm tra, cấp quyền, thu hồi (`config.permissions.*`)
-- **Workstations:** Liệt kê, lấy, tạo, cập nhật, xóa, test, link/unlink agent, CRUD permissions, activity (`workstations.*`)
+- **Liên kết workstation:** Link và unlink agent (`workstations.linkAgent`, `workstations.unlinkAgent`); mọi thứ còn lại [có sẵn qua HTTP](#workstations)
 - **Gửi message:** Gửi đến channel (`send`)
 - **Chat:** Gửi, lịch sử, hủy, inject, trạng thái session (`chat.*`)
 - **Heartbeat:** Lấy, đặt, toggle, test, logs, checklist, targets (`heartbeat.*`)
 - **Device pairing:** Yêu cầu, duyệt, từ chối, liệt kê, thu hồi (`device.pair.*`)
 - **Exec approvals:** Liệt kê, duyệt, từ chối (`exec.approval.*`)
-- **TTS:** Trạng thái, bật, tắt, chuyển đổi, đặt provider, danh sách provider (`tts.*`)
-- **Browser automation:** Hành động, snapshot, screenshot (`browser.*`)
 - **Logs:** Theo dõi server log (`logs.tail`)
 
 > Xem [WebSocket Protocol](/websocket-protocol) để tham khảo đầy đủ method và frame format.

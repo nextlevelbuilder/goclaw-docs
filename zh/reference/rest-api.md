@@ -8,7 +8,7 @@
 
 > **需要完整索引？** 查看 [API 端点目录](api-endpoints-catalog.md) — 自动生成的全部 REST 端点列表。
 
-GoClaw 的 HTTP API 与 WebSocket gateway 共用同一端口。所有端点需要在 `Authorization` 头中提供与 `GOCLAW_GATEWAY_TOKEN` 匹配的 `Bearer` token。
+GoClaw 的 HTTP API 与 WebSocket gateway 共用同一端口。除少数公开端点（`/health`、`/v1/edition`、`/v1/openapi.json`、`/docs`）和 webhook 接收端点外，请求需要在 `Authorization` 头中提供 `Bearer` token：gateway token（`GOCLAW_GATEWAY_TOKEN`）或 [API key](/api-keys-rbac)。
 
 交互式文档：`/docs`（Swagger UI）· 原始规范：`/v1/openapi.json`
 
@@ -24,6 +24,8 @@ Authorization: Bearer YOUR_GATEWAY_TOKEN
 X-GoClaw-User-Id: user123
 ```
 
+下文部分端点需要 **system owner**。调用这些端点时，请使用 gateway token，并在 `X-GoClaw-User-Id` 头中发送 `gateway.owner_ids` 中列出的用户 ID。参见 [API Keys 与 RBAC](/api-keys-rbac#概述)。
+
 ### 通用请求头
 
 | 请求头 | 用途 |
@@ -33,7 +35,6 @@ X-GoClaw-User-Id: user123
 | `X-GoClaw-Agent-Id` | 范围操作的 agent 标识符 |
 | `X-GoClaw-Tenant-Id` | 租户范围——UUID 或 slug |
 | `Accept-Language` | 国际化错误消息的语言（`en`、`vi`、`zh`）|
-| `X-GoClaw-No-Image-Gen` | （可选）在该请求中发送此头以 opt-out 原生图片生成。绕过 provider capability、agent flag 及 tri-level gate。适用于 chat 端点。 |
 
 **输入验证：** 所有字符串输入均经过净化——ILIKE 查询中 SQL 特殊字符会被转义，请求体限制为 1 MB，agent/provider/tool 名称通过白名单模式（`[a-zA-Z0-9_-]`）验证。
 
@@ -41,13 +42,14 @@ X-GoClaw-User-Id: user123
 
 ## 聊天补全
 
-OpenAI 兼容的聊天 API，用于以编程方式访问 agent。
+OpenAI 兼容的聊天 API，用于以编程方式访问 agent。只有 `messages` 中最后一条 `user` 消息会传递给 agent；请求中的 system 消息和之前的轮次会被忽略。对话历史来自 agent 的 session。
 
 ### `POST /v1/chat/completions`
 
 ```bash
 curl -X POST http://localhost:18790/v1/chat/completions \
   -H "Authorization: Bearer TOKEN" \
+  -H "X-GoClaw-User-Id: user123" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "goclaw:agent-id-or-key",
@@ -71,9 +73,9 @@ curl -X POST http://localhost:18790/v1/chat/completions \
 }
 ```
 
-设置 `"stream": true` 可获取以 `data: [DONE]` 结尾的 SSE 数据块。
+设置 `"stream": true` 可获取以 `data: [DONE]` 结尾的 SSE 数据块。完整答案会在 run 结束后作为一个内容块发送，而不是逐 token 发送。
 
-`X-GoClaw-User-Id` 也决定 Chat Completions 的 session identity。解析到相同用户 ID 和 agent 的请求会复用一个稳定 session，从而在多次调用之间保留对话上下文。如果无法解析用户身份（例如未提供该请求头，且 API key 也未绑定 owner），GoClaw 会为每次 run 创建随机的 session key，因此该调用是无状态的。Managed 部署可以要求必须提供用户身份，而不允许使用此 fallback。
+`X-GoClaw-User-Id` 也决定 Chat Completions 的 session identity。解析到相同用户 ID 和 agent 的请求会复用一个稳定 session，从而在多次调用之间保留对话上下文。如果无法解析用户身份（未提供该请求头，且 API key 也未绑定 owner），请求会被拒绝并返回 `400`。
 
 ---
 
@@ -81,7 +83,11 @@ curl -X POST http://localhost:18790/v1/chat/completions \
 
 ### `POST /v1/responses`
 
-基于响应的替代协议（与 OpenAI Responses API 兼容）。接受相同的认证方式，返回结构化响应对象。
+基于响应的替代协议。接受相同的认证方式，返回结构化响应对象。它不能直接替代 OpenAI Responses API：
+
+- 请求体接受 `model`、`messages`（必填；没有 `input` 字段）和 `stream`。只有最后一条 `user` 消息会传递给 agent。
+- 设置 `"stream": true` 时，会发出 GoClaw 自有的 SSE 事件：`response.started`、一个包含完整答案的 `response.delta`，然后是 `response.done`。
+- 每次调用都会启动新 session。
 
 ---
 
@@ -203,7 +209,7 @@ curl -X POST http://localhost:18790/v1/agents \
   -d '{
     "agent_key": "researcher",
     "display_name": "Research Assistant",
-    "agent_type": "open",
+    "agent_type": "predefined",
     "provider": "anthropic",
     "model": "claude-sonnet-4-5-20250929",
     "context_window": 200000,
@@ -211,6 +217,8 @@ curl -X POST http://localhost:18790/v1/agents \
     "workspace": "~/.goclaw/workspace-researcher"
   }'
 ```
+
+新建的 agent 始终为 `predefined`：发送 `"agent_type": "open"` 同样会创建 `predefined` agent。
 
 ### `GET /v1/agents/{id}`
 
@@ -226,7 +234,13 @@ curl -X POST http://localhost:18790/v1/agents \
 
 ### `POST /v1/agents/{id}/regenerate`
 
-从模板重新生成 agent context 文件。
+使用 LLM 重新生成 agent context 文件。请求体必须包含 `prompt`，描述你想要的更改：
+
+```json
+{ "prompt": "Make the tone more formal" }
+```
+
+任务在后台运行，同时返回 `202 Accepted` 与 `{"ok": "true", "status": "summoning"}`。缺少 `prompt` 时返回 `400`。
 
 ### `POST /v1/agents/{id}/resummon`
 
@@ -267,12 +281,12 @@ curl -X POST http://localhost:18790/v1/agents \
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
 | `GET` | `/v1/agents/{id}/instances` | 列出用户实例 |
-| `GET` | `/v1/agents/{id}/instances/{userID}/files` | 列出用户 context 文件 |
-| `PUT` | `/v1/agents/{id}/instances/{userID}/files/{fileName}` | 更新用户 context 文件（管理员）|
+| `GET` | `/v1/agents/{id}/instances/{userID}/files` | 列出用户 context 文件，包括文件内容 |
+| `PUT` | `/v1/agents/{id}/instances/{userID}/files/{fileName}` | 更新用户的 `USER.md`（管理员）。其他任何文件名都返回 `400` |
 | `PATCH` | `/v1/agents/{id}/instances/{userID}/metadata` | 更新实例元数据 |
 | `GET` | `/v1/agents/{id}/system-prompt-preview` | 预览已渲染的 system prompt（管理员）|
 
-> 如需读取文件内容，请先通过 `GET /v1/agents/{id}/instances/{userID}/files` 列出文件，再通过 [Vault](#knowledge-vault) 或 [Storage](#storage) API 获取。不存在单文件 GET 的实例文件端点。
+> 如需读取文件内容，请调用 `GET /v1/agents/{id}/instances/{userID}/files`：`files` 中的每个条目都包含 `content`。不存在单文件 GET 的实例文件端点。
 
 ### Agent 导出 / 导入
 
@@ -287,11 +301,13 @@ curl -X POST http://localhost:18790/v1/agents \
 | `POST` | `/v1/agents/import/preview` | 解析归档并返回 manifest，不执行导入 |
 | `POST` | `/v1/agents/{id}/import` | 将归档数据**合并**到已有 agent |
 
+导入和导入预览需要 **system owner**。合并导入需要该 agent 的 owner 或 system owner。
+
 **导出查询参数：**
 
 | 参数 | 类型 | 说明 |
 |-------|------|-------------|
-| `sections` | string | 逗号分隔的 section 列表，默认 `config,context_files`。可选：`config`、`context_files`、`memory`、`knowledge_graph`、`cron`、`user_profiles`、`user_overrides`、`workspace` |
+| `sections` | string | 逗号分隔的 section 列表，默认 `config,context_files`。可选：`config`、`context_files`、`memory`、`knowledge_graph`、`cron`、`user_profiles`、`user_overrides`、`workspace`、`team`、`episodic`、`evolution`、`vault` |
 | `stream` | `bool` | 为 `true` 时以 SSE 流式推送进度，最后发送含 `download_url` 的 `complete` 事件 |
 
 **导入响应**（`201 Created`）：
@@ -420,7 +436,7 @@ curl -X POST http://localhost:18790/v1/providers \
   }'
 ```
 
-**支持的类型：** `anthropic_native`、`openai_compat`、`chatgpt_oauth`、`gemini_native`、`dashscope`、`bailian`、`minimax`、`claude_cli`、`acp`
+**支持的类型：** `anthropic_native`、`openai_compat`、`chatgpt_oauth`、`gemini_native`、`openrouter`、`groq`、`deepseek`、`mistral`、`xai`、`minimax_native`、`cohere`、`perplexity`、`dashscope`、`bailian`、`claude_cli`、`yescale`、`zai`、`zai_coding`、`ollama`、`ollama_cloud`、`acp`、`novita`、`byteplus`、`byteplus_coding`、`vertex`、`kimi_coding`。其他任何值都返回 `400`。
 
 ### `GET /v1/providers/{id}`
 
@@ -442,7 +458,7 @@ curl -X POST http://localhost:18790/v1/providers \
 
 验证 provider 连通性或指定模型。请求体为可选（`requestBody.required: false`）。
 
-**Ping mode** — 省略 body（或发送 `{}`）。若 provider 已注册且可达，返回 `{"valid": true}`。相当于 `/healthz` 检查，不发起 LLM 调用。
+**Ping mode** — 省略 body（或发送 `{}`）。若 provider 已在 gateway 中注册，返回 `{"valid": true}`。不发起任何网络调用，因此无法发现错误的 URL 或 API key；如需测试连接，请传入 `model`。
 
 ```bash
 curl -X POST http://localhost:18790/v1/providers/{id}/verify \
@@ -486,7 +502,7 @@ curl -X POST http://localhost:18790/v1/providers/{id}/reconnect \
 }
 ```
 
-`status` 为 `reconnected`（已在内存中重新注册）、`not_registered`（已启用但注册失败）或 `disabled`（provider 已禁用）。会发出 `cache_invalidate` 事件，使已连接的 agent 获取该变更。
+`status` 为 `reconnected`（已在内存中重新注册）、`not_registered`（已启用但注册失败）或 `disabled`（provider 已禁用）。会发出 `cache.invalidate` 事件，使已连接的 agent 获取该变更。
 
 ### `GET /v1/providers/{id}/codex-pool-activity`
 
@@ -510,7 +526,7 @@ curl -X POST http://localhost:18790/v1/providers/{id}/reconnect \
 
 ### `POST /v1/skills/upload`
 
-以 `.zip` 文件上传 skill（最大 20 MB）。
+以 `.zip` 文件上传 skill。默认大小上限为 20 MB；可设置 `skills.max_upload_size_mb` 进行更改（1–500）。
 
 ```bash
 curl -X POST http://localhost:18790/v1/skills/upload \
@@ -638,32 +654,32 @@ Skill 可以收集使用指标并提出自身改进建议。自进化按租户�
 
 ### Skill 访问控制与授权（批量）
 
-读取和管理谁可以使用某个 skill。复数形式的 `grants/agents` 和 `grants/users` 路由接受**批量**集合；[Skill 授权](#skill-授权)中记录的单数路由仍可用于单条授权。所有路由都需要 **admin 角色**。
+读取和管理谁可以使用某个 skill。复数形式的 `grants/agents` 和 `grants/users` 路由是 [Skill 授权](#skill-授权)中记录的单数路由的别名。每个 `POST` 为一个 agent 或一个 user 授权。所有路由都需要 **admin 角色**。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
 | `GET` | `/v1/skills/{id}/access` | 读取访问配置（visibility + agent/user 授权）|
 | `PATCH` | `/v1/skills/{id}/access` | 更新访问配置（如 `visibility`）|
-| `GET` | `/v1/skills/{id}/access/effective` | 该 skill 的有效访问权限 |
-| `GET` | `/v1/skills/access/effective` | 所有 skill 的有效访问权限 |
-| `GET` | `/v1/skills/{id}/grants/agents` | 列出 agent 授权（批量视图）|
-| `POST` | `/v1/skills/{id}/grants/agents` | 批量设置 agent 授权（`agent_id`、可选 `version`/`pinned_version`、`can_manage`）|
+| `GET` | `/v1/skills/{id}/access/effective` | 指定 `?agent_id=`（UUID，必填）和 `?user_id=` 对该 skill 的有效访问权限 |
+| `GET` | `/v1/skills/access/effective` | 指定 `?agent_id=`（UUID，必填）和 `?user_id=` 对所有 skill 的有效访问权限 |
+| `GET` | `/v1/skills/{id}/grants/agents` | 列出 agent 授权 |
+| `POST` | `/v1/skills/{id}/grants/agents` | 为一个 agent 授予访问权限（`agent_id`、可选 `version`/`pinned_version`、`can_manage`）|
 | `DELETE` | `/v1/skills/{id}/grants/agents/{agentID}` | 移除一条 agent 授权 |
-| `GET` | `/v1/skills/{id}/grants/users` | 列出 user 授权（批量视图）|
-| `POST` | `/v1/skills/{id}/grants/users` | 批量设置 user 授权（`user_id`）|
+| `GET` | `/v1/skills/{id}/grants/users` | 列出 user 授权 |
+| `POST` | `/v1/skills/{id}/grants/users` | 为一个 user 授予访问权限（`user_id`）|
 | `DELETE` | `/v1/skills/{id}/grants/users/{userID}` | 移除一条 user 授权 |
 
 **有效访问响应**中每个 skill 包含 `accessible`、`reason`、`can_manage` 和可选的 `pinned_version`。
 
 ### Skill 依赖
 
-检查并解析某 skill 的运行时依赖。需要 **admin 角色**。
+检查并解析某 skill 的运行时依赖。需要 **master scope** 中的 **admin 角色**；其他租户的管理员返回 `403`。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
 | `GET` | `/v1/skills/{id}/dependencies` | 列出该 skill 的依赖及其状态 |
-| `POST` | `/v1/skills/{id}/dependencies/scan` | 重新扫描声明的依赖并刷新状态 |
-| `POST` | `/v1/skills/{id}/dependencies/check` | 检查依赖是否已满足 |
+| `POST` | `/v1/skills/{id}/dependencies/scan` | 与 `GET` 路由相同的只读状态 |
+| `POST` | `/v1/skills/{id}/dependencies/check` | 与 `GET` 路由相同的只读状态 |
 | `POST` | `/v1/skills/{id}/dependencies/install` | 为该 skill 安装缺失依赖 |
 
 ---
@@ -698,7 +714,7 @@ POST /v1/tools/invoke
 | `GET` | `/v1/tools/builtin` | 列出所有内置工具 |
 | `GET` | `/v1/tools/builtin/{name}` | 获取工具定义 |
 | `GET` | `/v1/tools/builtin/{name}/tenant-config` | 获取内置工具的租户级配置 |
-| `PUT` | `/v1/tools/builtin/{name}` | 更新启用状态/设置 |
+| `PUT` | `/v1/tools/builtin/{name}` | 更新整个 gateway 的启用状态/设置（管理员，master scope）。其他租户使用 `tenant-config` 路由 |
 | `PUT` | `/v1/tools/builtin/{name}/tenant-config` | 设置租户级覆盖（管理员）|
 | `DELETE` | `/v1/tools/builtin/{name}/tenant-config` | 移除租户级覆盖（管理员）|
 
@@ -722,7 +738,7 @@ POST /v1/tools/invoke
 | `POST` | `/v1/agents/{agentID}/memory/index-all` | 索引所有文档 |
 | `POST` | `/v1/agents/{agentID}/memory/search` | 语义搜索 |
 
-可选查询参数 `?user_id=` 用于按用户范围隔离。
+如需按用户范围隔离，请传入 `user_id`。`GET` 和 `DELETE` 从查询字符串（`?user_id=`）读取。`PUT`、`index`、`index-all` 和 `search` 从 JSON 请求体读取，并忽略该查询参数。
 
 ---
 
@@ -738,7 +754,9 @@ POST /v1/tools/invoke
 |--------|------|-------------|
 | `GET` | `/v1/agents/{agentID}/evolution/metrics` | 列出原始或聚合进化指标 |
 | `GET` | `/v1/agents/{agentID}/evolution/suggestions` | 列出进化建议 |
-| `PATCH` | `/v1/agents/{agentID}/evolution/suggestions/{suggestionID}` | 更新建议状态（`pending` → `approved`/`rejected`/`rolled_back`） |
+| `PATCH` | `/v1/agents/{agentID}/evolution/suggestions/{suggestionID}` | 更新建议状态（`pending` → `approved`/`rejected`/`rolled_back`）。批准的影响见下方说明 |
+
+> **批准会立即应用更改。** 根据建议类型，它会创建一个 skill、更改 agent 的检索阈值，或为整个租户禁用某个 tool。之后该建议的最终状态为 `applied`。
 
 **`GET .../evolution/metrics` 查询参数：** `type`（过滤：`tool`/`retrieval`/`feedback`）、`aggregate`（布尔值）、`since`（ISO 8601）、`limit`
 
@@ -771,7 +789,7 @@ POST /v1/tools/invoke
 | `GET` | `/v1/vault/documents/{docID}` | 按 ID 获取单个跨 agent vault 文档 |
 | `GET` | `/v1/vault/documents/{docID}/links` | 获取出链、反链和目标文档名称 |
 | `GET` | `/v1/vault/tree` | 返回 vault 文档结构的层级树视图 |
-| `GET` | `/v1/vault/graph` | 返回 vault 文档图谱可视化数据（跨租户，节点上限 2000）|
+| `GET` | `/v1/vault/graph` | 返回 vault 文档图谱可视化数据，限当前租户（`limit` 默认 2000 个节点，最大 10000）|
 | `POST` | `/v1/vault/enrichment/stop` | 停止当前 agent 的 enrichment worker |
 | `GET` | `/v1/agents/{agentID}/vault/documents` | 列出指定 agent 的文档 |
 | `GET` | `/v1/agents/{agentID}/vault/documents/{docID}` | 获取单个文档（完整内容）|
@@ -814,7 +832,7 @@ POST /v1/tools/invoke
 
 `outlinks` 包含完整 link 记录。`backlinks` 包含源文档 metadata（`from_doc_id`、`context`、`title`、`path`，以及可选的 `team_id`）。`doc_names` 将每个出链目标 ID 映射到其 title；没有 title 时回退为路径 basename。无结果时返回空数组；对于非 owner 调用方，backlink 会按目标文档的 team 边界过滤。
 
-**搜索请求体：** `{ "query": "...", "scope": "team", "doc_types": ["guide"], "max_results": 10 }`
+**搜索请求体：** `{ "query": "...", "scope": "team", "doc_types": ["note"], "max_results": 10 }`。文档类型包括 `context`、`memory`、`note`、`skill`、`episodic` 和 `media`。
 
 ---
 
@@ -839,7 +857,7 @@ POST /v1/tools/invoke
 | `GET` | `/v1/agents/{agentID}/v3-flags` | 获取 agent 的所有 v3 标志 |
 | `PATCH` | `/v1/agents/{agentID}/v3-flags` | 更新标志（支持部分更新）|
 
-**标志键：** `evolution_enabled`、`episodic_enabled`、`vault_enabled`、`orchestration_enabled`、`skill_evolve`、`self_evolve`
+**标志键：** `self_evolution_metrics`、`self_evolution_suggestions`。`v3_pipeline_enabled`、`v3_memory_enabled` 和 `v3_retrieval_enabled` 仍可接受但已弃用：这些子系统始终启用。其他任何键都返回 `400`。
 
 ---
 
@@ -853,7 +871,7 @@ POST /v1/tools/invoke
 | `GET` | `/v1/agents/{agentID}/kg/entities/{entityID}` | 获取实体及其关系 |
 | `POST` | `/v1/agents/{agentID}/kg/entities` | 更新插入实体 |
 | `DELETE` | `/v1/agents/{agentID}/kg/entities/{entityID}` | 删除实体 |
-| `POST` | `/v1/agents/{agentID}/kg/traverse` | 遍历图谱（最大深度 3）|
+| `POST` | `/v1/agents/{agentID}/kg/traverse` | 从 `entity_id` 开始遍历图谱（`max_depth` 默认 2，最大 5）|
 | `POST` | `/v1/agents/{agentID}/kg/extract` | LLM 驱动的实体提取 |
 | `GET` | `/v1/agents/{agentID}/kg/stats` | 知识图谱统计 |
 | `GET` | `/v1/agents/{agentID}/kg/graph` | 可视化用完整图谱 |
@@ -872,7 +890,7 @@ POST /v1/tools/invoke
 列出 LLM traces。
 
 ```bash
-curl "http://localhost:18790/v1/traces?agentId=UUID&q=timeout&min_input_tokens=1000&limit=50" \
+curl "http://localhost:18790/v1/traces?agent_id=UUID&q=timeout&min_input_tokens=1000&limit=50" \
   -H "Authorization: Bearer TOKEN"
 ```
 
@@ -880,8 +898,8 @@ curl "http://localhost:18790/v1/traces?agentId=UUID&q=timeout&min_input_tokens=1
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
-| `agentId` | string | 按 agent 过滤 |
-| `userId` | string | 按用户过滤 |
+| `agent_id` | UUID | 按 agent 过滤 |
+| `user_id` | string | 按用户过滤 |
 | `status` | string | 按状态过滤 |
 | `channel` | string | 按 channel 过滤 |
 | `q` | string | 在 trace/span 字段上进行宽泛的 contains 搜索 |
@@ -942,9 +960,11 @@ curl "http://localhost:18790/v1/traces/follow?agent_id=AGENT_UUID&since=2026-06-
 | `GET` | `/v1/usage/summary` | 含环比对比的摘要 |
 | `GET` | `/v1/usage/events/timeseries` | 基于事件的时序（从原始用量事件计算）|
 | `GET` | `/v1/usage/events/breakdown` | 基于事件的按 provider/model/channel 分类 |
-| `GET` | `/v1/usage/events/summary` | 基于事件、含环比对比的摘要 |
+| `GET` | `/v1/usage/events/summary` | 所请求时间范围内基于事件的摘要 |
 
-**查询参数：** `from`、`to`（RFC 3339）、`agent_id`、`provider`、`model`、`channel`、`group_by`
+**查询参数：** `from`、`to`（RFC 3339）、`agent_id`、`provider`、`model`、`channel`、`group_by`。`from` 和 `to` 为必填；缺少时请求返回 `400`。
+
+`/v1/usage/summary` 是例外：它忽略 `from` 和 `to`，改用 `period`（默认 `24h`，或 `today`、`7d`、`30d`）。
 
 > `/v1/usage/events/*` 变体从原始用量事件存储而非预计算快照计算相同的数据结构 — 适用于获取精确、即时到事件的数据。
 
@@ -1044,7 +1064,7 @@ curl -X PUT http://localhost:18790/v1/model-pricing/overrides \
 
 ## 浏览器 Cookie 同步（Browser Cookie Sync）
 
-存储选定的浏览器 cookie，使服务端浏览器会话（如 browser 工具）能复用已登录状态。所有端点都需要**operator 角色**。Cookie 按租户 + 用户（+ 可选 agent）限定范围并在静态存储时加密 — 必须设置 `GOCLAW_ENCRYPTION_KEY`，否则 sync 返回 `503`。
+存储选定的浏览器 cookie，使服务端浏览器会话（如 browser 工具）能复用已登录状态。所有端点都需要**operator 角色**。Cookie 按租户 + 用户 + agent 限定范围并在静态存储时加密 — 必须设置 `GOCLAW_ENCRYPTION_KEY`，否则 sync 返回 `503`。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
@@ -1079,7 +1099,7 @@ curl -X POST http://localhost:18790/v1/browser/cookies/sync \
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `agent_id` | string | 可选的 agent 范围（别名：`agent`） |
+| `agent_id` | string | 必填。agent 范围（别名：`agent`） |
 | `source` | string | 来源标签（默认 `chrome-extension`） |
 | `cookies` | array | cookie 项。必填、非空、最多 200 项 |
 
@@ -1089,11 +1109,11 @@ curl -X POST http://localhost:18790/v1/browser/cookies/sync \
 
 ### `GET /v1/browser/cookies`
 
-仅返回 cookie **元数据** — 值从不暴露。可选查询过滤：`agent_id`、`domain`、`name`、`path`。响应 `{ "items": [ { "domain", "name", "path", "secure", "httpOnly", "sameSite", "expiresAt", "source", "updatedAt" } ] }`。
+仅返回 cookie **元数据** — 值从不暴露。查询参数 `agent_id` 为必填（缺少时返回 `400`）。可选查询过滤：`domain`、`name`、`path`。响应 `{ "items": [ { "domain", "name", "path", "secure", "httpOnly", "sameSite", "expiresAt", "source", "updatedAt" } ] }`。
 
 ### `DELETE /v1/browser/cookies`
 
-删除当前范围内的 cookie。与 list 端点相同的可选过滤。响应 `{ "deleted": N }`。
+删除当前范围内的 cookie。查询参数与 list 端点相同，包括必填的 `agent_id`。响应 `{ "deleted": N }`。
 
 ---
 
@@ -1132,7 +1152,7 @@ curl -X POST http://localhost:18790/v1/mcp/servers \
 
 | 字段 | 类型 | 说明 |
 |-------|------|-------------|
-| `name` | string | Server 显示名称 |
+| `name` | string | Server 名称。仅限小写字母、数字和连字符（否则返回 `400`）|
 | `transport` | string | `"stdio"`、`"sse"`、`"streamable-http"` |
 | `command` | string | 运行命令（stdio）|
 | `args` | string[] | 命令参数 |
@@ -1143,9 +1163,9 @@ curl -X POST http://localhost:18790/v1/mcp/servers \
 | `enabled` | boolean | 启用/禁用 |
 | `tool_prefix` | string | 工具名称前缀 |
 | `timeout_sec` | integer | 请求超时（秒）|
-| `agent_id` | string | 绑定到特定 agent |
-| `config` | object | 额外配置 |
 | `settings` | object | Server 设置 |
+
+如需让 agent 访问某个 server，请使用 agent 授权，而不是 server 字段。
 
 ### `DELETE /v1/mcp/servers/{id}`
 
@@ -1276,7 +1296,7 @@ curl -X POST http://localhost:18790/v1/channels/instances \
   }'
 ```
 
-**支持的 channel：** `telegram`、`discord`、`slack`、`whatsapp`、`zalo_oa`、`zalo_personal`、`feishu`
+**支持的 channel：** `telegram`、`discord`、`slack`、`whatsapp`、`zalo_oa`、`zalo_personal`、`feishu`、`facebook`、`pancake`、`bitrix24`
 
 ### `GET /v1/channels/instances/{id}`
 
@@ -1293,11 +1313,7 @@ curl -X POST http://localhost:18790/v1/channels/instances \
 | `agent_id` | string | 绑定的 agent UUID |
 | `enabled` | boolean | 启用/禁用 |
 | `display_name` | string | 人类可读名称 |
-| `group_policy` | string | 群组消息策略 |
-| `allow_from` | string[] | 允许的发送者 ID |
-| `metadata` | object | 自定义元数据 |
-| `webhook_secret` | string | Webhook 验证密钥 |
-| `config` | object | 额外配置 |
+| `config` | object | Channel 专属设置，如 `group_policy` 和 `allow_from` |
 
 ### `DELETE /v1/channels/instances/{id}`
 
@@ -1313,7 +1329,7 @@ curl -X POST http://localhost:18790/v1/channels/instances \
 | `POST` | `/v1/channels/instances/{id}/writers` | 添加写入者 |
 | `DELETE` | `/v1/channels/instances/{id}/writers/{userId}` | 移除写入者 |
 
-**`POST .../writers/test`** — 在持久化前先试运行写入者检查。请求体 `{ "group_id": "...", "user_id": "..." }`（两者均必填）。始终返回 `200` 并附带评估结果：
+**`POST .../writers/test`** — 在持久化前先试运行写入者检查。请求体 `{ "group_id": "...", "user_id": "..." }`（两者均必填）。`group_id` 的格式为 `group:<channel 实例名称>:<chatId>`；其他任何格式或其他实例的名称都会得到 `invalid_group`。始终返回 `200` 并附带评估结果：
 
 ```json
 {
@@ -1321,7 +1337,7 @@ curl -X POST http://localhost:18790/v1/channels/instances \
   "reason": "writer",
   "instance_id": "uuid",
   "agent_id": "uuid",
-  "group_id": "telegram:-100123",
+  "group_id": "group:my-telegram-bot:-100123",
   "user_id": "user123",
   "writer_count": 3
 }
@@ -1347,7 +1363,7 @@ curl -X POST http://localhost:18790/v1/channels/instances \
 
 ### 上下文能力管理（Context Capability Administration）
 
-管理某 channel 实例的 per-context（按 scope）工具访问。context 由 `{scopeType}/{scopeKey}` 标识（如某个群组或 DM）。Grant/credential 路由需要 **admin 角色**；list/capabilities 读取 viewer 可访问。
+管理某 channel 实例的 per-context（按 scope）工具访问。context 由 `{scopeType}/{scopeKey}` 标识（如某个群组或 DM）。Grant/credential 路由需要 **admin 角色**以及租户管理员权限（system owner，或在该租户中拥有 `owner` 或 `admin` 角色的用户 ID）；list/capabilities 读取 viewer 可访问。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
@@ -1374,7 +1390,7 @@ curl -X POST http://localhost:18790/v1/channels/instances \
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
 | `GET` | `/v1/contacts` | 列出联系人（分页）|
-| `GET` | `/v1/contacts/resolve` | 按 ID 解析联系人（重复 query string `ids=`；最多 100 个）|
+| `GET` | `/v1/contacts/resolve` | 按发送者 ID 解析联系人（单个逗号分隔的 `ids=` 值，如 `?ids=123,456`；最多 100 个）|
 | `POST` | `/v1/contacts/merge` | 合并重复联系人记录 |
 | `POST` | `/v1/contacts/unmerge` | 取消已合并的联系人 |
 | `GET` | `/v1/contacts/merged/{tenantUserId}` | 列出租户用户的已合并联系人 |
@@ -1473,11 +1489,13 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 | `DELETE` | `/v1/pending-messages` | 删除消息组 |
 | `POST` | `/v1/pending-messages/compact` | 基于 LLM 的摘要（异步，202）|
 
+> **数据丢失：** 如果没有可用的 LLM provider，`compact` 会**删除整个消息组**而不是进行摘要，并返回 `200` 与 `{"status": "ok", "method": "deleted"}`。
+
 ---
 
 ## 安全 CLI 凭证
 
-需要**管理员角色**（完整 gateway token，或开发/单用户模式下的空 gateway token）。
+需要**管理员角色**（gateway token、带 `operator.admin` 的 API key，或本地/开发模式下无需 token；参见[向后兼容性](/api-keys-rbac#向后兼容性)）。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
@@ -1487,7 +1505,7 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 | `PUT` | `/v1/cli-credentials/{id}` | 更新凭证 |
 | `DELETE` | `/v1/cli-credentials/{id}` | 删除凭证 |
 | `GET` | `/v1/cli-credentials/presets` | 获取预设凭证模板 |
-| `POST` | `/v1/cli-credentials/{id}/test` | 测试凭证连接（演习）|
+| `POST` | `/v1/cli-credentials/{id}/test` | 根据凭证的 deny 模式检查命令。请求体：`{"test_commands": ["gh repo list"]}`；每条结果包含 `command`、`allowed` 和 `matched_deny`。不会运行任何命令，也不会测试凭证 |
 | `POST` | `/v1/cli-credentials/check-binary` | 验证 CLI 凭证的二进制路径 |
 
 ### 按用户 CLI 凭证
@@ -1512,7 +1530,7 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 ### CLI 凭证 Agent 授权
 
-按 agent 的二进制授权 — 控制哪些 agent 可使用特定 CLI 凭证二进制，可选限制参数、详细输出和超时时间。需要 **admin 角色**。
+按 agent 的二进制授权 — 控制哪些 agent 可使用特定 CLI 凭证二进制，可选限制参数、详细输出和超时时间。需要 **admin 角色**以及租户管理员权限（system owner，或在该租户中拥有 `owner` 或 `admin` 角色的用户 ID）。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
@@ -1537,15 +1555,15 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 **创建响应**（`201 Created`）：返回已创建的授权对象（不含 env plaintext 值 — 仅返回 `env_keys` + `env_set`）。
 
-> **`env:reveal`** 返回授权 env vars 的解密 plaintext。端点按凭证进行速率限制（可配置 RPM + burst）并记录审计日志。需要设置 `GOCLAW_ENCRYPTION_KEY`；否则仅在明确配置时才将 env 以未加密形式存储在磁盘上。
+> **`env:reveal`** 返回授权 env vars 的解密 plaintext。端点会记录审计日志，并按调用用户进行速率限制（每分钟 10 次请求，burst 3；不可配置）。在 master 租户范围内始终返回 `403`，因此在单租户安装中无法使用。授权的 env vars 需要 `GOCLAW_ENCRYPTION_KEY`：未设置时，保存和读取都会失败。
 
-授权变更会在消息总线上发出 `cache_invalidate` 事件，使已连接的 agent 立即感知更新。
+授权变更会在消息总线上发出 `cache.invalidate` 事件，使已连接的 agent 立即感知更新。
 
 ---
 
 ## 文字转语音（TTS）
 
-按租户的 TTS 合成与配置。合成/测试端点需要 `RoleOperator`；配置端点需要 `RoleAdmin`。
+按租户的 TTS 合成与配置。合成/测试端点需要 `RoleOperator`；配置端点需要 `RoleAdmin` 以及租户管理员权限（system owner，或在该租户中拥有 `owner` 或 `admin` 角色的用户 ID）。
 
 ### `POST /v1/tts/synthesize`
 
@@ -1600,7 +1618,7 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 | `model_id` | string | 模型标识符。可选。 |
 | `group_id` | string | MiniMax 的 group ID。`minimax` 时必填。 |
 | `rate` | string | 语速（仅 Edge TTS）。可选。 |
-| `timeout_ms` | integer | 请求超时（毫秒）。可选（默认：10 000）。 |
+| `timeout_ms` | integer | 请求超时（毫秒）。可选（默认：租户的 `tts.timeout_ms`，否则为 120 000）。 |
 | `params` | object | provider 专属参数 blob。可选。 |
 
 **响应：**
@@ -1630,7 +1648,7 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
       "provider": "openai",
       "models": ["tts-1", "tts-1-hd"],
       "params": [
-        { "key": "speed", "type": "float", "min": 0.25, "max": 4.0, "default": 1.0 }
+        { "key": "speed", "type": "range", "label": "Speed", "min": 0.25, "max": 4.0, "default": 1.0 }
       ]
     },
     ...
@@ -1638,13 +1656,13 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 }
 ```
 
-`params` 中每个条目包含：`key`、`type`（`string`|`float`|`int`|`bool`|`enum`）、可选的 `min`/`max`/`default`/`enum_values`，以及可选的 `depends_on` 条件。
+`params` 中每个条目包含：`key`、`label`、`type`（`range`|`number`|`integer`|`enum`|`boolean`|`string`|`text`）、可选的 `min`/`max`/`step`/`default`、`enum`（`{value, label}` 选项列表，用于 `enum` 参数），以及可选的 `depends_on` 条件。
 
 **认证：** `RoleOperator`
 
 ### `GET /v1/tts/config`
 
-返回当前租户的 TTS 配置。API key 以 `"***"` 脱敏显示。需要 `RoleAdmin` 和有效的租户上下文。
+返回当前租户的 TTS 配置。API key 以 `"***"` 脱敏显示。需要 `RoleAdmin`、租户管理员权限和有效的租户上下文。
 
 **响应：**
 
@@ -1665,7 +1683,7 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 ### `POST /v1/tts/config`
 
-保存当前租户的 TTS 配置。需要 `RoleAdmin`。
+保存当前租户的 TTS 配置。需要 `RoleAdmin` 和租户管理员权限。
 
 **请求体：**
 
@@ -1687,7 +1705,7 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
     "api_key": "...",
     "voice_id": "Aoede",
     "model_id": "gemini-2.5-flash-preview-tts",
-    "speakers": "[{\"name\":\"Speaker1\",\"voice\":\"Aoede\"}]"
+    "speakers": "[{\"speaker\":\"Speaker1\",\"voiceId\":\"Aoede\"}]"
   }
 }
 ```
@@ -1695,13 +1713,13 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 | 字段 | 类型 | 说明 |
 |-------|------|-------------|
 | `provider` | string | 当前使用的 TTS provider slug。 |
-| `auto` | string | 自动应用模式：`off`、`final`、`all`。 |
-| `mode` | string | 合成触发方式：`final`（轮次结束）或 `chunk`（流式）。 |
+| `auto` | string | 何时朗读回复：`off`、`always`、`inbound`（仅当用户发送语音时）或 `tagged`（仅包含 `[[tts]]` 的回复）。保存时不校验。 |
+| `mode` | string | 哪些回复符合条件：`final`（仅最终回复）或 `all`（也包括 tool 回复和 block 回复）。保存时不校验。 |
 | `max_length` | integer | 每次合成的最大字符数。 |
 | `timeout_ms` | integer | provider 请求超时（毫秒）。 |
 | `{provider}` | object | per-provider 配置。`api_key: "***"` 保留已存储的密钥不变。 |
 | `{provider}.params` | object | provider 专属参数 blob（根据能力 schema 验证）。 |
-| `gemini.speakers` | string | Gemini 多说话人模式的 JSON-encoded `[]SpeakerVoice`。 |
+| `gemini.speakers` | string | Gemini 多说话人模式的 JSON-encoded `{speaker, voiceId}` 对象列表。 |
 
 **响应：** `{ "ok": true }`
 
@@ -1721,6 +1739,8 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 | 参数 | 类型 | 说明 |
 |-------|------|-------------|
 | `provider` | string | 语音 provider：`elevenlabs`（默认）或 `minimax`。 |
+
+> 缓存按租户而非按 provider 存储。当某个 provider 的语音已缓存时，对另一个 provider 的请求会返回已缓存的列表。如需切换，请先调用 `POST /v1/voices/refresh?provider=...`。
 
 **`GET /v1/voices` 响应：**
 
@@ -1747,6 +1767,8 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 ### `POST /v1/packages/install`
 
+安装包。需要 **master scope** 中的 **admin 角色**；卸载同样如此。
+
 ```json
 { "package": "github-cli" }
 ```
@@ -1762,8 +1784,20 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 检查 Python 和 Node 运行时是否可用。
 
 ```json
-{ "python": true, "node": true }
+{
+  "runtimes": [
+    { "name": "python3", "available": true, "version": "Python 3.12.8" },
+    { "name": "pip3", "available": true, "version": "pip 24.3.1" },
+    { "name": "node", "available": true, "version": "v22.12.0" },
+    { "name": "npm", "available": false },
+    { "name": "pkg-helper", "available": true, "version": "socket" },
+    { "name": "github-bin", "available": false }
+  ],
+  "ready": true
+}
 ```
+
+当 `python3` 和 `pip3` 均可用时，`ready` 为 `true`。
 
 ### `GET /v1/packages/github-releases`
 
@@ -1797,16 +1831,16 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 ### 包更新
 
-监控并应用来自 system / pip / npm registry 的包更新。读取需要 viewer+；写入需要 admin。
+监控并应用来自 system / pip / npm registry 的包更新。读取需要 viewer+；写入需要 master scope 中的 admin 角色（其他租户的管理员返回 `403`）。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
 | `GET` | `/v1/packages/updates` | 列出各 registry 发现的待更新包 |
 | `POST` | `/v1/packages/updates/refresh` | 强制刷新更新 registry 缓存 |
 | `POST` | `/v1/packages/update` | 应用单个更新 — body `{ "package": "pip:pandas" }` |
-| `POST` | `/v1/packages/updates/apply-all` | 应用所有待更新包（长时任务；`?stream=true` 时返回 SSE 进度）|
+| `POST` | `/v1/packages/updates/apply-all` | 应用所有待更新包，或仅应用可选 `packages` 数组中列出的包。阻塞直到完成，然后返回 `{succeeded, failed, durationMs}` |
 
-更新会在总线上发出 `cache_invalidate` 事件，使已连接的客户端刷新包列表。
+更新会在总线上发出 `package.update.checked`、`package.update.started`、`package.update.succeeded` 和 `package.update.failed` 事件。
 
 ### `GET /v1/shell-deny-groups`
 
@@ -1838,7 +1872,7 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 | `POST` | `/v1/media/upload` | 上传文件（multipart，50 MB 限制）|
 | `GET` | `/v1/media/{id}` | 按 ID 提供媒体（带缓存）|
 
-通过 Bearer token 或 `?token=` 查询参数认证（用于 `<img>` 和 `<audio>` 标签）。
+通过 Bearer token 认证，或通过 `?ft=` 查询参数中的短效签名文件 token 认证（用于 `<img>` 和 `<audio>` 标签）。GoClaw 会在其返回的媒体 URL 中添加 `?ft=`；切勿将 gateway token 放入 URL。
 
 ---
 
@@ -1907,7 +1941,7 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 ## 租户
 
-多租户管理（仅限 gateway token 范围）。
+多租户管理。所有端点都需要 **system owner**；其他管理员返回 `403`。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
@@ -1925,11 +1959,11 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 ### 系统备份（管理员）
 
-用于灾难恢复的全系统备份。需要管理员权限。
+用于灾难恢复的全系统备份。需要 **system owner**。Preflight 仅需 admin 角色。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
-| `POST` | `/v1/system/backup` | 触发系统备份（返回 archive 或 SSE 进度）|
+| `POST` | `/v1/system/backup` | 触发系统备份。以 SSE 流式推送进度；`complete` 事件包含 archive 的 `download_url` |
 | `GET` | `/v1/system/backup/preflight` | 检查备份前置条件 |
 | `GET` | `/v1/system/backup/download/{token}` | 通过短期 token 下载备份 archive |
 
@@ -1937,9 +1971,11 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
-| `POST` | `/v1/system/restore` | 从备份 archive 恢复租户/系统。需要管理员权限。 |
+| `POST` | `/v1/system/restore` | 从备份 archive 恢复系统。需要 system owner。 |
 
 ### 系统备份 S3
+
+需要 system owner。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
@@ -1951,11 +1987,11 @@ agents/{agent_key}/workspace/          — 每个 agent 的工作区文件
 
 ### 租户备份
 
-按租户备份和恢复。需要管理员权限。
+按租户备份和恢复。需要管理员权限。创建备份还需要 system owner，或在该租户中拥有 `owner` 或 `admin` 角色的用户 ID；恢复需要 system owner。备份、preflight 和恢复需要 `tenant_id` 或 `tenant_slug` 查询参数（缺少时返回 `400`）；使用 `mode=new` 恢复时仅接受 `tenant_slug`。
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
-| `POST` | `/v1/tenant/backup` | 触发租户备份 |
+| `POST` | `/v1/tenant/backup` | 触发租户备份。以 SSE 流式推送进度；`complete` 事件包含 archive 的 `download_url` |
 | `GET` | `/v1/tenant/backup/preflight` | 检查租户备份前置条件 |
 | `GET` | `/v1/tenant/backup/download/{token}` | 通过短期 token 下载租户备份 archive |
 | `POST` | `/v1/tenant/restore` | 从备份 archive 恢复租户 |
@@ -2038,7 +2074,7 @@ curl "http://localhost:18790/v1/logs/runtime/aggregate?group_by=level" \
 
 ## Workstations
 
-> **仅 Standard 版本。** Lite 版 gateway 返回 `403`。需要 admin 角色。
+> **仅 Standard 版本。** Lite 版不注册这些路由，因此请求返回 `404`。需要 admin 角色以及租户管理员权限（system owner，或在该租户中拥有 `owner` 或 `admin` 角色的用户 ID）。
 
 Workstation 是 agent 可用于沙盒命令执行的远程执行端点（SSH 或 Docker）。每个 workstation 拥有允许的命令模式白名单和防篡改的活动审计日志。
 
@@ -2047,9 +2083,9 @@ Workstation 是 agent 可用于沙盒命令执行的远程执行端点（SSH 或
 | `GET` | `/v1/workstations` | 列出当前租户的 workstation |
 | `POST` | `/v1/workstations` | 创建 workstation |
 | `GET` | `/v1/workstations/{id}` | 按 ID 获取 workstation |
-| `PUT` | `/v1/workstations/{id}` | 更新 workstation |
+| `PUT` | `/v1/workstations/{id}` | 更新 workstation。此处请求体字段使用 snake_case，如 `name`、`default_cwd` 或 `active` |
 | `DELETE` | `/v1/workstations/{id}` | 删除 workstation |
-| `POST` | `/v1/workstations/{id}/test` | 测试连通性（SSH 探测或 `docker ps`）— 不执行命令 |
+| `POST` | `/v1/workstations/{id}/test` | 未实现：始终返回 `501` |
 | `GET` | `/v1/workstations/{id}/permissions` | 列出白名单模式 |
 | `POST` | `/v1/workstations/{id}/permissions` | 添加白名单模式 |
 | `DELETE` | `/v1/workstations/{id}/permissions/{permId}` | 删除某个模式 |
@@ -2060,29 +2096,30 @@ Workstation 是 agent 可用于沙盒命令执行的远程执行端点（SSH 或
 
 ```json
 {
-  "workstation_key": "build-host",
+  "workstationKey": "build-host",
   "name": "Build host",
-  "backend_type": "ssh",
+  "backendType": "ssh",
   "metadata": {
     "host": "build.internal",
     "port": 22,
     "user": "claw",
-    "private_key_ref": "kms://..."
+    "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n..."
   },
-  "default_cwd": "/srv/builds",
-  "default_env": {"PATH": "/usr/local/bin:/usr/bin"}
+  "defaultCwd": "/srv/builds",
+  "defaultEnv": {"PATH": "/usr/local/bin:/usr/bin"}
 }
 ```
 
 | 字段 | 类型 | 说明 |
 |-------|------|-------------|
-| `workstation_key` | string | 面向客户端的稳定 key — 按租户唯一 |
+| `workstationKey` | string | 面向客户端的稳定 key — 按租户唯一 |
 | `name` | string | 显示名称 |
-| `backend_type` | enum | `ssh` 或 `docker`（DB CHECK 约束）|
-| `metadata` | object | 按 backend 的连接配置 — 加密存储 |
-| `default_cwd` | string | exec 调用的默认工作目录 |
-| `default_env` | object | 合并到每次 exec 的 env var — 加密存储 |
-| `active` | boolean | workstation 可供 agent 链接选择 |
+| `backendType` | enum | `ssh` 或 `docker`（DB CHECK 约束）|
+| `metadata` | object | 按 backend 的连接配置 — 加密存储。对于 `ssh`：`host`、`user`、可选的 `port`，以及 `privateKey`（内联 PEM）或 `password` 二者之一 |
+| `defaultCwd` | string | exec 调用的默认工作目录 |
+| `defaultEnv` | object | 合并到每次 exec 的 env var — 加密存储 |
+
+新建的 workstation 始终处于 active 状态。
 
 **活动日志条目：**
 
@@ -2095,7 +2132,7 @@ Workstation 是 agent 可用于沙盒命令执行的远程执行端点（SSH 或
 | `duration_ms` | integer | 实际耗时（`deny` 时为 null）|
 | `agent_id` | UUID | 发起调用的 agent |
 
-> Workstation backend 共享按租户的速率限制，并遵循全局 shell deny-groups 列表。
+> 在同一租户内，每个 workstation 允许每个 agent 每分钟执行 30 条命令，且每小时总计 300 条命令。Workstation backend 还遵循全局 shell deny-groups 列表。
 
 ---
 
@@ -2103,8 +2140,8 @@ Workstation 是 agent 可用于沙盒命令执行的远程执行端点（SSH 或
 
 两种形式：
 
-1. **Inbound webhook 端点** — 接收来自外部系统的 HMAC 签名请求，并通过 agent 或 channel 路由。无需 bearer token；通过 `X-GoClaw-Signature`（HMAC-SHA256）+ IP 白名单 + 可选 `localhost_only` 门控进行认证。
-2. **Webhook 管理** — 对 webhook registry 进行 CRUD 操作。需要 admin 角色和 gateway token。
+1. **Inbound webhook 端点** — 接收来自外部系统的请求，并通过 agent 或 channel 路由。这些端点不使用 gateway token。调用方使用 webhook 自身的 secret 进行认证：通过 `Authorization: Bearer wh_...`（`require_hmac` 为 `true` 时会被拒绝），或使用 `X-GoClaw-Signature`（HMAC-SHA256）对请求签名。IP 白名单和 `localhost_only` 门控均为可选。
+2. **Webhook 管理** — 对 webhook registry 进行 CRUD 操作。需要 admin 角色以及租户管理员权限。
 
 > Inbound webhook 需要设置 `GOCLAW_ENCRYPTION_KEY` 以便加密存储 secret。见 [环境变量](environment-variables.md#secrets)。
 
@@ -2112,19 +2149,18 @@ Workstation 是 agent 可用于沙盒命令执行的远程执行端点（SSH 或
 
 | 方法 | 路径 | 说明 |
 |--------|------|-------------|
-| `POST` | `/v1/webhooks/llm` | LLM 类 webhook 入口（OpenAI 兼容 payload，路由到已配置的 agent）|
+| `POST` | `/v1/webhooks/llm` | LLM 类 webhook 入口（运行已配置的 agent）。请求体：`input`（string 或 `[{role, content}]` 数组，必填）、`session_key`、`user_id`、`model`、`mode`、`callback_url`、`metadata` |
 | `POST` | `/v1/webhooks/message` | Message 类 webhook 入口（投递到 channel/chat）|
 
-两个 receiver 均需以下请求头：
+发往任一 receiver 的 HMAC 签名请求使用以下请求头：
 
 | 请求头 | 用途 |
 |--------|---------|
-| `X-GoClaw-Webhook-Id` | Webhook UUID |
-| `X-GoClaw-Signature` | `sha256=...` 用 webhook signing key 对 raw body 的 HMAC |
-| `X-GoClaw-Timestamp` | RFC3339 时间戳（偏差 ≤ 5 分钟）|
+| `X-Webhook-Id` | Webhook UUID |
+| `X-GoClaw-Signature` | `t=<unix_seconds>,v1=<hex>`，其中 `v1` 是用 webhook signing key 对 `{unix_seconds}.{raw body}` 计算的 HMAC-SHA256（偏差 ≤ 5 分钟）|
 | `Idempotency-Key` | 可选 — 对重复投递去重（TTL 存储在 `webhook_calls`）|
 
-Mode 通过 query string `?mode=sync|async` 选择（`llm` 默认 `sync`，`message` 默认 `async`）。
+对于 `llm`，JSON 请求体中的 `mode` 选择 `sync`（默认）或 `async`；提供 `callback_url` 也会使调用异步执行。`message` 调用始终是同步的。签名示例见 [Webhooks](/webhooks)。
 
 ### Webhook 管理
 
@@ -2136,6 +2172,46 @@ Mode 通过 query string `?mode=sync|async` 选择（`llm` 默认 `sync`，`mess
 | `PATCH` | `/v1/webhooks/{id}` | 更新可变字段（scopes、rate limits、allowlist、flags）|
 | `POST` | `/v1/webhooks/{id}/rotate` | 轮换 signing key — 仅返回一次新 secret |
 | `DELETE` | `/v1/webhooks/{id}` | 撤销 webhook（软删除；设置 `revoked=true`）|
+
+**创建 body：**
+
+```json
+{
+  "name": "Datadog incidents",
+  "kind": "message",
+  "agent_id": "uuid（用于 kind=llm）",
+  "channel_id": "uuid（可选，用于 kind=message）",
+  "rate_limit_per_min": 60,
+  "ip_allowlist": ["10.0.0.0/8", "203.0.113.42"],
+  "require_hmac": true,
+  "localhost_only": false
+}
+```
+
+| 字段 | 类型 | 说明 |
+|-------|------|-------------|
+| `kind` | enum | `llm` 或 `message`（DB CHECK 约束）|
+| `agent_id` | UUID | `llm` webhook 运行的 agent。创建时不检查，但调用缺少该字段的 `llm` webhook 会返回 `400`；对 `message` 忽略 |
+| `channel_id` | UUID | 可选。将 `message` webhook 固定到一个 channel 实例；未设置时，每个请求通过 `channel_name` 指定 channel。对 `llm` 忽略 |
+| `rate_limit_per_min` | integer | 单个 webhook 的速率限制（默认使用租户级上限）|
+| `ip_allowlist` | string[] | CIDR 或单个 IP 条目；为空 = 无 IP 限制 |
+| `require_hmac` | boolean | 强制 HMAC 签名并拒绝 bearer 认证（默认 `false`）|
+| `localhost_only` | boolean | 拒绝非 loopback 调用方（Lite 版强制为 `true`）|
+
+**创建响应**（`201 Created`）：
+
+```json
+{
+  "id": "uuid",
+  "secret": "wh_...",
+  "hmac_signing_key": "wh_...（与 secret 相同的字符串）",
+  "secret_prefix": "wh_xxxxx",
+  "kind": "message",
+  "...": "..."
+}
+```
+
+> `secret` 和 `hmac_signing_key` **仅在创建和轮换时返回**。后续 GET 仅显示 `secret_prefix`（secret 的前 8 个字符）。`webhook_calls` 表记录每次投递的 `attempts`、`status`（`queued|running|done|failed|dead`）、`mode`（`sync|async`）、`delivery_id`，以及用于基于租约的异步分发的可选 `lease_token`。
 
 ---
 
@@ -2175,13 +2251,21 @@ Mode 通过 query string `?mode=sync|async` 选择（`llm` 默认 `sync`，`mess
 ```json
 {
   "error": {
-    "code": "ERR_AGENT_NOT_FOUND",
-    "message": "Agent not found. Verify the agent ID and try again."
+    "code": "NOT_FOUND",
+    "message": "agent not found: researcher"
   }
 }
 ```
 
-错误响应使用标准化的 envelope 结构，包含 `code`（机器可读错误类型）和 `message`（人类可读，支持 i18n 翻译）。
+部分端点返回这种结构化 envelope，包含 `code`（机器可读错误类型，如 `INVALID_REQUEST`、`UNAUTHORIZED`、`NOT_FOUND`、`ALREADY_EXISTS` 或 `INTERNAL`）和 `message`（人类可读，支持 i18n 翻译）。
+
+许多其他情况，包括认证失败以及 provider、skill、trace、MCP、包和 TTS 端点，则返回纯字符串：
+
+```json
+{ "error": "unauthorized" }
+```
+
+请首先依据 HTTP 状态码判断，并在读取 `error.code` 之前检查 `error` 是对象还是字符串。
 
 | 状态码 | 含义 |
 |------|---------|
@@ -2203,18 +2287,16 @@ Mode 通过 query string `?mode=sync|async` 选择（`llm` 默认 `sync`，`mess
 
 以下功能**只能通过 WebSocket RPC 使用**，不支持 HTTP：
 
-- **会话：** 列出、预览、更新、删除、重置（`sessions.*`）
+- **会话：** 预览、更新、删除、重置、压缩（`sessions.*`）；列出、分支和读取历史记录[可通过 HTTP 使用](#会话sessions)
 - **Cron 任务：** 列出、创建、更新、删除、切换、状态、运行、运行记录（`cron.*`）
 - **配置管理：** 获取、应用、修改、schema（`config.*`）
 - **配置权限：** 列出、检查、授权、撤销（`config.permissions.*`）
-- **Workstations：** 列出、获取、创建、更新、删除、测试、链接/解除 agent、permissions CRUD、activity（`workstations.*`）
+- **Workstation 链接：** 链接和解除链接 agent（`workstations.linkAgent`、`workstations.unlinkAgent`）；其他操作均[可通过 HTTP 使用](#workstations)
 - **发送消息：** 向 channel 发送（`send`）
 - **聊天：** 发送、历史记录、中断、注入、会话状态（`chat.*`）
 - **心跳：** 获取、设置、切换、测试、日志、检查清单、目标（`heartbeat.*`）
 - **设备配对：** 请求、批准、拒绝、列出、撤销（`device.pair.*`）
 - **执行审批：** 列出、批准、拒绝（`exec.approval.*`）
-- **TTS：** 状态、启用、禁用、转换、设置 provider、providers（`tts.*`）
-- **浏览器自动化：** 操作、快照、截图（`browser.*`）
 - **日志：** 实时追踪服务器日志（`logs.tail`）
 
 > 完整方法参考和帧格式，见 [WebSocket 协议](/websocket-protocol)。

@@ -26,7 +26,7 @@ Agents can have parts of their configuration changed from chat (for example, ena
 
 | Field | Examples | Meaning |
 |-------|----------|---------|
-| `scope` | `agent`, `group:*`, `group:zalo:123`, `group:telegram:-100`, `*` | Where the grant applies. |
+| `scope` | `agent`, `group:*`, `group:my-zalo-oa:123`, `group:my-telegram-bot:-100`, `guild:<id>:*`, `*` | Where the grant applies. In `group:` scopes, the middle part is the channel **instance name**, not the platform. |
 | `config_type` | `file_writer`, `heartbeat`, `cron`, `context_files`, `*` | Which family of actions the grant covers. |
 | `user_id` | `123456`, `zalo-user-id`, `*` | Who the grant covers. `*` grants every member in the selected scope. |
 | `permission` | `allow`, `deny` | The decision. A deny can override a broader allow. |
@@ -35,13 +35,13 @@ Agents can have parts of their configuration changed from chat (for example, ena
 
 When several rows match a request, GoClaw resolves them top-down and stops at the first that applies:
 
-1. Individual deny.
+1. Individual deny (a row for that exact `user_id`).
 2. Individual allow.
-3. Scope/user wildcard deny.
-4. Scope/user wildcard allow.
+3. `user_id="*"` deny.
+4. `user_id="*"` allow.
 5. Default deny.
 
-So a specific `deny` for one user always beats a wildcard `allow`, and anything not matched is denied by default.
+Only the `user_id` wildcard lowers a row's priority. A row for a specific user stays individual even when its `scope` or `config_type` is a wildcard. So a specific `deny` for one user always beats a wildcard `allow`, and anything not matched is denied by default.
 
 ## Channel Matrix
 
@@ -51,9 +51,9 @@ What an agent can do depends on where the request came from. This table summariz
 |-----------------|-------------------|------------|----------------------|------------------------------|-------------------|
 | Dashboard | RBAC controlled | N/A | Admin/operator path, then workspace boundary | Admin path, then context interceptor | Use the Permissions tab |
 | Direct message | Agent/session access | Channel adapter | Allowed by workspace boundary | Allowed by agent/context rules | Usually not needed |
-| Telegram group | Group scope + sender ID | Channel adapter | Requires `file_writer` when group-gated | Requires `context_files` or `file_writer` and a real sender | `scope=group:telegram:<chatId>`, `user_id=*` |
-| Zalo group | Group scope + sender ID | Channel adapter, group thread metadata | Requires `file_writer` when group-gated | Requires `context_files` or `file_writer` and a real sender | `scope=group:zalo:<chatId>`, `user_id=*` |
-| Discord guild/channel | Guild scope + sender ID | Channel adapter | Requires `file_writer` when guild-gated | Requires `context_files` or `file_writer` and a real sender | `scope=guild:<id>` or matching group scope, `user_id=*` |
+| Telegram group | Group scope + sender ID | Channel adapter | Requires `file_writer` when group-gated | Requires `context_files` or `file_writer` and a real sender | `scope=group:<instance name>:<chatId>`, `user_id=*` |
+| Zalo group | Group scope + sender ID | Channel adapter, group thread metadata | Requires `file_writer` when group-gated | Requires `context_files` or `file_writer` and a real sender | `scope=group:<instance name>:<chatId>`, `user_id=*` |
+| Discord guild/channel | Guild scope + sender ID | Channel adapter | Requires `file_writer` when guild-gated | Requires `context_files` or `file_writer` and a real sender | `scope=guild:<id>:*`, `user_id=*` |
 | Scheduled / proactive run | System sender | Channel adapter | Denied for group-gated writes unless elevated context | Denied for protected group context writes | Configure explicit rules, or run from a dashboard/admin context |
 
 ## Zalo Context-Write Rule
@@ -61,7 +61,7 @@ What an agent can do depends on where the request came from. This table summariz
 A common Zalo group failure is an agent trying to write a protected context file — `SOUL.md`, `IDENTITY.md`, `AGENTS.md`, `USER.md`, `USER_PREDEFINED.md`, or `CAPABILITIES.md` — from a group session where the acting sender is missing. Protected context writes go through the group permission gate, which requires:
 
 - `sender_id` is a **real platform user**, not empty or synthetic.
-- `user_id` identifies the group scope, for example `group:zalo:<chatId>`.
+- `user_id` identifies the group scope, for example `group:my-zalo-oa:<chatId>`, where `my-zalo-oa` is the channel instance name.
 - The sender matches a `context_files` allow (or a legacy `file_writer` allow), including wildcard rows such as `user_id="*"`.
 - Missing tenant context or permission-store errors **fail closed** — the write is denied rather than allowed.
 
@@ -110,7 +110,7 @@ This mirrors the typed-credential precedence used by the git adapter (see [CLI C
 
 | Problem | Solution |
 |---------|----------|
-| Zalo group context write rejected | Ensure the message has a real `sender_id` and a matching `context_files` (or `file_writer`) allow for `group:zalo:<chatId>`. |
+| Zalo group context write rejected | Ensure the message has a real `sender_id` and a matching `context_files` (or `file_writer`) allow for `group:<instance name>:<chatId>`. |
 | Wildcard allow not taking effect | An individual `deny` beats a wildcard `allow`. Remove the deny or scope it more narrowly. |
 | Scheduled run can't write a group file | Proactive/system runs are denied for group-gated writes — configure an explicit rule or run from a dashboard/admin context. |
 | Reply sent by GoClaw never arrives | The channel adapter rejected delivery — GoClaw permissions and platform send permissions are independent. |

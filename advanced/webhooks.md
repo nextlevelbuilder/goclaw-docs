@@ -52,9 +52,9 @@ Response (201 Created):
 {
   "id": "f5a1...",
   "name": "billing-sync",
-  "secret_prefix": "wh_ABCD",
+  "secret_prefix": "wh_ABCDE",
   "secret": "wh_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH",
-  "hmac_signing_key": "a3f4...hex64chars",
+  "hmac_signing_key": "wh_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH",
   "kind": "llm",
   "rate_limit_per_min": 60,
   "require_hmac": true,
@@ -72,7 +72,7 @@ Response (201 Created):
 |-------|------|----------|-------|
 | `name` | string | yes | Max 100 chars |
 | `kind` | string | yes | `"llm"` or `"message"` |
-| `agent_id` | UUID | for `llm` kind | Agent to invoke |
+| `agent_id` | UUID | no | Agent to invoke. Set it for `llm` webhooks: creation succeeds without it, but every call then returns `400` |
 | `channel_id` | UUID | optional | Pin a `message` webhook to one channel instance |
 | `require_hmac` | bool | no | Force HMAC-only auth (disables bearer) |
 | `localhost_only` | bool | no | Restrict callers to 127.0.0.1/::1. Forced `true` on Lite |
@@ -104,13 +104,13 @@ Content-Type: application/json
 Signing algorithm:
 
 ```
-signing_key = hex.Decode(hmac_signing_key)   // hex_64 → 32 raw bytes
+signing_key = utf8_bytes(hmac_signing_key)   // the full "wh_..." string, not decoded
 payload     = "{unix_ts}.{request_body_bytes}"
 signature   = HMAC_SHA256(signing_key, payload)
 header      = "t={unix_ts},v1={hex(signature)}"
 ```
 
-`hmac_signing_key` equals `hex(SHA-256(raw_secret))`. The gateway never stores the raw secret — only its hash and an AES-256-GCM ciphertext used by background workers to recompute HMAC at delivery time.
+`hmac_signing_key` is the same string as `secret`. Use it as is; do not hex- or base32-decode it. The gateway never stores the raw secret in plaintext — only its hash and an AES-256-GCM ciphertext used by background workers to recompute HMAC at delivery time.
 
 **Timestamp skew.** Requests with `|now - t| > 300` seconds are rejected. Synchronize clocks via NTP.
 
@@ -141,9 +141,9 @@ Request fields:
 | `session_key` | string | no | Stable key for multi-turn conversation continuity |
 | `user_id` | string | no | External user identifier for scoping |
 | `model` | string | no | Per-request model override |
-| `mode` | string | no | `"sync"` (default) or `"async"` |
-| `callback_url` | string | required when async | HTTPS URL; validated against the SSRF policy |
-| `metadata` | object | no | Echoed back to the async callback (max 8 KB) |
+| `mode` | string | no | `"sync"` (default) or `"async"`. Supplying `callback_url` makes the call async even when `mode` is `"sync"` |
+| `callback_url` | string | required when async | `http` or `https` URL; validated against the SSRF policy |
+| `metadata` | object | no | Echoed back to the async callback. No separate size limit; the whole request body is capped at 1 MB |
 
 **Sync mode** times out at 30 seconds and returns the full agent output:
 
@@ -191,7 +191,7 @@ Sends a message to a user on a connected channel. **Standard edition only.**
 | `channel_name` | string | yes (unless the webhook has a bound `channel_id`) | Channel instance name |
 | `chat_id` | string | yes | Channel-specific recipient ID |
 | `content` | string | yes (unless `media_url`) | Text body; max 16 KB |
-| `media_url` | string | no | HTTPS URL. SSRF-guarded + HEAD-probed before fetch |
+| `media_url` | string | no | `http` or `https` URL. SSRF-guarded + HEAD-probed before fetch |
 | `media_caption` | string | no | Caption for media |
 | `fallback_to_text` | bool | no | If true, send text-only when channel cannot handle media |
 
@@ -214,15 +214,17 @@ Response:
 All webhook endpoints accept an `Idempotency-Key` header (max 255 chars).
 
 - First request with a key: processed normally.
-- Same key + identical body: returns the cached response with `200 OK`.
+- Same key + identical body: returns the stored response with `200 OK`. If no response is stored, because the first call is still running or has failed, returns `202 Accepted` with `{"status": "...", "call_id": "..."}`. A failed call is not run again under the same key; send a new key to retry it.
 - Same key + different body: returns `409 Conflict` (`webhook.idempotency_conflict`).
-- Keys expire after 24 hours (`webhook_calls` table TTL).
+- A key keeps matching until its `webhook_calls` row is deleted. Finished rows are pruned 30 days after the call was created.
 
 Use a UUID or a hash of the request payload. Re-send the **exact same body** on retry.
 
 ## Outbound callbacks
 
 Async LLM calls deliver results to `callback_url` via `HTTP POST`. Delivery is **at-least-once** — receivers must be idempotent.
+
+The agent's response is saved only after a successful delivery, so each retry **runs the agent again**. The output can differ between attempts, and token usage and tool side effects can repeat.
 
 Every attempt carries these headers:
 
@@ -252,15 +254,14 @@ Payload:
 
 Retry schedule (±10% jitter):
 
-| Attempt | Delay |
+| Failed attempt | Delay before the next attempt |
 |---------|-------|
-| 1 | 30 seconds |
-| 2 | 2 minutes |
-| 3 | 10 minutes |
-| 4 | 1 hour |
-| 5 | 6 hours |
+| 1 | 2 minutes |
+| 2 | 10 minutes |
+| 3 | 1 hour |
+| 4 | 6 hours |
 
-After 5 failures the row moves to `status=dead`. A `429 Retry-After` from the receiver is respected (capped at 6 hours). `4xx` responses other than `429` are treated as permanent failures. Any `2xx` marks the delivery as done.
+After 5 failed attempts (the first delivery plus 4 retries) the row moves to `status=dead`. A `429 Retry-After` from the receiver is respected (capped at 6 hours). `4xx` responses other than `429` are treated as permanent failures. Any `2xx` marks the delivery as done.
 
 ## Verifying signatures
 
@@ -287,14 +288,10 @@ func verify(body []byte, sigHeader, hmacSigningKey string) error {
             sigHex = part[3:]
         }
     }
-    if abs(time.Now().Unix()-ts) > 300 {
+    if skew := time.Now().Unix() - ts; skew > 300 || skew < -300 {
         return fmt.Errorf("timestamp skew")
     }
-    key, err := hex.DecodeString(hmacSigningKey)
-    if err != nil {
-        return err
-    }
-    mac := hmac.New(sha256.New, key)
+    mac := hmac.New(sha256.New, []byte(hmacSigningKey))
     fmt.Fprintf(mac, "%d.", ts)
     mac.Write(body)
     expected := mac.Sum(nil)
@@ -311,11 +308,10 @@ func verify(body []byte, sigHeader, hmacSigningKey string) error {
 ```js
 const crypto = require('crypto');
 
-function signWebhookRequest(body, hmacSigningKeyHex) {
+function signWebhookRequest(body, hmacSigningKey) {
   const ts = Math.floor(Date.now() / 1000);
-  const key = Buffer.from(hmacSigningKeyHex, 'hex');
   const payload = Buffer.concat([Buffer.from(`${ts}.`), Buffer.from(body)]);
-  const sig = crypto.createHmac('sha256', key).update(payload).digest('hex');
+  const sig = crypto.createHmac('sha256', hmacSigningKey).update(payload).digest('hex');
   return { ts, header: `t=${ts},v1=${sig}` };
 }
 
@@ -338,9 +334,9 @@ await fetch('https://gw.example.com/v1/webhooks/llm', {
 ```python
 import hashlib, hmac, json, os, time, requests
 
-def sign(body: bytes, hmac_signing_key_hex: str) -> str:
+def sign(body: bytes, hmac_signing_key: str) -> str:
     ts = int(time.time())
-    key = bytes.fromhex(hmac_signing_key_hex)
+    key = hmac_signing_key.encode()
     payload = f"{ts}.".encode() + body
     sig = hmac.new(key, payload, hashlib.sha256).hexdigest()
     return f"t={ts},v1={sig}"
@@ -381,11 +377,11 @@ On Lite, every webhook is auto-created with `localhost_only=true`. A `PATCH` tha
 
 ## Security
 
-- **SSRF protection.** `media_url` and `callback_url` are validated against the SSRF policy and HEAD-probed; callback URLs are re-validated at delivery time to defeat DNS rebinding (`security.webhook.callback_ssrf_blocked`).
+- **SSRF protection.** `media_url` and `callback_url` accept `http` and `https` and are validated against the SSRF policy. `media_url` is also HEAD-probed; callback URLs are re-validated at delivery time to defeat DNS rebinding (`security.webhook.callback_ssrf_blocked`).
 - **Secret storage.** Only `SHA-256(secret)` and an AES-256-GCM ciphertext are persisted; raw secrets are never logged.
 - **Tenant isolation.** Agents and channels must belong to the webhook's tenant (`security.webhook.tenant_mismatch`).
 - **Rotation.** `POST /v1/webhooks/{id}/rotate` invalidates the old secret immediately — there is no grace window. Coordinate the cutover with your callers.
-- **Encryption key.** `GOCLAW_ENCRYPTION_KEY` (base64, 32 raw bytes) must be the same across every gateway replica. Rotating it re-encrypts all webhook secrets via the standard key-rotation migration.
+- **Encryption key.** `GOCLAW_ENCRYPTION_KEY` (base64, 32 raw bytes) must be the same across every gateway replica. GoClaw does not re-encrypt stored values when you change it: existing webhook secrets, and every other value encrypted with the old key, can no longer be decrypted. HMAC auth and async callbacks then fail until you rotate each webhook's secret.
 
 ## Audit payload
 

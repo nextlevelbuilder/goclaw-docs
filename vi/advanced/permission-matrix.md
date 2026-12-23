@@ -26,7 +26,7 @@ Agent có thể được sửa một phần cấu hình từ chat (ví dụ bậ
 
 | Trường | Ví dụ | Ý nghĩa |
 |--------|-------|---------|
-| `scope` | `agent`, `group:*`, `group:zalo:123`, `group:telegram:-100`, `*` | Nơi grant áp dụng. |
+| `scope` | `agent`, `group:*`, `group:my-zalo-oa:123`, `group:my-telegram-bot:-100`, `guild:<id>:*`, `*` | Nơi grant áp dụng. Trong scope `group:`, phần ở giữa là **tên instance** của channel, không phải tên nền tảng. |
 | `config_type` | `file_writer`, `heartbeat`, `cron`, `context_files`, `*` | Họ hành động nào được grant bao phủ. |
 | `user_id` | `123456`, `zalo-user-id`, `*` | Grant áp dụng cho ai. `*` cấp cho mọi thành viên trong scope đã chọn. |
 | `permission` | `allow`, `deny` | Quyết định. Một deny có thể ghi đè một allow rộng hơn. |
@@ -35,13 +35,13 @@ Agent có thể được sửa một phần cấu hình từ chat (ví dụ bậ
 
 Khi nhiều row match một yêu cầu, GoClaw resolve từ trên xuống và dừng ở cái đầu tiên áp dụng:
 
-1. Deny cá nhân.
+1. Deny cá nhân (row cho đúng `user_id` đó).
 2. Allow cá nhân.
-3. Deny wildcard theo scope/user.
-4. Allow wildcard theo scope/user.
+3. Deny `user_id="*"`.
+4. Allow `user_id="*"`.
 5. Mặc định deny.
 
-Vì vậy một `deny` cụ thể cho một user luôn thắng một `allow` wildcard, và bất cứ thứ gì không match đều bị từ chối theo mặc định.
+Chỉ wildcard ở `user_id` mới hạ mức ưu tiên của một row. Row cho một user cụ thể vẫn là row cá nhân ngay cả khi `scope` hoặc `config_type` của nó là wildcard. Vì vậy một `deny` cụ thể cho một user luôn thắng một `allow` wildcard, và bất cứ thứ gì không match đều bị từ chối theo mặc định.
 
 ## Ma trận channel
 
@@ -51,9 +51,9 @@ Một agent được làm gì phụ thuộc vào nơi yêu cầu phát sinh. B�
 |-----------------|------------------|-----------|--------------------|------------------------------|------------------------|
 | Dashboard | Theo RBAC | N/A | Đường admin/operator, rồi ranh giới workspace | Đường admin, rồi context interceptor | Dùng tab Permissions |
 | Direct message | Theo truy cập agent/session | Channel adapter | Cho phép theo ranh giới workspace | Cho phép theo quy tắc agent/context | Thường không cần |
-| Group Telegram | Scope group + sender ID | Channel adapter | Cần `file_writer` khi bị gate theo group | Cần `context_files` hoặc `file_writer` và sender thật | `scope=group:telegram:<chatId>`, `user_id=*` |
-| Group Zalo | Scope group + sender ID | Channel adapter, metadata thread group | Cần `file_writer` khi bị gate theo group | Cần `context_files` hoặc `file_writer` và sender thật | `scope=group:zalo:<chatId>`, `user_id=*` |
-| Guild/channel Discord | Scope guild + sender ID | Channel adapter | Cần `file_writer` khi bị gate theo guild | Cần `context_files` hoặc `file_writer` và sender thật | `scope=guild:<id>` hoặc scope group khớp, `user_id=*` |
+| Group Telegram | Scope group + sender ID | Channel adapter | Cần `file_writer` khi bị gate theo group | Cần `context_files` hoặc `file_writer` và sender thật | `scope=group:<tên instance>:<chatId>`, `user_id=*` |
+| Group Zalo | Scope group + sender ID | Channel adapter, metadata thread group | Cần `file_writer` khi bị gate theo group | Cần `context_files` hoặc `file_writer` và sender thật | `scope=group:<tên instance>:<chatId>`, `user_id=*` |
+| Guild/channel Discord | Scope guild + sender ID | Channel adapter | Cần `file_writer` khi bị gate theo guild | Cần `context_files` hoặc `file_writer` và sender thật | `scope=guild:<id>:*`, `user_id=*` |
 | Chạy theo lịch / proactive | Sender hệ thống | Channel adapter | Từ chối ghi bị gate theo group trừ khi context được nâng quyền | Từ chối ghi context group được bảo vệ | Cấu hình quy tắc rõ ràng, hoặc chạy từ context dashboard/admin |
 
 ## Quy tắc ghi context Zalo
@@ -61,7 +61,7 @@ Một agent được làm gì phụ thuộc vào nơi yêu cầu phát sinh. B�
 Một lỗi group Zalo phổ biến là agent cố ghi một file context được bảo vệ — `SOUL.md`, `IDENTITY.md`, `AGENTS.md`, `USER.md`, `USER_PREDEFINED.md`, hoặc `CAPABILITIES.md` — từ một session group nơi sender đang thiếu. Ghi context được bảo vệ đi qua group permission gate, yêu cầu:
 
 - `sender_id` là **user nền tảng thật**, không rỗng hoặc tổng hợp.
-- `user_id` xác định scope group, ví dụ `group:zalo:<chatId>`.
+- `user_id` xác định scope group, ví dụ `group:my-zalo-oa:<chatId>`, trong đó `my-zalo-oa` là tên channel instance.
 - Sender match một allow `context_files` (hoặc một allow `file_writer` cũ), bao gồm cả row wildcard như `user_id="*"`.
 - Thiếu tenant context hoặc lỗi permission-store sẽ **fail closed** — ghi bị từ chối thay vì được phép.
 
@@ -110,7 +110,7 @@ Khi một tool chạy trong context channel, GoClaw resolve credential theo th�
 
 | Vấn đề | Giải pháp |
 |--------|-----------|
-| Ghi context group Zalo bị từ chối | Đảm bảo message có `sender_id` thật và một allow `context_files` (hoặc `file_writer`) khớp cho `group:zalo:<chatId>`. |
+| Ghi context group Zalo bị từ chối | Đảm bảo message có `sender_id` thật và một allow `context_files` (hoặc `file_writer`) khớp cho `group:<tên instance>:<chatId>`. |
 | Allow wildcard không có hiệu lực | Một `deny` cá nhân thắng một `allow` wildcard. Bỏ deny hoặc thu hẹp scope của nó. |
 | Chạy theo lịch không ghi được file group | Lượt proactive/hệ thống bị từ chối ghi bị gate theo group — cấu hình một quy tắc rõ ràng hoặc chạy từ context dashboard/admin. |
 | Reply do GoClaw gửi không bao giờ tới | Channel adapter đã từ chối phân phối — quyền GoClaw và quyền gửi của nền tảng độc lập với nhau. |
