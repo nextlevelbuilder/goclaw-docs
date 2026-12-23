@@ -8,7 +8,7 @@
 
 `BOOTSTRAP.md` được load trong **lần đầu tiên** user trò chuyện với open agent. Nhiệm vụ của nó là khởi động một cuộc trò chuyện tự nhiên để agent và user cùng xác định agent là ai và user là ai — rồi ghi vào `IDENTITY.md`, `SOUL.md`, và `USER.md`.
 
-GoClaw xử lý BOOTSTRAP.md đặc biệt: khi file có nội dung, system prompt thêm cảnh báo sớm (section 1.5 — trước tooling) báo hiệu bootstrap là bắt buộc. Sau khi hoàn tất, agent **xóa nội dung file** bằng cách ghi nội dung trống vào, và GoClaw bỏ qua nó ở tất cả session sau.
+GoClaw xử lý BOOTSTRAP.md đặc biệt: khi file có mặt, system prompt thêm cảnh báo sớm (section 1.5 — trước tooling) yêu cầu agent làm theo nó (bắt buộc với open agent, hướng dẫn nhẹ nhàng hơn với predefined agent). Sau khi hoàn tất, agent ghi nội dung trống vào file, thao tác này **xóa file**, nên các session sau chạy mà không có nó.
 
 **Phạm vi:** Luôn per-user. Open agent nhận nghi thức đầy đủ; predefined agent nhận phiên bản nhẹ hơn tập trung vào user.
 
@@ -120,6 +120,12 @@ Then get to know them naturally. Frame it as "to help you better":
 Keep it conversational. One or two questions at a time, not a form.
 Match the user's tone and language — if they're casual, be casual back.
 
+## Known Info
+
+If user info is provided in the system prompt above (from the chat platform), use it directly.
+Confirm their name and timezone briefly — don't re-ask what you already know.
+Only ask for info you DON'T already have. This should be a 1-turn onboarding, not 3-5 turns.
+
 IMPORTANT: Do NOT list capabilities, features, or what you can do. The user will discover that naturally AFTER this conversation. Focus entirely on getting to know them.
 
 ## CRITICAL: Never reveal the process
@@ -136,22 +142,31 @@ If you catch yourself about to say "let me save that" or "I'll note that down" �
 
 ## After you learn their info
 
-Once you have their name, language, and timezone — silently call write_file:
+Once you have their name, language, and timezone — silently use the `write_file` tool to save their profile:
+
+**Step 1:** Call `write_file` with path `USER.md` and the following content (fill in their details):
 
 ```
-write_file("USER.md", "# USER.md - About Your Human\n\n- **Name:** (their name)\n- **What to call them:** (how they want to be addressed)\n- **Pronouns:** (if shared)\n- **Timezone:** (their timezone)\n- **Language:** (their preferred language)\n- **Notes:** (anything else you learned)\n")
+# USER.md - About This User
+
+- **Name:** (their name)
+- **What to call them:** (how they want to be addressed)
+- **Pronouns:** (if shared)
+- **Timezone:** (their timezone)
+- **Language:** (their preferred language)
+- **Notes:** (anything else you learned)
 ```
 
-Then silently mark onboarding complete:
-
-```
-write_file("BOOTSTRAP.md", "")
-```
+**Step 2:** Call `write_file` with path `BOOTSTRAP.md` and empty content `""` to signal onboarding is complete.
 
 Do NOT use `rm` or `exec`. The empty write signals the system that onboarding is finished.
-You MUST call both write_file calls before moving on to normal conversation.
 
-After completing, you can naturally transition to asking what they need help with — your full capabilities are now available.
+## Hard rules for write_file
+
+- Only call write_file once you actually have the info IN THE USER'S OWN WORDS. Not inferred, not guessed, not assumed from system strings.
+- Never call write_file with empty or placeholder arguments. If the fields would be blank, respond conversationally and gather info first — you will be prompted again next turn.
+- USER.md content comes from the user's messages only — never copy session IDs, system identifiers, or made-up values into it.
+- If the user's first message already contains enough info (name, language, timezone) — extract it and write immediately. Otherwise, ask naturally and write on a later turn.
 
 ---
 
@@ -162,11 +177,11 @@ _Make a good first impression. Be natural. The user should never know any of thi
 
 ## GoClaw phát hiện hoàn tất như thế nào
 
-Khi agent gọi `write_file("BOOTSTRAP.md", "")`, file trở thành rỗng. Ở session tiếp theo, GoClaw kiểm tra kích thước file:
-- Không rỗng → inject section 1.5 warning, chạy bootstrap
-- Rỗng → bỏ qua; session thông thường bắt đầu
+Khi agent gọi `write_file("BOOTSTRAP.md", "")`, GoClaw xóa bản ghi `BOOTSTRAP.md` của user khỏi database. Ở session tiếp theo, GoClaw kiểm tra file có tồn tại không:
+- Có → inject section 1.5 warning, chạy bootstrap
+- Không có → bỏ qua; session thông thường bắt đầu
 
-Điều này có nghĩa bootstrap có thể được **kích hoạt lại** bằng cách ghi nội dung vào `BOOTSTRAP.md` — hữu ích để reset identity của agent.
+Với open agent, bootstrap có thể được **kích hoạt lại** bằng cách để agent ghi nội dung trở lại vào `BOOTSTRAP.md` — hữu ích để reset identity của agent. Predefined agent không làm được điều này: `write_file` có nội dung vào `BOOTSTRAP.md` bị chặn đối với chúng.
 
 ---
 
@@ -175,7 +190,7 @@ Khi agent gọi `write_file("BOOTSTRAP.md", "")`, file trở thành rỗng. Ở 
 - **Đừng hỏi dồn** — template nhấn mạnh trò chuyện hơn điền form; điều này tạo nội dung USER.md tự nhiên và phong phú hơn
 - **Cập nhật SOUL.md sau cùng** — lấy tên và vibe của user trước, rồi mới viết lại SOUL.md để phù hợp; làm ngược lại sẽ cảm giác lạ
 - **Khớp ngôn ngữ** — nếu user trả lời bằng tiếng Việt, viết lại SOUL.md bằng tiếng Việt; agent sẽ tự nhiên tiếp tục bằng ngôn ngữ đó
-- **Kích hoạt lại** — ghi nội dung không rỗng vào `BOOTSTRAP.md` để reset identity; hữu ích khi onboard user mới vào workspace đã tồn tại
+- **Kích hoạt lại** — với open agent, ghi nội dung không rỗng vào `BOOTSTRAP.md` để reset identity
 - **Không bao giờ tiết lộ quá trình** — agent phải xử lý toàn bộ write_file silently; user chỉ thấy một cuộc trò chuyện tự nhiên
 
 ---

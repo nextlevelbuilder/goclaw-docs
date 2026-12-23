@@ -24,13 +24,13 @@ graph TD
 
 | Tầng | Lưu trữ | Nội dung | Thời gian tồn tại | Tìm kiếm |
 |------|---------|---------|---------|--------|
-| **L0 Working** | `memory_documents` + `memory_embeddings` | Thông tin agent tự lưu, ghi chú auto-flush, kết quả dreaming | Vĩnh viễn cho đến khi xóa | Hybrid FTS + vector |
-| **L1 Episodic** | `episodic_summaries` | Tóm tắt session, key topic, L0 abstract (cộng thêm [facts từ channel thụ động đã duyệt](#passive-channel-memory-extraction)) | 90 ngày (có thể cấu hình) | FTS + HNSW vector |
+| **L0 Working** | `memory_documents` + `memory_chunks` (văn bản và embedding) | Thông tin agent tự lưu, ghi chú auto-flush, kết quả dreaming | Vĩnh viễn cho đến khi xóa | Hybrid FTS + vector |
+| **L1 Episodic** | `episodic_summaries` | Tóm tắt session, key topic, L0 abstract (cộng thêm [facts từ channel thụ động đã duyệt](#passive-channel-memory-extraction)) | 90 ngày | FTS + HNSW vector |
 | **L2 Semantic** | Bảng Knowledge Graph | Thực thể, quan hệ, cửa sổ hiệu lực temporal | Vĩnh viễn | Duyệt đồ thị |
 
 ### Ranh giới tầng và quy tắc thăng cấp
 
-- **Session → L1**: Khi session kết thúc, `episodic_worker` tóm tắt session thành một dòng trong `episodic_summaries`. Dùng compaction summary nếu có; nếu không thì gọi LLM với tin nhắn session (timeout 30 giây, tối đa 1.024 token).
+- **Session → L1**: Sau một lần chạy agent, `episodic_worker` tóm tắt session thành một dòng trong `episodic_summaries`, trừ khi session đó đã có sẵn (xem [`episodic_worker`](#episodic_worker)). Dùng compaction summary nếu có; nếu không thì gọi LLM với tin nhắn session (timeout 30 giây, tối đa 1.024 token).
 - **L1 → L2**: Sau khi mỗi episodic summary được tạo, `semantic_worker` trích xuất các thực thể và quan hệ KG từ văn bản tóm tắt và đưa vào knowledge graph với hiệu lực temporal (`valid_from` = now).
 - **L1 → L0**: Khi có ≥5 episodic entry chưa được promoted cho một cặp agent/user, `dreaming_worker` tổng hợp chúng thành tài liệu Markdown dài hạn ghi vào `_system/dreaming/YYYYMMDD-consolidated.md` và đánh dấu các episode là đã promoted.
 
@@ -40,7 +40,7 @@ graph TD
 graph LR
     W[Agent ghi<br/>MEMORY.md hoặc memory/*] --> CH[Chunk<br/>Chia theo đoạn văn]
     CH --> EM[Embed<br/>Tạo vector]
-    EM --> DB[(PostgreSQL<br/>memory_documents +<br/>memory_embeddings)]
+    EM --> DB[(PostgreSQL<br/>memory_documents +<br/>memory_chunks)]
     Q[Agent truy vấn memory] --> HS[Hybrid Search<br/>FTS + Vector]
     HS --> DB
     DB --> R[Kết quả xếp hạng]
@@ -76,7 +76,7 @@ Kết quả sau đó được xếp hạng:
 
 **Embedding cache**: Bảng `embedding_cache` được tích hợp vào hot path `IndexDocument`. Việc re-index nội dung không thay đổi sẽ tái sử dụng embedding đã cache thay vì gọi embedding provider, giảm độ trễ và chi phí API.
 
-**Fallback**: nếu tìm kiếm per-user không có kết quả, GoClaw tự động fallback sang memory toàn cục. Áp dụng cho cả `MEMORY.md` và file `memory/*.md`.
+**Phạm vi**: mỗi lần tìm kiếm bao gồm cả tài liệu của user hiện tại và tài liệu global của agent, sau đó merge và xếp hạng như trên. Áp dụng cho cả `MEMORY.md` và file `memory/*.md`. `memory_get` thì khác: nó đọc bản của user trước và chỉ dùng bản global khi user không có bản nào.
 
 ### Knowledge Graph Search
 
@@ -110,14 +110,14 @@ sequenceDiagram
 
 ### `episodic_worker`
 
-**Trigger**: sự kiện `session.completed`
-**Hành động**: Tạo một dòng `episodic_summaries` cho mỗi session hoàn thành.
+**Trigger**: sự kiện `session.completed`, được phát sau mỗi lần chạy agent
+**Hành động**: Tạo một dòng `episodic_summaries` cho session.
 
-- Kiểm tra `source_id` (`sessionKey:compactionCount`) để ngăn tạo summary trùng lặp.
+- Kiểm tra `source_id` (`sessionKey:compactionCount`) để ngăn tạo summary trùng lặp. Giá trị count là số lần mid-loop compaction trong riêng lần chạy đó, không phải trong cả session. Vì vậy các lần chạy không có mid-loop compaction dùng chung một `source_id`, và chỉ lần đầu tiên trong số đó tạo summary.
 - Dùng compaction summary nếu có; nếu không đọc tin nhắn session và gọi LLM với timeout 30 giây.
 - Tạo **L0 abstract** — tóm tắt extractive 1 câu (~200 rune) để inject context nhanh, không gọi LLM.
 - Trích xuất `key_topics` là các cụm danh từ riêng viết hoa để tăng cường FTS.
-- Đặt `expires_at` là 90 ngày kể từ khi tạo (có thể cấu hình qua `episodic_ttl_days`).
+- Đặt `expires_at` là 90 ngày kể từ khi tạo.
 - Phát sự kiện `episodic.created` cho các worker phía sau.
 
 ### `semantic_worker`
@@ -146,8 +146,8 @@ sequenceDiagram
 **Trigger**: sự kiện `episodic.created`
 **Hành động**: Tổng hợp các episodic summary chưa được promoted thành memory L0 dài hạn.
 
-- **Debounce**: bỏ qua nếu đã chạy trong vòng 10 phút gần nhất cho cùng cặp agent/user.
-- **Ngưỡng**: yêu cầu ≥5 episodic entry chưa promoted trước khi chạy (có thể cấu hình).
+- **Debounce**: bỏ qua nếu đã chạy trong vòng 10 phút gần nhất cho cùng cặp agent/user (`memory_config.dreaming.debounce_ms`).
+- **Ngưỡng**: yêu cầu ≥5 episodic entry chưa promoted trước khi chạy (`memory_config.dreaming.threshold`).
 - Lấy tối đa 10 entry chưa promoted và gọi LLM để tổng hợp thông tin dài hạn (tối đa 4.096 token).
 - Prompt tổng hợp trích xuất: sở thích người dùng, thông tin dự án, pattern lặp lại, quyết định quan trọng.
 - Ghi kết quả vào `_system/dreaming/YYYYMMDD-consolidated.md` trong L0 memory và lập chỉ mục cho tìm kiếm.
@@ -199,16 +199,29 @@ Bật theo từng channel instance dưới `config.passive_memory` (xem [Channel
 **Auto-injector** tự động đưa các memory liên quan vào system prompt của agent ở đầu mỗi turn, trước khi gọi LLM.
 
 - **Interface**: `AutoInjector.Inject(ctx, InjectParams)` — được gọi một lần mỗi turn trong giai đoạn build context.
-- **Cách hoạt động**: Kiểm tra tin nhắn của người dùng với memory index. Trả về phần được định dạng cho system prompt (chuỗi rỗng nếu không có gì liên quan). Ngân sách: tối đa ~200 token L0 abstract.
-- **Tham số mặc định** (có thể ghi đè per-agent trong `agents.settings` JSONB):
+- **Cách hoạt động**: Kiểm tra tin nhắn của người dùng với memory index. Trả về phần được định dạng cho system prompt (chuỗi rỗng nếu không có gì liên quan). Tối đa 5 L0 abstract được inject; không có giới hạn token.
+- **Giá trị cố định** (giống nhau cho mọi agent, không có cài đặt để thay đổi hay tắt chúng):
 
-| Tham số | Mặc định | Mô tả |
-|---------|---------|-------|
-| `auto_inject_enabled` | `true` | Bật/tắt auto-injection |
-| `auto_inject_threshold` | `0.3` | Điểm liên quan tối thiểu (0–1) để memory được inject |
-| `auto_inject_max_tokens` | `200` | Ngân sách token cho phần memory được inject |
-| `episodic_ttl_days` | `90` | Số ngày trước khi episodic summary hết hạn |
-| `consolidation_enabled` | `true` | Bật/tắt pipeline consolidation |
+| Hành vi | Giá trị |
+|---------|---------|
+| Auto-injection và consolidation | Luôn bật |
+| Điểm liên quan tối thiểu (0–1) để memory được inject | `0.3` |
+| Số memory tối đa được inject mỗi turn | `5` |
+| Thời gian tồn tại của episodic summary | 90 ngày |
+
+Phần duy nhất của pipeline có thể tinh chỉnh theo từng agent là dreaming worker, trong `memory_config.dreaming`:
+
+```json
+{
+  "memory_config": {
+    "dreaming": {
+      "enabled": true,
+      "threshold": 5,
+      "debounce_ms": 600000
+    }
+  }
+}
+```
 
 Injector trả về `InjectResult` với các trường quan sát: `MatchCount`, `Injected` và `TopScore`.
 
@@ -233,7 +246,7 @@ Memory dành cho những thứ đáng nhớ mãi mãi. Session dành cho luồng
 
 Trong quá trình [auto-compaction](../../core-concepts/sessions-and-history.md), GoClaw trích xuất thông tin quan trọng từ cuộc hội thoại và lưu vào memory trước khi tóm tắt history.
 
-- **Trigger**: >50 tin nhắn HOẶC >85% context window (một trong hai điều kiện kích hoạt compaction)
+- **Trigger**: sau một lần chạy, khi token history ước tính vượt 85% context window; hoặc trong một lần chạy, khi history không còn vừa ngân sách của nó (xem [Mid-Loop Compaction](./sessions-and-history.md#nén-giữa-vòng-lặp-mid-loop-compaction)). Số lượng tin nhắn không ảnh hưởng
 - **Quy trình**: Flush đồng bộ, tối đa 5 lần lặp, timeout 90 giây
 - **Những gì được lưu**: Thông tin quan trọng, tùy chọn người dùng, quyết định, action item
 - **Thứ tự**: Memory flush chạy **trước** khi compaction history — thông tin được lưu bền vững trước, sau đó history mới được tóm tắt và rút gọn
@@ -250,7 +263,7 @@ GoClaw nhận diện bốn loại file memory:
 
 | File | Vai trò | Ghi chú |
 |---|---|---|
-| `MEMORY.md` | Memory có cấu trúc (Markdown) | File chính; tự động đưa vào system prompt |
+| `MEMORY.md` | Memory có cấu trúc (Markdown) | File chính; không được đưa vào system prompt — agent đọc nó bằng `memory_search` hoặc `memory_get` |
 | `memory.md` | Fallback cho `MEMORY.md` | Được kiểm tra nếu thiếu `MEMORY.md` |
 | `MEMORY.json` | Index machine-readable | Deprecated — không còn được khuyến nghị |
 | Inline (`memory/*.md`) | File theo ngày từ auto-flush | Được lập chỉ mục và tìm kiếm; ví dụ `memory/2026-03-23.md` |
@@ -262,18 +275,28 @@ Tất cả variant `.md` đều được chunk, embed và tìm kiếm qua `memor
 Memory cần:
 
 - **PostgreSQL 15+** với extension `pgvector`
-- Một **embedding provider** được cấu hình (OpenAI, Anthropic, hoặc tương thích)
-- `memory: true` trong agent config (bật mặc định)
+- Một **embedding provider** được cấu hình (OpenAI hoặc provider tương thích OpenAI có cung cấp embedding). Các provider Anthropic native, Vertex, ChatGPT OAuth, Claude CLI, và ACP không dùng được cho embedding
+- `memory_config.enabled` không bị đặt thành `false` trên agent (memory bật mặc định)
 
-Đặt `memory: false` trong config của agent để tắt hoàn toàn memory cho agent đó — không đọc, không ghi, không auto-flush.
+Để tắt memory cho một agent, đặt `memory_config` của agent đó:
+
+```json
+{
+  "memory_config": { "enabled": false }
+}
+```
+
+Thao tác này loại bỏ hướng dẫn memory khỏi system prompt của agent. Để bỏ luôn các memory tool, thêm `memory_search` và `memory_get` vào danh sách `deny` trong `tools_config` của agent.
 
 ## Chia sẻ Memory trong Team
 
-Khi các agent làm việc theo [team](#agent-teams), thành viên có thể **đọc memory của leader** dưới dạng fallback:
+Khi các agent làm việc theo [team](/teams-what-are-teams), thành viên có thể **đọc memory của leader** trong khi thực hiện task do team dispatch:
 
-- **`memory_search`**: Tìm trong memory riêng của thành viên trước. Nếu không có kết quả, tự động fallback sang memory của leader và merge kết quả.
+- **`memory_search`**: Luôn tìm trong cả memory riêng của thành viên lẫn memory của leader, rồi merge kết quả.
 - **`memory_get`**: Đọc từ memory riêng trước. Nếu file không tìm thấy, fallback sang memory của leader.
-- **Ghi bị chặn**: Thành viên team không thể lưu hoặc sửa memory — chỉ leader mới có quyền ghi. Thành viên cố ghi sẽ nhận: *"memory is read-only for team members"*.
+- **Ghi bị chặn**: Trong khi thực hiện task được dispatch, thành viên không thể lưu hoặc sửa memory — chỉ leader mới có quyền ghi. Thành viên cố ghi sẽ nhận: *"memory is read-only for team members"*.
+
+Khi thành viên chat trực tiếp với người dùng, ngoài task của team, những điều trên không áp dụng: nó đọc và ghi memory riêng như bình thường.
 
 Điều này cho phép chia sẻ kiến thức trong team mà không cần sao chép. Leader tích lũy kiến thức chung, và tất cả thành viên tự động hưởng lợi.
 
@@ -282,10 +305,10 @@ Khi các agent làm việc theo [team](#agent-teams), thành viên có thể **�
 | Vấn đề | Giải pháp |
 |--------|-----------|
 | Memory search không trả kết quả | Kiểm tra extension pgvector đã cài; xác minh embedding provider đã cấu hình |
-| Agent quên mọi thứ | Đảm bảo `memory: true` trong config; kiểm tra auto-compaction có chạy không |
+| Agent quên mọi thứ | Đảm bảo `memory_config.enabled` không phải là `false`; kiểm tra auto-compaction có chạy không |
 | Memory không liên quan xuất hiện | Memory tích lũy theo thời gian; cân nhắc xóa memory cũ qua API |
 | Episodic summary không được tạo | Xác minh consolidation worker đã đăng ký lúc khởi động; kiểm tra event bus đang chạy |
-| dreaming_worker không bao giờ promote | Kiểm tra ≥5 session đã hoàn thành cho cặp agent/user; xem log debounce |
+| dreaming_worker không bao giờ promote | Kiểm tra có ≥5 episodic summary chưa promoted cho cặp agent/user (thường mỗi session một summary), và `memory_config.dreaming.enabled` không phải là `false`; xem log debounce |
 | Passive channel memory không trích xuất | `passive_memory.enabled` đang tắt, cuộc hội thoại không phải group (chỉ group ở v1), hoặc buffer có ít hơn `min_messages`. Các item đã approve cũng cần được duyệt trừ khi `review_mode` bị tắt. |
 
 ## Tiếp theo

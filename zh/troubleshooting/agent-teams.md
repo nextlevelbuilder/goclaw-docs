@@ -6,7 +6,7 @@
 
 ## 概览
 
-Agent team 让 lead agent 通过共享任务板、消息和共享工作区目录协调多个 member agent 的工作。大多数问题分为四类：团队设置、任务生命周期、派发失败和消息错误。
+Agent team 让 lead agent 通过共享任务板、任务评论和共享工作区目录协调多个 member agent 的工作。大多数问题分为四类：团队设置、任务生命周期、派发失败和评论错误。
 
 ## 团队创建
 
@@ -30,25 +30,23 @@ Agent team 让 lead agent 通过共享任务板、消息和共享工作区目录
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| 任务卡在 `pending` 状态 | 未分配 owner 或阻塞任务尚未完成 | 通过仪表盘分配 owner，或等待阻塞任务完成——解除阻塞的任务 5 分钟内自动派发 |
-| `only the team lead can perform this action` | Member agent 尝试了仅 lead 可执行的操作（创建/删除任务）| 只有 lead agent 的会话可以创建或删除任务；检查哪个 agent 在调用 `team_tasks` |
+| 任务卡在 `pending` 或 `blocked` 状态 | 未分配 owner（`pending`），或阻塞任务尚未结束（`blocked`） | 通过仪表盘分配 owner，或等待阻塞任务结束——当成员在阻塞任务上的运行结束时，解除阻塞的任务会被派发 |
+| `only the team lead can perform this action` | Member agent 尝试了仅 lead 可执行的操作（cancel、update、approve、reject 或 retry） | 只有 lead agent 的会话可以执行此操作；检查哪个 agent 在调用 `team_tasks` |
 | `only the assigned task owner can update progress` | Lead 尝试更新 member 任务的进度 | 进度更新必须来自分配的 member agent；任务完成时 lead 会自动收到结果 |
 | `blocked_by contains invalid task ID` | `blocked_by` 列表引用了不存在或不属于本团队的任务 UUID | 先创建依赖任务；在 `blocked_by` 中使用其返回的 UUID |
-| `assignee not found` 或 `agent is not a member of this team` | 受托人 key 有误或 agent 已从团队中移除 | 用 `team_tasks(action="list_members")` 验证 agent key；如需要重新添加 agent |
+| `assignee not found` 或 `agent is not a member of this team` | 受托人 key 有误或 agent 已从团队中移除 | 在仪表盘团队页面的成员列表中验证 agent key（agent 也会在 `team_tasks(action="list")` 的 `hint` 字段中获得它）；如需要重新添加 agent |
 | `You must check existing tasks first` | Agent 未先搜索重复任务就调用了 `create` | 创建新任务前先调用 `team_tasks(action="search", query="<keywords>")` |
-| 任务已删除但仍被引用 | 任务在 `in_progress` 状态时被删除 | 只有 `completed`、`failed` 或 `cancelled` 的任务才能删除；先取消任务 |
+| `task is not in a deletable state` | 在仪表盘中或通过 `teams.tasks.delete` 尝试删除仍处于活跃状态的任务 | 只有 `completed`、`failed` 或 `cancelled` 的任务才能删除；先取消任务 |
 
 ## 团队消息
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| `agent "X" is not a member of your team` | 向团队外的 agent 发送消息 | 用 `team_tasks(action="list_members")` 获取有效的 agent key |
-| `to parameter is required for send action` | 调用 `team_message` 时未指定收件人 | 在 `to` 字段中填写目标 agent key |
-| `text parameter is required` | `send` 或 `broadcast` 调用中缺少消息正文 | 在工具参数中包含 `text` 字段 |
-| `failed to send message` | 持久化消息时 DB 错误 | 检查 PostgreSQL 日志；通常是短暂性错误 |
-| `failed to broadcast message` | 广播时总线或 DB 错误 | 同上——重试或检查服务器日志 |
-| 广播时日志出现 `failed to auto-create task` | 收到广播后自动创建任务失败 | 非致命——消息已送达但未创建任务；如需要手动创建任务 |
-| `failed to get unread messages` | 邮箱 DB 读取错误 | 检查 PostgreSQL 连接 |
+| `task does not belong to your team` | 在其他团队的任务上评论 | 使用 `team_tasks(action="list")` 返回的任务 ID |
+| `text is required for comment action` | 缺少评论正文 | 在工具参数中包含 `text` 字段 |
+| `comment text too long (max 10000 chars)` | 评论超出限制 | 缩短评论，或用 `team_tasks(action="attach")` 附加工作区文件 |
+| `failed to add comment` | 持久化评论时 DB 错误 | 检查 PostgreSQL 日志；通常是短暂性错误 |
+| Agent 寻找向队友发消息的工具 | Agent 没有直接消息工具 | 使用 `team_tasks(action="comment")`——参见[团队消息](/teams-messaging) |
 
 ## 子 Agent 编排（v3）
 
@@ -59,7 +57,7 @@ GoClaw v3 新增结构化子 Agent 管理。使用 `spawn` 配合 `action=wait` 
 | `spawn` 配合 `action=wait` 永不返回 | 所有子 agent 均失败或超时 | 检查子 agent 日志；所有子节点完成或 `timeout` 到期后父节点才解除阻塞 |
 | context 压缩后子 agent 结果丢失 | 进行中的任务不在压缩 prompt 中 | 任务已持久化到 `subagent_tasks` DB 表（migration 000034）——结果在摘要化后仍保留 |
 | `max concurrent subagents reached` | 租户达到 edition `MaxSubagentConcurrent` 限制 | 减少并行 spawn 数量或升级 edition；限制按租户划分范围 |
-| `max subagent depth reached` | 嵌套 spawn 超过 `MaxSubagentDepth` | 扁平化委派链；子 agent 不能超过配置深度进行 spawn |
+| `spawn depth limit reached (x/y)` | 嵌套 spawn 超过 `maxSpawnDepth`（默认 1）或 edition 的 `MaxSubagentDepth` | 扁平化委派链；子 agent 不能超过配置深度进行 spawn |
 | 子 Agent 自动重试但输出有误 | LLM 失败时默认 `MaxRetries=2` 线性退避触发 | 正常——重试提高可靠性；如输出错误，检查 agent 指令 |
 | Telegram `/subagents` 命令显示空 | `subagent_tasks` 表未迁移 | 运行待处理的 DB migration；migration 000034 创建该表 |
 | `BatchQueue` 结果乱序 | BatchQueue 按 tenant:agent 批次处理，不按插入顺序 | 正常——如需排序，使用 `blocked_by` 任务依赖 |
@@ -72,13 +70,13 @@ GoClaw v3 新增结构化子 Agent 管理。使用 `spawn` 配合 `action=wait` 
 
 使用仪表盘的 **Teams** 视图检查任务状态、事件和成员状态。服务器端事件实时流式传输——按 `team_id` 过滤以缩小排查范围。
 
-如需低级调试，查询任务事件日志：
+如需低级调试，查询任务本身：
 
 ```
-team_tasks(action="events", task_id="<uuid>")
+team_tasks(action="get", task_id="<uuid>")
 ```
 
-该操作返回任务的完整状态变更历史，包括存储在 metadata 中的派发次数。
+响应中的 `events` 字段包含任务的状态变更历史。你也可以通过 `GET /v1/teams/{id}/events` 读取团队的事件日志。
 
 ## 下一步
 

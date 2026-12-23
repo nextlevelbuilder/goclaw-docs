@@ -4,7 +4,7 @@
 
 ## Overview
 
-You can create agents three ways: interactively with the CLI, through the web dashboard, or programmatically via HTTP. Each agent needs a unique key, display name, LLM provider, and model. Optional fields include context window, max tool iterations, workspace location, and tools configuration.
+You can create agents three ways: interactively with the CLI, through the web dashboard, or programmatically via HTTP. Each agent needs a unique key. You normally also set a display name, LLM provider, and model. Optional fields include context window, max tool iterations, workspace location, and tools configuration.
 
 ## Agent Status Lifecycle
 
@@ -12,11 +12,13 @@ When a predefined agent with a description is created, it goes through these sta
 
 | Status | Description |
 |--------|-------------|
-| `summoning` | LLM is generating personality files (SOUL.md, IDENTITY.md, USER_PREDEFINED.md) |
+| `summoning` | LLM is generating personality files (SOUL.md, IDENTITY.md, CAPABILITIES.md, and optionally USER_PREDEFINED.md) |
 | `active` | Agent is ready to use |
 | `summon_failed` | LLM generation failed; template files are used as fallback |
 
-Open agents are created with `active` status immediately — no summoning step.
+Agents without a description are created with `active` status immediately — no summoning step.
+
+> **Agent type:** New agents are always created as `predefined`. Open agents are deprecated: the HTTP and WebSocket create calls turn `"open"` (or an empty type) into `predefined`, and the CLI creates agents through HTTP. Open agents that already exist keep working, and importing an agent keeps its type.
 
 ## CLI: Interactive Wizard
 
@@ -28,17 +30,16 @@ The easiest way to get started:
 
 This launches a step-by-step wizard. You'll be asked for:
 
-1. **Agent name** — used to generate a normalized ID (lowercase, hyphens). Example: "coder" → `coder`
+1. **Agent key** — a lowercase slug (letters, numbers, hyphens). Example: `coder`
 2. **Display name** — shown in dashboards. Can be "Code Assistant" for the same `coder` agent
-3. **Provider** — LLM provider (optional: inherit from defaults, or choose OpenRouter, Anthropic, OpenAI, Groq, DeepSeek, Gemini, Mistral)
-4. **Model** — model name (optional: inherit from defaults, or specify like `claude-sonnet-4-6`)
-5. **Workspace directory** — where context files live. Defaults to `~/.goclaw/workspace-{agent-id}`
+3. **Agent type** — "Open" or "Predefined". Both create a predefined agent (see the note above)
+4. **Provider** — chosen from the providers configured on the gateway. Add one first with `./goclaw providers add` if the list is empty
+5. **Model** — chosen from the provider's model list, or typed in if the provider does not list models
 
-Once created, restart the gateway to activate the agent:
+The wizard needs a running gateway, because it creates the agent through the gateway's HTTP API. The agent is ready right away — no restart is needed:
 
 ```bash
 ./goclaw agent list          # see your agents
-./goclaw gateway             # restart to activate
 ```
 
 ## Dashboard: Web UI
@@ -49,31 +50,30 @@ From the agents page in the web dashboard:
 2. Fill in the form:
    - **Agent key** — lowercase slug (letters, numbers, hyphens only)
    - **Display name** — human-readable name
-   - **Agent type** — "Open" (per-user context) or "Predefined" (shared context)
+   - **Description** — what the agent should be like (used for summoning)
    - **Provider** — LLM provider
    - **Model** — specific model
    - **Other fields** — context window, max iterations, etc.
 3. Click **Save**
 
-If you're creating a **predefined agent with a description**, the system automatically starts LLM-powered "summoning" — it generates SOUL.md, IDENTITY.md, and optionally USER_PREDEFINED.md from your description.
+If you're creating a **predefined agent with a description**, the system automatically starts LLM-powered "summoning" — it generates SOUL.md, IDENTITY.md, CAPABILITIES.md, and optionally USER_PREDEFINED.md from your description.
 
 ## HTTP API
 
 You can also create agents via the HTTP API:
 
 ```bash
-curl -X POST http://localhost:8080/v1/agents \
+curl -X POST http://localhost:18790/v1/agents \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "X-GoClaw-User-Id: user123" \
   -H "Content-Type: application/json" \
   -d '{
     "agent_key": "research",
     "display_name": "Research Assistant",
-    "agent_type": "open",
     "provider": "anthropic",
     "model": "claude-sonnet-4-6",
     "context_window": 200000,
-    "max_tool_iterations": 20,
+    "max_tool_iterations": 30,
     "workspace": "~/.goclaw/research-workspace",
     "model_fallback": {
       "enabled": true,
@@ -86,16 +86,19 @@ curl -X POST http://localhost:8080/v1/agents \
 
 **Required fields:**
 - `agent_key` — unique identifier (slug format)
-- `display_name` — human-readable name
-- `provider` — LLM provider name
-- `model` — model identifier
+
+The `X-GoClaw-User-Id` header is required too; it sets the agent's owner.
 
 **Optional fields:**
-- `agent_type` — `"open"` (default) or `"predefined"`
+- `display_name` — human-readable name
+- `provider` — LLM provider name (recommended; see the note below)
+- `model` — model identifier (recommended)
+- `agent_description` — description of the agent; starts summoning
+- `agent_type` — `"predefined"` (default). `"open"` is accepted but converted to `"predefined"`
 - `context_window` — max context tokens (default: 200,000)
-- `max_tool_iterations` — max tool calls per run (default: 20)
-- `workspace` — file path for agent files (default: `~/.goclaw/{agent-key}-workspace`)
-- `other_config` — JSON object with custom fields (e.g., `{"description": "..."}` for summoning)
+- `max_tool_iterations` — max tool calls per run (default: 30)
+- `workspace` — file path for agent files (default: `{default workspace}/{agent_key}`, e.g. `~/.goclaw/workspace/research`)
+- `other_config` — JSON object with custom fields (e.g., `{"prompt_mode": "task"}`)
 
 **Response:** Returns the created agent object with a unique ID and status.
 
@@ -104,19 +107,20 @@ curl -X POST http://localhost:8080/v1/agents \
 | Field | Type | Description | Example |
 |-------|------|-------------|---------|
 | `agent_key` | string | Unique slug (lowercase, alphanumeric, hyphens) | `code-bot`, `faq-helper` |
-| `display_name` | string | Human-readable name shown in UI | `Code Assistant` |
-| `provider` | string | LLM provider (overrides default) | `anthropic`, `openrouter` |
-| `model` | string | Model identifier (overrides default) | `claude-sonnet-4-6` |
 
 ## Optional Fields Reference
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `agent_type` | string | `open` | `open` (per-user context) or `predefined` (shared) |
+| `display_name` | string | — | Human-readable name shown in UI, e.g. `Code Assistant` |
+| `provider` | string | — | LLM provider, e.g. `anthropic`, `openrouter` |
+| `model` | string | — | Model identifier, e.g. `claude-sonnet-4-6` |
+| `agent_description` | string | — | Description used for summoning |
+| `agent_type` | string | `predefined` | New agents are always `predefined` (shared context, per-user `USER.md`) |
 | `context_window` | integer | 200,000 | Max tokens in context |
-| `max_tool_iterations` | integer | 20 | Max tool calls per request |
-| `workspace` | string | `~/.goclaw/{key}-workspace` | Directory for context files |
-| `other_config` | JSON | `{}` | Custom fields (e.g., `description` for summoning) |
+| `max_tool_iterations` | integer | 30 | Max tool calls per request |
+| `workspace` | string | `{default workspace}/{agent_key}` | Working directory for the agent's files. Agents created over WebSocket (`agents.create`) use `{default workspace}/agents/{id}` |
+| `other_config` | JSON | `{}` | Custom fields (e.g., `prompt_mode`) |
 | `model_fallback` | JSON | `{}` | Ordered fallback provider/model list. See [Model Fallback](../advanced/model-steering.md#model-fallback). |
 
 ### `model_fallback` — Provider Fallback on Error
@@ -158,7 +162,7 @@ The `other_config` field also accepts workspace sharing settings that control cr
 | `share_knowledge_graph` | boolean | `false` | Share knowledge graph across all users of this agent |
 | `share_sessions` | boolean | `false` | Allow cron jobs of a group-scoped agent to read sessions from other groups. Disabled by default to prevent cross-group session data leaks during cron job execution |
 
-> **frontmatter field:** After summoning, GoClaw stores a short expertise summary (auto-extracted from SOUL.md) in the agent's `frontmatter` field. This is used for agent discovery and delegation — it is not something you set directly.
+> **frontmatter field:** After summoning, GoClaw stores a short expertise summary (written by the LLM during summoning) in the agent's `frontmatter` field. This is used for agent discovery and delegation — it is not something you set directly.
 
 ## Examples
 
@@ -169,25 +173,21 @@ $ ./goclaw agent add
 
 ── Add New Agent ──
 
-Agent name: researcher
+Agent key (slug): researcher
 Display name: Research Assistant
-Provider: (inherit: openrouter)
-Model: (inherit: claude-sonnet-4-6)
-Workspace directory: ~/.goclaw/workspace-researcher
+Agent type: Predefined (shared context)
+Provider: anthropic (anthropic_native)
+Model: claude-sonnet-4-6
 
 Agent "researcher" created successfully.
-  Display name: Research Assistant
-  Provider: (inherit: openrouter)
-  Model: (inherit: claude-sonnet-4-6)
-  Workspace: ~/.goclaw/workspace-researcher
-
-Restart the gateway to activate this agent.
+  Type:     predefined
+  Model:    claude-sonnet-4-6
 ```
 
 ### API: Create a Predefined FAQ Bot with Summoning
 
 ```bash
-curl -X POST http://localhost:8080/v1/agents \
+curl -X POST http://localhost:18790/v1/agents \
   -H "Authorization: Bearer token123" \
   -H "X-GoClaw-User-Id: admin" \
   -H "Content-Type: application/json" \
@@ -197,15 +197,13 @@ curl -X POST http://localhost:8080/v1/agents \
     "agent_type": "predefined",
     "provider": "anthropic",
     "model": "claude-sonnet-4-6",
-    "other_config": {
-      "description": "A friendly FAQ bot that answers common questions about our product. Organized, helpful, patient. Answers in the user'\''s language."
-    }
+    "agent_description": "A friendly FAQ bot that answers common questions about our product. Organized, helpful, patient. Answers in the user'\''s language."
   }'
 ```
 
 The system will trigger background LLM summoning to generate personality files. Poll the agent status to see when it transitions from `summoning` to `active`. If summoning fails, status is set to `summon_failed` and template files are kept as fallback.
 
-> **Note:** The `provider` and `model` fields in the HTTP request set the agent's default LLM. If global defaults are configured in `GOCLAW_CONFIG`, these fields may be overridden at runtime. Summoning itself uses the global default provider/model unless the agent has its own set.
+> **Note:** The `provider` and `model` fields set the LLM this agent uses, both for chats and for summoning. Global defaults in `GOCLAW_CONFIG` do not override them. If the named provider does not exist on the gateway, GoClaw falls back to another available provider.
 >
 > **Summoner service:** Predefined agent summoning requires the summoner service to be enabled. If it is not running, the agent is created with `active` status using template files directly (no LLM generation).
 
@@ -215,9 +213,9 @@ The system will trigger background LLM summoning to generate personality files. 
 |---------|----------|
 | "Agent key must be a valid slug" | Use lowercase letters, numbers, and hyphens only. No spaces or special characters. |
 | "An agent with key already exists" | Choose a unique key. Use `./goclaw agent list` to see existing agents. |
-| "Agent created but not showing up" | Restart the gateway: `./goclaw`. New agents are loaded on startup. |
+| "Agent created but not showing up" | Refresh the list with `./goclaw agent list`. New agents are available without a restart; check that the create call succeeded and that you are using the same gateway. |
 | Summoning takes a long time or fails | Check LLM provider connectivity and model availability. Failed summoning keeps template files as fallback. |
-| Provider or model not recognized | Ensure the provider is configured in `GOCLAW_CONFIG`. Check provider docs for correct model names. |
+| Provider or model not recognized | Ensure the provider is configured on the gateway (`./goclaw providers list`). Check provider docs for correct model names. |
 
 ## Bootstrap Templates
 
@@ -231,18 +229,17 @@ When an agent is created, GoClaw seeds context files from built-in templates. Th
 | `IDENTITY.md` | `IDENTITY.md` template | Name, creature, emoji |
 | `USER.md` | `USER.md` template | User-specific context (name, language, timezone) |
 | `BOOTSTRAP.md` | `BOOTSTRAP.md` template | First-run conversation script |
-| `AGENTS.md` | `AGENTS_V1.md` template | Subagent list |
+| `AGENTS.md` | `AGENTS.md` template | Operating rules (style, memory, group chats) |
 | `AGENTS_CORE.md` | `AGENTS_CORE.md` template | Core operating rules (language matching, internal messages) |
 | `AGENTS_TASK.md` | `AGENTS_TASK.md` template | Task/automation rules (memory, scheduling) |
 | `CAPABILITIES.md` | `CAPABILITIES.md` template | Domain expertise placeholder |
-| `TOOLS.md` | `TOOLS.md` template | User guidance on tool usage |
 
 **Predefined agents (at creation):**
 
-Same files seeded to `agent_context_files` (agent-level, shared across users), minus `USER.md` and `BOOTSTRAP.md` which are per-user. Users get `USER.md` + `BOOTSTRAP_PREDEFINED.md` on first chat.
+Same files seeded to `agent_context_files` (agent-level, shared across users), minus `USER.md` and `BOOTSTRAP.md` which are per-user, plus `USER_PREDEFINED.md` (baseline user-handling rules). Users get `USER.md` + `BOOTSTRAP_PREDEFINED.md` on first chat.
 
 **Key templates added in v3:**
-- **`AGENTS_CORE.md`** — injects core operating rules into all agents (language matching, internal system messages, write-tool requirement for saves)
+- **`AGENTS_CORE.md`** — core operating rules (language matching, internal system messages, write-tool requirement for saves)
 - **`AGENTS_TASK.md`** — supplements core rules with task/automation guidance (memory, scheduling)
 - **`CAPABILITIES.md`** — separates domain expertise from persona (SOUL.md covers who the agent is; CAPABILITIES.md covers what it knows)
 

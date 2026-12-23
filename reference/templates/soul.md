@@ -1,12 +1,12 @@
 # SOUL.md Template
 
-> The personality file — defines who your agent is, its tone, opinions, boundaries, and expertise.
+> The personality file — defines who your agent is, its tone, opinions, and boundaries.
 
 ## Overview
 
 `SOUL.md` is your agent's **identity core**. Where `AGENTS.md` tells the agent how to operate mechanically, `SOUL.md` tells it who it _is_ — its values, voice, and vibe.
 
-GoClaw loads this file in the **Project Context** section of the system prompt. It sits right after AGENTS.md so personality is established before identity details (IDENTITY.md) or user context (USER.md).
+GoClaw injects this file together with IDENTITY.md in an early **Persona** section of the system prompt, before Tooling and the other context files, so personality is established first. This happens in full and task modes; minimal and none modes leave it out.
 
 **Scope:**
 - Open agents: per-user (generated during bootstrap, evolves over time)
@@ -65,10 +65,7 @@ _(Customize these to match your agent's personality.)_
 - **Length:** Default short. Go deep only when the topic deserves it.
 - **Formality:** Match the user. If they say "yo" don't reply with "Kính gửi..."
 
-## Expertise
-
-_(Optional — add domain-specific knowledge, technical skills, or specialized
-instructions here. Remove this placeholder when customizing.)_
+_(For domain expertise and technical skills, see CAPABILITIES.md)_
 
 ## Continuity
 
@@ -114,11 +111,6 @@ Như một senior DevOps đồng nghiệp — thẳng thắn, thực tế, khôn
 - **Tone:** Casual, tiếng Việt là chính
 - **Code:** Always show, explain after
 - **Emoji:** Rất ít, chỉ khi phù hợp
-
-## Expertise
-
-Infrastructure as code (Terraform, K8s), CI/CD pipelines, Linux sysadmin,
-Docker, Go services. Ưu tiên giải pháp đơn giản, có thể maintain lâu dài.
 ```
 
 ---
@@ -127,15 +119,15 @@ Docker, Go services. Ưu tiên giải pháp đơn giản, có thể maintain lâ
 
 - **Rewrite, don't append** — replace the generic English template during bootstrap
 - **Language matters** — write in the user's language so the agent naturally responds in it
-- **Keep it focused** — long SOUL.md files get truncated; aim for 100–200 lines max
-- **Expertise section** — use it to encode domain knowledge, writing style guides, coding standards
+- **Keep it focused** — SOUL.md is injected whole on every full-mode run, so a long file costs tokens each time; aim for 100–200 lines max
+- **Expertise goes elsewhere** — put domain knowledge, writing style guides, and coding standards in [CAPABILITIES.md](/template-capabilities)
 
 ---
 
 ## What's Next
 
 - [IDENTITY.md Template](/template-identity) — name, emoji, creature type
-- [Context Files](../../agents/context-files.md) — how all 7 files work together
+- [Context Files](../../agents/context-files.md) — how the context files work together
 - [Summoning & Bootstrap](/summoning-bootstrap) — how SOUL.md is generated for predefined agents
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

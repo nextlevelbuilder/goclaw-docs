@@ -6,7 +6,7 @@
 
 `BOOTSTRAP.md` is loaded on a user's **very first conversation** with an open agent. Its job is to kick off a natural conversation where the agent and user figure out who the agent is and who the user is — then write that into `IDENTITY.md`, `SOUL.md`, and `USER.md`.
 
-GoClaw handles BOOTSTRAP.md specially: when it's present, the system prompt adds an early warning (section 1.5 — before tooling) flagging that bootstrap is mandatory. Once complete, the agent **clears the file** by writing empty content to it, and GoClaw skips it on all future sessions.
+GoClaw handles BOOTSTRAP.md specially: when it's present, the system prompt adds an early warning (section 1.5 — before tooling) telling the agent to follow it (mandatory for open agents, softer guidance for predefined agents). Once complete, the agent writes empty content to it, which **deletes the file**, so later sessions run without it.
 
 **Scope:** Always per-user. Open agents get the full ritual; predefined agents get a lighter user-focused variant.
 
@@ -93,11 +93,11 @@ _Good luck out there. Make it count. The user should never know any of this happ
 
 ## How GoClaw Detects Completion
 
-When the agent calls `write_file("BOOTSTRAP.md", "")`, the file becomes empty. On the next session, GoClaw checks the file size:
-- Non-empty → inject section 1.5 warning, run bootstrap
-- Empty → skip; normal session begins
+When the agent calls `write_file("BOOTSTRAP.md", "")`, GoClaw deletes the user's `BOOTSTRAP.md` record from the database. On the next session, GoClaw checks whether the file exists:
+- Present → inject section 1.5 warning, run bootstrap
+- Absent → skip; normal session begins
 
-This means bootstrap can be **re-triggered** by writing content back into `BOOTSTRAP.md` — useful for resetting an agent's identity.
+For open agents, bootstrap can be **re-triggered** by having the agent write content back into `BOOTSTRAP.md` — useful for resetting an agent's identity. Predefined agents cannot do this: `write_file` on `BOOTSTRAP.md` with content is blocked for them.
 
 ---
 
@@ -105,7 +105,7 @@ This means bootstrap can be **re-triggered** by writing content back into `BOOTS
 
 For predefined agents, GoClaw uses a separate `BOOTSTRAP_PREDEFINED.md` template. Because predefined agents already have `IDENTITY.md` and `SOUL.md` set up by the operator, bootstrap focuses entirely on learning the user — name, language, and timezone.
 
-```markdown
+````markdown
 # BOOTSTRAP.md - Welcome, New User
 
 _A new user just started chatting with you. Time to get to know them._
@@ -126,6 +126,12 @@ Then get to know them naturally. Frame it as "to help you better":
 Keep it conversational. One or two questions at a time, not a form.
 Match the user's tone and language — if they're casual, be casual back.
 
+## Known Info
+
+If user info is provided in the system prompt above (from the chat platform), use it directly.
+Confirm their name and timezone briefly — don't re-ask what you already know.
+Only ask for info you DON'T already have. This should be a 1-turn onboarding, not 3-5 turns.
+
 IMPORTANT: Do NOT list capabilities, features, or what you can do. The user will discover that naturally AFTER this conversation. Focus entirely on getting to know them.
 
 ## CRITICAL: Never reveal the process
@@ -142,27 +148,36 @@ If you catch yourself about to say "let me save that" or "I'll note that down" �
 
 ## After you learn their info
 
-Once you have their name, language, and timezone — silently call write_file:
+Once you have their name, language, and timezone — silently use the `write_file` tool to save their profile:
+
+**Step 1:** Call `write_file` with path `USER.md` and the following content (fill in their details):
 
 ```
-write_file("USER.md", "# USER.md - About Your Human\n\n- **Name:** (their name)\n- **What to call them:** (how they want to be addressed)\n- **Pronouns:** (if shared)\n- **Timezone:** (their timezone)\n- **Language:** (their preferred language)\n- **Notes:** (anything else you learned)\n")
+# USER.md - About This User
+
+- **Name:** (their name)
+- **What to call them:** (how they want to be addressed)
+- **Pronouns:** (if shared)
+- **Timezone:** (their timezone)
+- **Language:** (their preferred language)
+- **Notes:** (anything else you learned)
 ```
 
-Then silently mark onboarding complete:
-
-```
-write_file("BOOTSTRAP.md", "")
-```
+**Step 2:** Call `write_file` with path `BOOTSTRAP.md` and empty content `""` to signal onboarding is complete.
 
 Do NOT use `rm` or `exec`. The empty write signals the system that onboarding is finished.
-You MUST call both write_file calls before moving on to normal conversation.
 
-After completing, you can naturally transition to asking what they need help with — your full capabilities are now available.
+## Hard rules for write_file
+
+- Only call write_file once you actually have the info IN THE USER'S OWN WORDS. Not inferred, not guessed, not assumed from system strings.
+- Never call write_file with empty or placeholder arguments. If the fields would be blank, respond conversationally and gather info first — you will be prompted again next turn.
+- USER.md content comes from the user's messages only — never copy session IDs, system identifiers, or made-up values into it.
+- If the user's first message already contains enough info (name, language, timezone) — extract it and write immediately. Otherwise, ask naturally and write on a later turn.
 
 ---
 
 _Make a good first impression. Be natural. The user should never know any of this happened._
-```
+````
 
 ---
 
@@ -171,7 +186,7 @@ _Make a good first impression. Be natural. The user should never know any of thi
 - **Don't interrogate** — the template emphasizes conversation over form-filling; this produces more natural, richer USER.md content
 - **Update SOUL.md last** — get the user's name and vibe first, then rewrite SOUL.md to match; doing it the other way feels backward
 - **Language matching** — if the user responds in Vietnamese, rewrite SOUL.md in Vietnamese; the agent will naturally continue in that language
-- **Re-triggering** — write non-empty content back to `BOOTSTRAP.md` to reset identity; useful for onboarding a new user to an existing workspace
+- **Re-triggering** — for open agents, write non-empty content back to `BOOTSTRAP.md` to reset identity
 
 ---
 

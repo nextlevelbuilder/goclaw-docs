@@ -6,7 +6,7 @@
 
 `USER_PREDEFINED.md` defines the baseline rules for how a predefined agent interacts with **every** user. Unlike `USER.md` (which is personal and per-user), this file is agent-level — written once by the agent creator and applied to all conversations.
 
-GoClaw loads this file in the **Agent Configuration** section of the full-mode system prompt (not minimal mode). The rules it contains are authoritative: individual `USER.md` files can supplement them with personal context, but cannot override them.
+GoClaw loads this file in the **Agent Configuration** section of the full-mode system prompt (not in task, minimal, or none mode). The rules it contains are authoritative: individual `USER.md` files can supplement them with personal context, but cannot override them.
 
 **Scope:**
 - Open agents: not used (open agents don't have agent-level user rules)
@@ -21,7 +21,7 @@ This makes `USER_PREDEFINED.md` the right place for things like: who the agent s
 `USER_PREDEFINED.md` is loaded only when:
 
 1. The agent is **predefined** (not open)
-2. The system prompt mode is **full** (not minimal — minimal mode is used for subagents and cron tasks)
+2. The system prompt mode is **full** (cron sessions run in task mode and heartbeats in minimal mode, so they do not load it)
 
 When present, GoClaw injects this instruction into the system prompt:
 

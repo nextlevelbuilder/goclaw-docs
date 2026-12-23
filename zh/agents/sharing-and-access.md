@@ -43,7 +43,7 @@ CREATE TABLE agent_shares (
 | **user** | 基本访问权限（未指定角色时的默认值） | 仅存储 |
 
 **目前已执行的：**
-- 所有者可以共享、撤销和列出共享；非所有者不能
+- 所有者可以共享、撤销和列出共享；非所有者不能。共享和撤销还需要 gateway 上的 `admin` 角色
 - 拥有共享记录的任何用户均可访问 agent（无论角色值如何）
 - Default agent（`is_default = true`）对所有人开放
 
@@ -87,7 +87,7 @@ POST /v1/agents/:id/shares
 
 ## 通过 Channel Instance 访问 Predefined Agent
 
-Predefined agent 也可以通过 `channel_instances` 访问。若 predefined agent 有一个已启用的 channel instance，其 `allow_from` 列表包含你的用户 ID，则即使没有直接共享或 default 标志，你也可以访问该 agent。
+Predefined agent 也可以通过 `channel_instances` 列出。若 predefined agent 有一个已启用的 channel instance，其 `allow_from` 列表包含你的用户 ID，则即使没有直接共享或 default 标志，该 agent 也会出现在你的 agent 列表（`GET /v1/agents`）中。这不算作共享：除非你拥有该 agent、它是 default agent 或已共享给你，否则 `GET /v1/agents/:id` 仍返回 403。
 
 ## 首个 setup agent 的网关 operator 访问
 
@@ -101,7 +101,7 @@ Grant this first agent local gateway operator access via the goclaw CLI? [默认
 
 ## 通过 HTTP API 共享 Agent
 
-使用 `POST /v1/agents/:id/shares` 共享 agent。只有所有者（或 gateway 所有者级别的用户）才能共享。
+使用 `POST /v1/agents/:id/shares` 共享 agent。调用者必须拥有 `admin` 角色并且是该 agent 的所有者（或 gateway 所有者级别的用户）。角色较低的所有者会被拒绝。
 
 **请求：**
 ```http
@@ -124,7 +124,7 @@ Authorization: Bearer <token>
 
 ## 撤销访问
 
-使用 `DELETE /v1/agents/:id/shares/:userID` 立即移除共享。
+使用 `DELETE /v1/agents/:id/shares/:userID` 立即移除共享。要求与共享相同：`admin` 角色加上 agent 所有权（或 gateway 所有者级别的用户）。
 
 **请求：**
 ```http
@@ -203,7 +203,7 @@ agents, err := agentStore.ListAccessible(ctx, userID)
 // - userID 拥有的所有 agent
 // - 所有 default agent
 // - 显式共享给 userID 的所有 agent
-// - 通过 channel_instances 可访问的 predefined agent
+// - channel instance 的 allow_from 中包含 userID 的 predefined agent
 ```
 
 这驱动 Dashboard 中的"My Agents"列表。

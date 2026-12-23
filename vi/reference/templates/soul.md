@@ -2,13 +2,13 @@
 
 # SOUL.md Template
 
-> File personality — định nghĩa agent là ai, giọng điệu, quan điểm, ranh giới, và chuyên môn.
+> File personality — định nghĩa agent là ai, giọng điệu, quan điểm, và ranh giới.
 
 ## Tổng quan
 
 `SOUL.md` là **identity core** của agent. Nếu `AGENTS.md` nói với agent _cách_ vận hành về mặt cơ học, thì `SOUL.md` nói với nó nó _là ai_ — giá trị, giọng nói, và vibe.
 
-GoClaw load file này vào phần **Project Context** của system prompt. Nó đứng ngay sau AGENTS.md để personality được thiết lập trước khi có identity details (IDENTITY.md) hay user context (USER.md).
+GoClaw inject file này cùng với IDENTITY.md vào phần **Persona** ở đầu system prompt, trước Tooling và các context file khác, để personality được thiết lập trước tiên. Điều này diễn ra ở full mode và task mode; minimal mode và none mode bỏ qua phần này.
 
 **Phạm vi:**
 - Open agent: per-user (được tạo trong bootstrap, phát triển theo thời gian)
@@ -67,10 +67,7 @@ _(Customize these to match your agent's personality.)_
 - **Length:** Default short. Go deep only when the topic deserves it.
 - **Formality:** Match the user. If they say "yo" don't reply with "Kính gửi..."
 
-## Expertise
-
-_(Optional — add domain-specific knowledge, technical skills, or specialized
-instructions here. Remove this placeholder when customizing.)_
+_(For domain expertise and technical skills, see CAPABILITIES.md)_
 
 ## Continuity
 
@@ -116,11 +113,6 @@ Như một senior DevOps đồng nghiệp — thẳng thắn, thực tế, khôn
 - **Tone:** Casual, tiếng Việt là chính
 - **Code:** Always show, explain after
 - **Emoji:** Rất ít, chỉ khi phù hợp
-
-## Expertise
-
-Infrastructure as code (Terraform, K8s), CI/CD pipelines, Linux sysadmin,
-Docker, Go services. Ưu tiên giải pháp đơn giản, có thể maintain lâu dài.
 ```
 
 ---
@@ -129,15 +121,15 @@ Docker, Go services. Ưu tiên giải pháp đơn giản, có thể maintain lâ
 
 - **Viết lại, không nối thêm** — thay thế template tiếng Anh generic trong bootstrap
 - **Ngôn ngữ quan trọng** — viết bằng ngôn ngữ của user để agent tự nhiên trả lời bằng ngôn ngữ đó
-- **Giữ ngắn gọn** — SOUL.md dài sẽ bị cắt; tối đa 100–200 dòng
-- **Phần Expertise** — dùng để encode domain knowledge, hướng dẫn phong cách viết, coding standards
+- **Giữ ngắn gọn** — SOUL.md được inject nguyên vẹn trong mỗi lần chạy full mode, nên file dài tốn token mỗi lần; tối đa 100–200 dòng
+- **Chuyên môn đặt ở nơi khác** — đưa domain knowledge, hướng dẫn phong cách viết, và coding standards vào [CAPABILITIES.md](/template-capabilities)
 
 ---
 
 ## Tiếp theo
 
 - [IDENTITY.md Template](/template-identity) — tên, emoji, loại creature
-- [Context Files](../../../agents/context-files.md) — cách 7 file hoạt động cùng nhau
+- [Context Files](../../../agents/context-files.md) — cách các context file hoạt động cùng nhau
 - [Summoning & Bootstrap](/summoning-bootstrap) — SOUL.md được tạo như thế nào cho predefined agent
 
 <!-- goclaw-source: 050aafc9 | cập nhật: 2026-04-09 -->

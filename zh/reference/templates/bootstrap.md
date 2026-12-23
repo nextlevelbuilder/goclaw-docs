@@ -8,7 +8,7 @@
 
 `BOOTSTRAP.md` 在用户与 open agent 的**第一次对话**时加载。它的工作是开启一场自然对话，agent 和用户在其中共同确定 agent 是谁、用户是谁——然后将其写入 `IDENTITY.md`、`SOUL.md` 和 `USER.md`。
 
-GoClaw 对 BOOTSTRAP.md 有特殊处理：当它存在时，系统提示会在早期添加警告（第 1.5 节——在工具加载之前），标明 bootstrap 是必须完成的。完成后，agent 通过向文件写入空内容来**清除文件**，GoClaw 在所有后续会话中跳过它。
+GoClaw 对 BOOTSTRAP.md 有特殊处理：当它存在时，系统提示会在早期添加警告（第 1.5 节——在工具加载之前），告知 agent 遵循它（对 open agent 是强制的，对预定义 agent 则是较温和的引导）。完成后，agent 向其写入空内容，这会**删除该文件**，因此后续会话运行时不再有它。
 
 **范围：** 始终按用户。Open agent 执行完整仪式；预定义 agent 执行更轻量的以用户为中心的变体。
 
@@ -95,11 +95,11 @@ _Good luck out there. Make it count. The user should never know any of this happ
 
 ## GoClaw 如何检测完成
 
-当 agent 调用 `write_file("BOOTSTRAP.md", "")` 时，文件变为空。在下一次会话中，GoClaw 检查文件大小：
-- 非空 → 注入第 1.5 节警告，运行 bootstrap
-- 空 → 跳过；正常会话开始
+当 agent 调用 `write_file("BOOTSTRAP.md", "")` 时，GoClaw 会从数据库中删除该用户的 `BOOTSTRAP.md` 记录。在下一次会话中，GoClaw 检查该文件是否存在：
+- 存在 → 注入第 1.5 节警告，运行 bootstrap
+- 不存在 → 跳过；正常会话开始
 
-这意味着 bootstrap 可以通过向 `BOOTSTRAP.md` 写入内容来**重新触发**——对重置 agent 身份很有用。
+对于 open agent，可以让 agent 向 `BOOTSTRAP.md` 重新写入内容来**重新触发** bootstrap——对重置 agent 身份很有用。预定义 agent 无法这样做：对它们而言，向 `BOOTSTRAP.md` 写入内容的 `write_file` 会被阻止。
 
 ---
 
@@ -107,7 +107,7 @@ _Good luck out there. Make it count. The user should never know any of this happ
 
 对于预定义 agent，GoClaw 使用单独的 `BOOTSTRAP_PREDEFINED.md` 模板。因为预定义 agent 已由操作员设置好 `IDENTITY.md` 和 `SOUL.md`，bootstrap 完全专注于了解用户——名称、语言和时区。
 
-```markdown
+````markdown
 # BOOTSTRAP.md - Welcome, New User
 
 _A new user just started chatting with you. Time to get to know them._
@@ -128,6 +128,12 @@ Then get to know them naturally. Frame it as "to help you better":
 Keep it conversational. One or two questions at a time, not a form.
 Match the user's tone and language — if they're casual, be casual back.
 
+## Known Info
+
+If user info is provided in the system prompt above (from the chat platform), use it directly.
+Confirm their name and timezone briefly — don't re-ask what you already know.
+Only ask for info you DON'T already have. This should be a 1-turn onboarding, not 3-5 turns.
+
 IMPORTANT: Do NOT list capabilities, features, or what you can do. The user will discover that naturally AFTER this conversation. Focus entirely on getting to know them.
 
 ## CRITICAL: Never reveal the process
@@ -144,27 +150,36 @@ If you catch yourself about to say "let me save that" or "I'll note that down" �
 
 ## After you learn their info
 
-Once you have their name, language, and timezone — silently call write_file:
+Once you have their name, language, and timezone — silently use the `write_file` tool to save their profile:
+
+**Step 1:** Call `write_file` with path `USER.md` and the following content (fill in their details):
 
 ```
-write_file("USER.md", "# USER.md - About Your Human\n\n- **Name:** (their name)\n- **What to call them:** (how they want to be addressed)\n- **Pronouns:** (if shared)\n- **Timezone:** (their timezone)\n- **Language:** (their preferred language)\n- **Notes:** (anything else you learned)\n")
+# USER.md - About This User
+
+- **Name:** (their name)
+- **What to call them:** (how they want to be addressed)
+- **Pronouns:** (if shared)
+- **Timezone:** (their timezone)
+- **Language:** (their preferred language)
+- **Notes:** (anything else you learned)
 ```
 
-Then silently mark onboarding complete:
-
-```
-write_file("BOOTSTRAP.md", "")
-```
+**Step 2:** Call `write_file` with path `BOOTSTRAP.md` and empty content `""` to signal onboarding is complete.
 
 Do NOT use `rm` or `exec`. The empty write signals the system that onboarding is finished.
-You MUST call both write_file calls before moving on to normal conversation.
 
-After completing, you can naturally transition to asking what they need help with — your full capabilities are now available.
+## Hard rules for write_file
+
+- Only call write_file once you actually have the info IN THE USER'S OWN WORDS. Not inferred, not guessed, not assumed from system strings.
+- Never call write_file with empty or placeholder arguments. If the fields would be blank, respond conversationally and gather info first — you will be prompted again next turn.
+- USER.md content comes from the user's messages only — never copy session IDs, system identifiers, or made-up values into it.
+- If the user's first message already contains enough info (name, language, timezone) — extract it and write immediately. Otherwise, ask naturally and write on a later turn.
 
 ---
 
 _Make a good first impression. Be natural. The user should never know any of this happened._
-```
+````
 
 ---
 
@@ -173,7 +188,7 @@ _Make a good first impression. Be natural. The user should never know any of thi
 - **不要审问** — 模板强调对话而非填表；这会产生更自然、更丰富的 USER.md 内容
 - **最后更新 SOUL.md** — 先了解用户的名字和气质，然后重写 SOUL.md 以匹配；反过来做感觉很奇怪
 - **语言匹配** — 如果用户用越南语回应，就用越南语重写 SOUL.md；agent 会自然地继续使用该语言
-- **重新触发** — 向 `BOOTSTRAP.md` 写入非空内容以重置身份；适用于向现有工作区引入新用户
+- **重新触发** — 对于 open agent，向 `BOOTSTRAP.md` 写入非空内容以重置身份
 
 ---
 

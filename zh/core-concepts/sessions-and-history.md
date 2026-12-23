@@ -29,7 +29,7 @@ agent:{agentId}:{channel}:{kind}:{chatId}
 
 > **Session 元数据：** 每个 session 除了键之外还追踪额外字段：`label`（显示名称）、`channel`、`model`、`provider`、`spawned_by`（子 agent 的父 session ID）、`spawn_depth`、`input_tokens`、`output_tokens`、`compaction_count`、`context_window`、`last_prompt_tokens` 和 `last_message_count`。这些字段可用于分析和调试。
 >
-> `last_prompt_tokens` 和 `last_message_count` 由 FinalizeStage 在每次运行结束时写入，session 列表查询读取这两个字段以在 UI 中显示准确的 token 数和消息数。对于不含此字段的旧 session，查询会回退到 octet length 估算（`octet_length(messages) / 4 + 12000`），确保 UI 始终有数值可显示。
+> 当 session 含有 `last_prompt_tokens` 时，session 列表会显示该字段。目前运行不会记录此字段，因此对于大多数 session，UI 显示基于已存储消息大小的估算值（`octet_length(messages) / 4 + 12000`）。
 
 ## 消息存储
 
@@ -52,12 +52,14 @@ agent:{agentId}:{channel}:{kind}:{chatId}
 
 ### 2. 裁剪上下文
 
-工具结果可能很大。GoClaw 分两步裁剪：
+工具结果可能很大。当历史超过其 token 预算的 70% 时，GoClaw 开始裁剪旧的工具结果。**历史预算**是上下文窗口减去系统提示词和工具 schema、最大输出 token 以及可选的 `reserveTokensFloor`。随后分两步裁剪：
 
-| 条件 | 操作 |
+| 条件（默认） | 操作 |
 |------|------|
-| Token 比例 ≥ 0.3 | **软裁剪**：超过 4,000 字符的工具结果 → 保留前 1,500 + 后 1,500 字符 |
-| Token 比例 ≥ 0.5 | **硬清除**：将整个工具结果替换为 `[Old tool result content cleared]` |
+| 历史 token ≥ 历史预算的 0.3（超过 70% 标记后通常成立） | **软裁剪**：超过 6,000 字符的工具结果 → 保留前 3,000 + 后 3,000 字符。`read_image`、`read_document`、`read_audio` 和 `read_video` 的结果上限为 8,000 字符，保留 4,000 + 4,000 |
+| 软裁剪后仍 ≥ 历史预算的 0.5，且可裁剪的工具结果总计至少 50,000 字符 | **硬清除**：将整个工具结果替换为 `[Old tool result content cleared]`。媒体结果永不清除 |
+
+如果 `contextPruning.mode` 设为 `"cache-ttl"` 且 provider 支持提示缓存，裁剪还会等到距上次裁剪已过缓存 TTL（默认 `5m`）后才进行。如果历史在此之前超出整个预算，GoClaw 会跳过裁剪而直接压缩。将 mode 设为 `"off"` 可禁用裁剪。
 
 受保护的消息（永不裁剪）：最近 3 条 assistant 消息。系统消息和第一条用户消息构成永不裁剪的稳定前缀。
 
@@ -67,48 +69,46 @@ agent:{agentId}:{channel}:{kind}:{chatId}
 
 ## V3 管道架构
 
-在 v3（通过 `pipeline_enabled` 特性标志启用）中，agent loop 重构为 **8 阶段管道**，取代 v2 的单体 `runLoop()`。Session 流程对应以下阶段：
+每次 agent 运行都经过 **8 阶段管道**。它始终开启：`v3_pipeline_enabled` 标志仍被接受以保持向后兼容，但不起作用。Session 流程对应以下阶段：
 
 | 阶段 | 内容 |
 |------|------|
-| **ContextStage**（一次） | 注入 context，解析 per-user workspace，确保 per-user 文件存在 |
-| **ThinkStage** | 构建 system prompt，运行历史管道，过滤工具（PolicyEngine），调用 LLM |
-| **PruneStage** | 估算 token 比例；≥30% 软裁剪，≥50% 硬清除；若达到压缩阈值则触发 memory flush |
-| **ToolStage** | 执行工具调用——单工具顺序执行，多工具并行并按索引排序结果 |
-| **ObserveStage** | 处理工具结果，处理 `NO_REPLY`，追加 assistant 消息 |
-| **CheckpointStage** | 递增 iteration 计数器；达到最大次数或取消时中断 |
-| **FinalizeStage**（一次） | 净化输出，原子刷新消息，更新 session 元数据，emit run event |
+| **ContextStage**（一次） | 注入 context，解析 per-user workspace，确保 per-user 文件存在，限制并净化历史，构建 system prompt |
+| **ThinkStage** | 过滤工具（PolicyEngine），调用 LLM |
+| **PruneStage** | 统计历史 token；超过历史预算的 70% 时裁剪旧工具结果；若历史超出整个预算则刷新记忆并压缩 |
+| **ToolStage** | 执行工具调用——仅当批次中的每个调用都是符合条件的只读工具时才并行（一次最多 4 个），否则逐个执行 |
+| **ObserveStage** | 处理工具结果，捕获最终响应 |
+| **CheckpointStage** | 每 5 次迭代保存待处理消息，用于崩溃恢复 |
+| **FinalizeStage**（一次） | 净化输出，检测 `NO_REPLY`，原子刷新消息，更新 session 元数据，emit run event |
 
-**v3 中的记忆整合**：PruneStage 在**迭代循环中同步**触发 memory flush（而非仅在 session 结束时）。这意味着长轮次在历史被裁剪前提取 episodic 事实，无需等待轮次后的压缩阶段。同样的 75% 上下文窗口阈值适用。
+**v3 中的记忆整合**：PruneStage 在**迭代循环中同步**触发 memory flush（而非仅在 session 结束时）。这意味着长轮次在历史被裁剪前提取 episodic 事实，无需等待轮次后的压缩阶段。它发生在历史超出整个历史预算时，即循环中压缩之前。
 
-v2 和 v3 的外部行为完全相同；管道差异属于内部架构。
+迭代计数以及在达到最大迭代次数或取消时结束循环，由管道 runner 负责，而非某个阶段。
 
 ## 自动压缩
 
 长对话触发自动压缩：
 
-**触发条件：**
-- Session 中超过 50 条消息，或
-- 历史超过 agent 上下文窗口的 75%
+**触发条件：** 运行结束后，估计历史 token 超过 agent 上下文窗口的 85%（`maxHistoryShare`，默认 `0.85`）。消息数量不影响触发。
 
 **处理过程：**
 
 ```mermaid
 graph LR
-    T[触发<br/>50+ 消息或 75% ctx] --> MF[记忆刷新<br/>提取事实 → 记忆]
+    T[触发<br/>历史超过 85% ctx] --> MF[记忆刷新<br/>提取事实 → 记忆]
     MF --> SUM[摘要<br/>压缩历史]
     SUM --> INJ[注入<br/>摘要替换旧消息]
 ```
 
 1. **记忆刷新**（同步，90s 超时）— 重要事实被提取并保存到记忆系统
 2. **摘要**（后台，120s 超时）— 旧消息被压缩成摘要
-3. **注入** — 摘要替换旧消息；至少保留 4 条消息（或总数的 30%，取较大值）完整保留
+3. **注入** — 摘要替换旧消息；最后 4 条消息（`keepLastMessages`）原样保留，必要时会多保留几条，以使工具调用与其结果保持在一起
 
 每 session 锁防止并发压缩。如果第二次压缩在一次运行时触发，则跳过。
 
 ### 循环中压缩
 
-如果上下文在循环过程中超过阈值，GoClaw 也可能在**长时间 agent 轮次期间**压缩历史。同样的 75% 摘要逻辑适用。这对 agent 透明——它以注入的压缩历史继续运行。
+如果历史在循环过程中超出整个[历史预算](#2-裁剪上下文)，即使已裁剪旧工具结果，GoClaw 也可能在**长时间 agent 轮次期间**压缩历史。它会摘要较旧的消息，并保留最后 30%（至少 `keepLastMessages` 条）。这对 agent 透明——它以注入的压缩历史继续运行。
 
 ### 压缩溢出恢复
 
@@ -119,18 +119,18 @@ graph LR
 | 聊天类型 | 最大并发数 | 说明 |
 |----------|:----------:|------|
 | 私聊 | 1 | 单线程——消息排队 |
-| 群组 | 1（可配置） | 默认串行；可通过 `ScheduleOpts.MaxConcurrent` 增加 |
+| 群组 | 3 | 多个用户可以同时获得回复 |
 
-当上下文使用率较高时，群组 session 可能降低并发。
+当 session 使用了其上下文窗口的 60% 或以上时，群组 session 会降为一次只运行 1 个。
 
-> **配置并发：** 私聊和群组默认串行处理（`MaxConcurrent: 1`）。可通过 `ScheduleOpts.MaxConcurrent` 为团队成员或 agent 链接设置更高值（如 3）。
+> **注意：** 这些限制适用于来自 channel 的消息，并在 gateway 中固定。其他类型的 session 一次只运行一条消息。
 
 ### 队列模式
 
 | 模式 | 行为 |
 |------|------|
 | `queue` | FIFO——按顺序处理消息 |
-| `followup` | 新消息与已排队的消息合并 |
+| `followup` | 与 `queue` 相同：新消息作为单独条目加入，并在当前消息之后运行 |
 | `interrupt` | 取消当前任务，处理新消息 |
 
 队列容量默认为 10。满时丢弃最旧的消息（丢弃策略：`old`）。默认防抖窗口为 800ms——此窗口内的快速消息在处理前合并。
@@ -145,7 +145,7 @@ graph LR
 | 问题 | 解决方案 |
 |------|----------|
 | Agent "忘记"了早期消息 | 历史已被压缩；检查记忆中提取的事实 |
-| 群组中响应缓慢 | 降低群组并发或上下文窗口大小 |
+| 群组中响应缓慢 | 长 session 一次只处理一条消息；使用 `/reset` 开始新的 session |
 | 重复响应 | 检查队列模式；`queue` 模式防止重复 |
 
 ## 下一步

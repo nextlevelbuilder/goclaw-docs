@@ -6,7 +6,9 @@
 
 ## Tổng quan
 
-GoClaw hỗ trợ hai loại agent với mô hình cô lập context khác nhau. Chọn **open** khi mỗi user cần personality và bộ nhớ riêng hoàn chỉnh. Chọn **predefined** khi bạn muốn một cấu hình agent dùng chung với profile riêng cho từng user.
+GoClaw hỗ trợ hai loại agent với mô hình cô lập context khác nhau. **Open** cho mỗi user personality và bộ nhớ riêng hoàn chỉnh. **Predefined** dùng một cấu hình agent chung với profile riêng cho từng user.
+
+> **Open agent đã deprecated.** Agent mới luôn được tạo là predefined: các lệnh tạo qua HTTP và WebSocket chuyển `"open"` thành `"predefined"`, còn CLI và dashboard dùng chính các lệnh đó. Các agent đang là open vẫn hoạt động như mô tả ở đây, và việc import agent giữ nguyên loại của nó.
 
 ## Cây quyết định
 
@@ -14,9 +16,8 @@ GoClaw hỗ trợ hai loại agent với mô hình cô lập context khác nhau.
 Bạn có muốn mỗi user có:
 - SOUL.md, IDENTITY.md, personality riêng?
 - Bộ nhớ riêng biệt?
-- Cấu hình tool riêng?
           |
-          CÓ → Open Agent (mọi thứ theo từng user)
+          CÓ → Open Agent (mọi thứ theo từng user; chỉ agent đã có hoặc được import)
           |
           KHÔNG → Predefined Agent (context dùng chung + chỉ USER.md theo user)
 ```
@@ -25,17 +26,18 @@ Bạn có muốn mỗi user có:
 
 | Khía cạnh | Open | Predefined |
 |--------|------|-----------|
-| **Context isolation** | Theo user: 5 file seeded + MEMORY.md (riêng) | Theo agent: 5 file dùng chung + USER.md theo user + BOOTSTRAP.md |
+| **Context isolation** | Theo user: 8 file seeded + MEMORY.md (riêng) | Theo agent: 7 file dùng chung + USER.md theo user + BOOTSTRAP.md |
 | **SOUL.md** | Theo user (seeded từ template khi chat lần đầu) | Theo agent (dùng chung cho tất cả user) |
 | **IDENTITY.md** | Theo user (seeded từ template khi chat lần đầu) | Theo agent (dùng chung cho tất cả user) |
 | **USER.md** | Theo user (seeded từ template khi chat lần đầu) | Theo user (seeded từ fallback cấp agent hoặc template) |
 | **AGENTS.md** | Theo user (seeded từ template) | Theo agent (dùng chung) |
-| **TOOLS.md** | Không seeded (load runtime từ workspace nếu có) | Không seeded (bỏ qua trong `SeedToStore`) |
+| **CAPABILITIES.md, AGENTS_CORE.md, AGENTS_TASK.md** | Theo user (seeded từ template) | Theo agent (dùng chung) |
+| **TOOLS.md** | Không seeded, không load vào prompt | Không seeded, không load vào prompt |
 | **MEMORY.md** | Theo user (lưu riêng, không thuộc seeding) | Theo user (lưu riêng, không thuộc seeding) |
 | **BOOTSTRAP.md** | Theo user (nghi lễ lần đầu, seeded từ template) | Theo user (biến thể tập trung vào user `BOOTSTRAP_PREDEFINED.md`) |
 | **USER_PREDEFINED.md** | Không có | Theo agent (quy tắc xử lý user cơ bản) |
 | **Use case** | Personal assistant, agent theo từng user | Dịch vụ dùng chung: FAQ bot, support agent, shared tool |
-| **Quy mô** | N user × 5 file seeded | 4 file agent + N user × 2 file |
+| **Quy mô** | N user × 8 file seeded | 7 file agent + N user × 2 file |
 | **Tuỳ chỉnh** | User có thể tuỳ chỉnh mọi thứ | User chỉ có thể tuỳ chỉnh USER.md |
 | **Tính nhất quán personality** | Mỗi user có personality riêng | Tất cả user thấy cùng một personality |
 
@@ -45,10 +47,10 @@ Phù hợp nhất cho: personal assistant, workspace theo từng user, agent th�
 
 Khi user mới bắt đầu chat với open agent:
 
-1. **AGENTS.md, SOUL.md, IDENTITY.md, USER.md, BOOTSTRAP.md** được seeded vào `user_context_files` từ template nhúng sẵn (TOOLS.md không seeded — load từ workspace lúc runtime nếu có)
+1. **AGENTS.md, SOUL.md, IDENTITY.md, USER.md, BOOTSTRAP.md, CAPABILITIES.md, AGENTS_CORE.md, AGENTS_TASK.md** được seeded vào `user_context_files` từ template nhúng sẵn (TOOLS.md không được seeded hay load vào prompt)
 2. **BOOTSTRAP.md** chạy như một nghi lễ lần đầu (thường hỏi "tôi là ai?" và "bạn là ai?")
 3. User viết **IDENTITY.md, SOUL.md, USER.md** theo sở thích của họ
-4. User đánh dấu **BOOTSTRAP.md** trống để báo hoàn thành
+4. Agent ghi nội dung trống vào **BOOTSTRAP.md** để báo hoàn thành, thao tác này xoá file
 5. **MEMORY.md** (nếu có) được giữ nguyên qua các session
 
 Context isolation:
@@ -62,9 +64,9 @@ Phù hợp nhất cho: dịch vụ dùng chung, FAQ bot, support agent của cô
 
 Khi bạn tạo predefined agent:
 
-1. **AGENTS.md, SOUL.md, IDENTITY.md** được seeded vào `agent_context_files` (USER.md và TOOLS.md bị bỏ qua — USER.md chỉ theo user, TOOLS.md load lúc runtime)
+1. **AGENTS.md, SOUL.md, IDENTITY.md, CAPABILITIES.md, AGENTS_CORE.md, AGENTS_TASK.md** được seeded vào `agent_context_files` (USER.md và TOOLS.md bị bỏ qua — USER.md chỉ theo user, TOOLS.md không được dùng làm context file)
 2. **USER_PREDEFINED.md** được seeded riêng (quy tắc xử lý user cơ bản)
-3. Tuỳ chọn: "summoning" dùng LLM tạo **SOUL.md, IDENTITY.md, USER_PREDEFINED.md** từ mô tả của bạn. AGENTS.md và TOOLS.md luôn dùng template nhúng sẵn — không được tạo bởi summoning.
+3. Tuỳ chọn: "summoning" dùng LLM tạo **SOUL.md, IDENTITY.md, CAPABILITIES.md**, và tuỳ chọn **USER_PREDEFINED.md** từ mô tả của bạn. AGENTS.md luôn dùng template nhúng sẵn — không được tạo bởi summoning.
 4. Tất cả user thấy cùng một personality và hướng dẫn
 
 Khi user mới bắt đầu chat:
@@ -116,10 +118,12 @@ Cùng một personality agent, context khác nhau theo từng user. Agent điề
 ## Khi nào chọn loại nào
 
 ### Chọn Open khi:
+
+Open chỉ dùng được cho các agent đang là open, hoặc agent bạn import dưới dạng open.
+
 - Bạn đang xây dựng personal assistant (một user, một agent)
 - Mỗi user muốn định hình personality của agent
 - Bạn muốn cô lập bộ nhớ theo từng user
-- Quyền truy cập tool khác biệt đáng kể giữa các user
 - Bạn muốn user tuỳ chỉnh SOUL.md và IDENTITY.md
 
 ### Chọn Predefined khi:
@@ -140,9 +144,12 @@ SOUL.md            — personality (seeded từ template khi chat lần đầu)
 IDENTITY.md        — bạn là ai (seeded từ template khi chat lần đầu)
 USER.md            — về user (seeded từ template khi chat lần đầu)
 BOOTSTRAP.md       — nghi lễ lần đầu (xoá khi trống)
+CAPABILITIES.md    — kiến thức chuyên môn & kỹ năng
+AGENTS_CORE.md     — quy tắc vận hành cốt lõi, dùng trong minimal mode
+AGENTS_TASK.md     — quy tắc tác vụ/tự động hóa, dùng trong task mode
 ```
 
-**Không seeded:** TOOLS.md (load từ workspace lúc runtime), MEMORY.md (hệ thống bộ nhớ riêng)
+**Không seeded:** TOOLS.md (không được dùng làm context file), MEMORY.md (hệ thống bộ nhớ riêng)
 
 ### Predefined: File Agent + User
 
@@ -152,6 +159,8 @@ AGENTS.md          — cách vận hành
 SOUL.md            — personality (tuỳ chọn tạo qua summoning)
 CAPABILITIES.md    — kiến thức chuyên môn & kỹ năng (seeded từ template; backfilled khi khởi động cho agent cũ)
 IDENTITY.md        — bạn là ai (tuỳ chọn tạo qua summoning)
+AGENTS_CORE.md     — quy tắc vận hành cốt lõi, dùng trong minimal mode
+AGENTS_TASK.md     — quy tắc tác vụ/tự động hóa, dùng trong task mode
 USER_PREDEFINED.md — quy tắc xử lý user cơ bản (seeded riêng)
 ```
 
@@ -165,17 +174,15 @@ BOOTSTRAP.md       — onboarding tập trung vào user (dùng template BOOTSTRA
 
 ## Migration
 
-Chưa quyết định? Bắt đầu với **open**. Bạn luôn có thể:
-- Khoá SOUL.md và IDENTITY.md để tiến gần đến hành vi predefined
-- Dùng AGENTS.md để định nghĩa hướng dẫn cứng
-
-Hoặc chuyển sang **predefined** sau nếu agent vượt ra ngoài phạm vi single-user.
+Agent mới luôn là predefined, nên không có gì phải quyết định khi tạo. Để predefined agent mang tính cá nhân hơn:
+- Để user điền USER.md, file riêng cho từng user
+- Bật `self_evolve` để agent có thể tinh chỉnh SOUL.md và CAPABILITIES.md theo thời gian (thay đổi áp dụng cho tất cả user)
 
 ## Các vấn đề thường gặp
 
 | Vấn đề | Giải pháp |
 |---------|----------|
-| Chỉnh sửa của user biến mất sau khi khởi động lại | Bạn đang dùng predefined mode — thay đổi của user trên SOUL.md bị ghi đè. Chuyển sang open mode hoặc dùng USER.md để tuỳ chỉnh theo user |
+| User không thể thay đổi SOUL.md trong chat | Bạn đang dùng predefined mode — file dùng chung không thể chỉnh sửa qua chat. Hãy chỉnh sửa chúng trong dashboard, hoặc dùng USER.md để tuỳ chỉnh theo user |
 | Agent hành xử khác nhau theo từng user | Bình thường trong open mode — mỗi user có context file riêng. Dùng predefined nếu muốn hành vi nhất quán |
 | Không tìm thấy context file trên đĩa | Context file nằm trong database (`agent_context_files` / `user_context_files`), không phải trên filesystem |
 

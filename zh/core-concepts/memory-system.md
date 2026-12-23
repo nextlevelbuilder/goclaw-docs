@@ -24,13 +24,13 @@ graph TD
 
 | 层级 | 存储 | 内容 | 生命周期 | 搜索 |
 |------|------|------|---------|------|
-| **L0 Working** | `memory_documents` + `memory_embeddings` | Agent 整理的事实、auto-flush 笔记、dreaming 输出 | 永久（直到删除） | FTS + 向量混合 |
-| **L1 Episodic** | `episodic_summaries` | Session 摘要、关键主题、L0 摘要（外加经审核的[被动 channel 事实](#passive-channel-memory-extraction)） | 90 天（可配置） | FTS + HNSW 向量 |
+| **L0 Working** | `memory_documents` + `memory_chunks`（文本和 embedding） | Agent 整理的事实、auto-flush 笔记、dreaming 输出 | 永久（直到删除） | FTS + 向量混合 |
+| **L1 Episodic** | `episodic_summaries` | Session 摘要、关键主题、L0 摘要（外加经审核的[被动 channel 事实](#passive-channel-memory-extraction)） | 90 天 | FTS + HNSW 向量 |
 | **L2 Semantic** | 知识图谱表 | 实体、关系、时态有效期窗口 | 永久 | 图遍历 |
 
 ### 层级边界与晋升规则
 
-- **Session → L1**：Session 完成时，`episodic_worker` 将其总结为 `episodic_summaries` 中的一行。如有压缩摘要则使用；否则读取 session 消息并调用 LLM（30 秒超时，最多 1,024 token）。
+- **Session → L1**：每次 agent 运行后，`episodic_worker` 将 session 总结为 `episodic_summaries` 中的一行，除非该 session 已有摘要（参见 [`episodic_worker`](#episodic_worker)）。如有压缩摘要则使用；否则读取 session 消息并调用 LLM（30 秒超时，最多 1,024 token）。
 - **L1 → L2**：每次创建 episodic 摘要后，`semantic_worker` 从摘要文本中提取 KG 实体和关系，并以时态有效期（`valid_from` = now）写入知识图谱。
 - **L1 → L0**：当某 agent/user 对积累 ≥5 个未晋升的 episodic 条目时，`dreaming_worker` 将其合成为长期 Markdown 文档写入 `_system/dreaming/YYYYMMDD-consolidated.md`，并将这些 episode 标记为已晋升。
 
@@ -40,7 +40,7 @@ graph TD
 graph LR
     W[Agent 写入<br/>MEMORY.md 或 memory/*] --> CH[分块<br/>按段落分割]
     CH --> EM[Embedding<br/>生成向量]
-    EM --> DB[(PostgreSQL<br/>memory_documents +<br/>memory_embeddings)]
+    EM --> DB[(PostgreSQL<br/>memory_documents +<br/>memory_chunks)]
     Q[Agent 查询记忆] --> HS[混合搜索<br/>FTS + 向量]
     HS --> DB
     DB --> R[排名结果]
@@ -76,7 +76,7 @@ graph LR
 
 **Embedding 缓存**：`embedding_cache` 表接入 `IndexDocument` 热路径。对未更改内容的重复重新索引会复用缓存的 embedding，而不调用 embedding provider，降低延迟和 API 成本。
 
-**回退行为**：如果每用户搜索无结果，GoClaw 回退到全局记忆池。适用于 `MEMORY.md` 和 `memory/*.md` 文件。
+**范围**：每次搜索同时覆盖当前用户的文档和 agent 的全局文档，然后按上述方式合并和排名。适用于 `MEMORY.md` 和 `memory/*.md` 文件。`memory_get` 则不同：它先读取用户的副本，仅当用户没有副本时才使用全局副本。
 
 ### 知识图谱搜索
 
@@ -110,14 +110,14 @@ sequenceDiagram
 
 ### `episodic_worker`
 
-**触发**：`session.completed` 事件
-**操作**：为每个完成的 session 创建一行 `episodic_summaries`。
+**触发**：`session.completed` 事件，在每次 agent 运行后发布
+**操作**：为该 session 创建一行 `episodic_summaries`。
 
-- 检查 `source_id`（`sessionKey:compactionCount`）防止重复摘要。
+- 检查 `source_id`（`sessionKey:compactionCount`）防止重复摘要。该计数是单次运行中循环中压缩的次数，而非整个 session 的次数。因此，没有发生循环中压缩的运行共用一个 `source_id`，其中只有第一次运行会创建摘要。
 - 如有压缩摘要则使用；否则读取 session 消息并调用 LLM（30 秒超时）。
 - 生成 **L0 摘要** — 提取式单句摘要（~200 个 rune），用于快速上下文注入，不调用 LLM。
 - 将大写专有名词短语提取为 `key_topics`，用于 FTS 增强。
-- 将 `expires_at` 设为创建后 90 天（可通过 `episodic_ttl_days` 配置）。
+- 将 `expires_at` 设为创建后 90 天。
 - 发布 `episodic.created` 供下游 worker 使用。
 
 ### `semantic_worker`
@@ -146,8 +146,8 @@ sequenceDiagram
 **触发**：`episodic.created` 事件
 **操作**：将未晋升的 episodic 摘要整合为长期 L0 记忆。
 
-- **防抖**：同一 agent/user 对在 10 分钟内已运行则跳过。
-- **阈值**：运行前需要 ≥5 个未晋升的 episodic 条目（可配置）。
+- **防抖**：同一 agent/user 对在 10 分钟内已运行则跳过（`memory_config.dreaming.debounce_ms`）。
+- **阈值**：运行前需要 ≥5 个未晋升的 episodic 条目（`memory_config.dreaming.threshold`）。
 - 获取最多 10 个未晋升条目，调用 LLM 合成长期事实（最多 4,096 token）。
 - 合成提示提取：用户偏好、项目事实、重复模式、关键决策。
 - 将输出写入 L0 记忆中的 `_system/dreaming/YYYYMMDD-consolidated.md` 并建立搜索索引。
@@ -199,16 +199,29 @@ sequenceDiagram
 **Auto-injector** 在每个 turn 开始时、LLM 调用之前，自动将相关记忆注入 agent 的 system prompt。
 
 - **接口**：`AutoInjector.Inject(ctx, InjectParams)` — 在上下文构建阶段每个 turn 调用一次。
-- **工作原理**：对照记忆索引检查用户消息。返回 system prompt 的格式化部分（若无相关内容则返回空字符串）。预算：最多约 200 token 的 L0 摘要。
-- **默认参数**（可在 `agents.settings` JSONB 中按 agent 覆盖）：
+- **工作原理**：对照记忆索引检查用户消息。返回 system prompt 的格式化部分（若无相关内容则返回空字符串）。最多注入 5 条 L0 摘要；没有 token 限制。
+- **固定值**（对每个 agent 都相同，没有可更改或关闭它们的设置）：
 
-| 参数 | 默认值 | 描述 |
-|------|--------|------|
-| `auto_inject_enabled` | `true` | 启用/禁用自动注入 |
-| `auto_inject_threshold` | `0.3` | 记忆被注入的最低相关度分数（0–1） |
-| `auto_inject_max_tokens` | `200` | 注入记忆部分的 token 预算 |
-| `episodic_ttl_days` | `90` | episodic 摘要过期前的天数 |
-| `consolidation_enabled` | `true` | 启用/禁用整合 pipeline |
+| 行为 | 值 |
+|------|----|
+| 自动注入和整合 | 始终开启 |
+| 记忆被注入的最低相关度分数（0–1） | `0.3` |
+| 每个 turn 注入的最大记忆数 | `5` |
+| Episodic 摘要的生命周期 | 90 天 |
+
+Pipeline 中唯一可按 agent 调整的部分是 dreaming worker，位于 `memory_config.dreaming` 下：
+
+```json
+{
+  "memory_config": {
+    "dreaming": {
+      "enabled": true,
+      "threshold": 5,
+      "debounce_ms": 600000
+    }
+  }
+}
+```
 
 Injector 返回包含可观测字段的 `InjectResult`：`MatchCount`、`Injected` 和 `TopScore`。
 
@@ -233,7 +246,7 @@ Injector 返回包含可观测字段的 `InjectResult`：`MatchCount`、`Injecte
 
 在[自动压缩](./sessions-and-history.md)期间，GoClaw 在摘要历史之前从对话中提取重要事实并保存到记忆。
 
-- **触发条件**：>50 条消息，或 >85% 上下文窗口（任一条件触发压缩）
+- **触发条件**：运行结束后，估计历史 token 超过上下文窗口的 85%；或在运行期间，历史不再适合其预算（参见[循环中压缩](./sessions-and-history.md#循环中压缩)）。消息数量不影响触发
 - **过程**：同步刷新，最多 5 次迭代，90 秒超时
 - **保存内容**：关键事实、用户偏好、决策、行动项
 - **顺序**：记忆刷新在历史压缩**之前**运行——事实先持久化，然后历史被摘要和截断
@@ -250,7 +263,7 @@ GoClaw 识别四种记忆文件类型：
 
 | 文件 | 角色 | 说明 |
 |------|------|------|
-| `MEMORY.md` | 精选记忆（Markdown） | 主文件；自动包含在系统提示词中 |
+| `MEMORY.md` | 精选记忆（Markdown） | 主文件；不包含在系统提示词中——agent 通过 `memory_search` 或 `memory_get` 读取 |
 | `memory.md` | `MEMORY.md` 的回退 | 当 `MEMORY.md` 不存在时检查 |
 | `MEMORY.json` | 机器可读索引 | 已弃用——不再推荐 |
 | 内联（`memory/*.md`） | 来自自动刷新的日期戳文件 | 已索引且可搜索；如 `memory/2026-03-23.md` |
@@ -262,18 +275,28 @@ GoClaw 识别四种记忆文件类型：
 记忆需要：
 
 - **PostgreSQL 15+** 含 `pgvector` 扩展
-- 已配置的 **embedding provider**（OpenAI、Anthropic 或兼容的）
-- Agent 配置中 `memory: true`（默认启用）
+- 已配置的 **embedding provider**（OpenAI 或提供 embedding 的 OpenAI 兼容 provider）。原生 Anthropic、Vertex、ChatGPT OAuth、Claude CLI 和 ACP provider 不能用于 embedding
+- Agent 上的 `memory_config.enabled` 未设为 `false`（记忆默认启用）
 
-在 agent 配置中设置 `memory: false` 可完全禁用该 agent 的记忆——不读取、不写入、不自动刷新。
+要关闭某个 agent 的记忆，请设置其 `memory_config`：
+
+```json
+{
+  "memory_config": { "enabled": false }
+}
+```
+
+这会从 agent 的系统提示词中移除记忆指令。若还要移除记忆工具，请将 `memory_search` 和 `memory_get` 添加到 agent 的 `tools_config` 中的 `deny` 列表。
 
 ## 团队记忆共享
 
-当 agent 作为[团队](#agent-teams)工作时，团队成员可以**只读访问 leader 的记忆**：
+当 agent 作为[团队](/teams-what-are-teams)工作时，团队成员在执行团队分派的任务期间可以**只读访问 leader 的记忆**：
 
-- **`memory_search`**：先搜索成员自身记忆。无结果时，自动回退到 leader 的记忆并合并结果。
+- **`memory_search`**：始终同时搜索成员自身记忆和 leader 的记忆，并合并结果。
 - **`memory_get`**：先读取成员自身记忆。未找到文件时，回退到 leader 的记忆。
-- **写入被阻止**：团队成员不能保存或修改记忆文件——只有 leader 可以写入。成员尝试写入会收到：*"memory is read-only for team members"*。
+- **写入被阻止**：在执行已分派任务期间，成员不能保存或修改记忆文件——只有 leader 可以写入。成员尝试写入会收到：*"memory is read-only for team members"*。
+
+当成员在团队任务之外直接与用户聊天时，以上规则均不适用：它照常读写自己的记忆。
 
 这允许团队内知识共享而无需复制。Leader 积累共享知识，所有成员自动受益。
 
@@ -282,10 +305,10 @@ GoClaw 识别四种记忆文件类型：
 | 问题 | 解决方案 |
 |------|----------|
 | 记忆搜索无结果 | 检查 pgvector 扩展是否已安装；验证 embedding provider 已配置 |
-| Agent 忘记事情 | 确认配置中 `memory: true`；检查自动压缩是否在运行 |
+| Agent 忘记事情 | 确认 `memory_config.enabled` 不是 `false`；检查自动压缩是否在运行 |
 | 出现不相关的记忆 | 记忆随时间积累；考虑通过 API 清除旧记忆 |
 | Episodic 摘要未创建 | 验证整合 worker 在启动时已注册；检查 event bus 是否在运行 |
-| dreaming_worker 从不晋升 | 检查该 agent/user 对是否已完成 ≥5 个 session；查看防抖日志 |
+| dreaming_worker 从不晋升 | 检查该 agent/user 对是否存在 ≥5 个未晋升的 episodic 摘要（通常每个 session 一个），且 `memory_config.dreaming.enabled` 不是 `false`；查看防抖日志 |
 | 被动 channel 记忆未提取 | `passive_memory.enabled` 已关闭，对话不是群组（v1 仅限群组），或缓冲区少于 `min_messages`。除非禁用 `review_mode`，否则批准的条目也需经审核。 |
 
 ## 下一步

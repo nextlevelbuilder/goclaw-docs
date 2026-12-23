@@ -2,7 +2,7 @@
 
 # Cấu trúc System Prompt
 
-> Hiểu cách GoClaw xây dựng system prompt: 23 phần, lắp ráp động, với cơ chế truncation thông minh để mọi thứ vừa trong context.
+> Hiểu cách GoClaw xây dựng system prompt: 23 phần, lắp ráp động dựa trên cấu hình agent và prompt mode.
 
 ## Tổng quan
 
@@ -13,11 +13,13 @@ Có bốn **prompt mode**:
 | Mode | Dùng cho | Mô tả |
 |------|----------|-------|
 | `full` | Agent tương tác trực tiếp | Đầy đủ — persona, skills, memory, spawn guidance |
-| `task` | Agent tự động hóa | Gọn nhẹ — execution bias, skills search, safety slim |
-| `minimal` | Subagent spawn, cron session | Rút gọn — tooling, safety, workspace |
-| `none` | Chỉ identity (hiếm) | Chỉ dòng identity |
+| `task` | Cron session, agent tự động hóa | Gọn nhẹ nhưng đủ khả năng — persona, execution bias, skills search, safety slim |
+| `minimal` | Heartbeat session | Rút gọn các phần, khởi động nhanh hơn |
+| `none` | Agent gần như không cần hướng dẫn | Chỉ identity, tooling, safety slim, pinned skill, tìm kiếm MCP tool, workspace, và runtime |
 
-Mode được phân giải theo thứ tự ưu tiên: runtime override → auto-detect → agent config → mặc định (`full`).
+Mode được phân giải theo thứ tự ưu tiên: runtime override → auto-detect (heartbeat bị giới hạn ở `minimal`, cron ở `task`) → agent config (`prompt_mode` trong `other_config`) → mặc định (`full`).
+
+Subagent khởi chạy bằng `spawn` không dùng prompt này. Chúng nhận một prompt ngắn riêng gồm task, quy tắc và workspace, không có context file.
 
 ## Tất cả các phần theo thứ tự
 
@@ -25,60 +27,76 @@ Mode được phân giải theo thứ tự ưu tiên: runtime override → auto-
 |---|---------|------|---------|---------|
 | 1 | Identity | ✓ | ✓ | Thông tin channel (Telegram, Discord, v.v.) |
 | 1.5 | First-Run Bootstrap | ✓ | ✓ | Cảnh báo BOOTSTRAP.md (chỉ session đầu tiên) |
-| 1.7 | Persona | ✓ | ✓ | SOUL.md + IDENTITY.md được inject sớm (primacy bias) |
-| 2 | Tooling | ✓ | ✓ | Danh sách tool có sẵn + alias legacy/Claude Code |
-| 2.3 | Tool Call Style | ✓ | ✓ | Tối giản narration — không tiết lộ tên tool cho người dùng |
-| 2.5 | Credentialed CLI | ✓ | ✓ | Context thông tin xác thực CLI được cấu hình sẵn (khi bật) |
+| 1.7 | Persona | ✓ | ✗ | SOUL.md + IDENTITY.md được inject sớm (primacy bias) |
+| 2 | Tooling | ✓ | ✓ | Danh sách tool có sẵn (alias của tool vẫn hoạt động nhưng không được liệt kê) |
+| 2.3 | Tool Call Style | ✓ | ✗ | Tối giản narration — không tiết lộ tên tool cho người dùng |
+| 2.5 | Credentialed CLI | ✓ | ✗ | Context thông tin xác thực CLI được cấu hình sẵn (khi bật) |
 | 3 | Safety | ✓ | ✓ | Quy tắc safety cốt lõi, giới hạn, bảo mật |
-| 3.2 | Identity Anchoring | ✓ | ✓ | Hướng dẫn chống social engineering (chỉ predefined agent) |
-| 3.5 | Self-Evolution | ✓ | ✓ | Quyền cập nhật SOUL.md (khi `self_evolve=true` ở predefined agent) |
-| 4 | Skills | ✓ | ✗ | Skill có sẵn — inline XML hoặc search mode |
+| 3.2 | Identity Anchoring | ✓ | ✗ | Hướng dẫn chống social engineering (chỉ predefined agent) |
+| 3.5 | Self-Evolution | ✓ | ✗ | Quyền cập nhật SOUL.md và CAPABILITIES.md (khi `self_evolve=true` ở predefined agent) |
+| 4 | Skills | ✓ | Chỉ pinned | Skill có sẵn — inline XML hoặc search mode |
 | 4.5 | MCP Tools | ✓ | ✗ | Tích hợp MCP bên ngoài — inline hoặc search mode |
 | 6 | Workspace | ✓ | ✓ | Thư mục làm việc, đường dẫn file |
 | 6.3 | Team Workspace | ✓ | ✓ | Đường dẫn workspace chung và hướng dẫn auto-status (chỉ team agent) |
 | 6.4 | Team Members | ✓ | ✓ | Danh sách thành viên team để phân công task (chỉ team agent) |
 | 6.45 | Delegation Targets | ✓ | ✓ | Danh sách agent được phép delegate (chỉ ModeDelegate/ModeTeam) |
-| 6.5 | Sandbox | ✓ | ✓ | Hướng dẫn dành riêng cho sandbox (nếu bật) |
+| 6.5 | Sandbox | ✓ | ✗ | Hướng dẫn dành riêng cho sandbox (nếu bật) |
 | 7 | User Identity | ✓ | ✗ | ID chủ sở hữu |
+| 12.5 | Memory Recall | ✓ | Một dòng | Cách tìm kiếm/lấy bộ nhớ và knowledge graph |
+| 11 | Project Context (file ổn định) | ✓ | ✓ | Các file hiếm khi thay đổi (AGENTS.md, CAPABILITIES.md, USER_PREDEFINED.md, v.v.) |
 | 8 | Time | ✓ | ✓ | Ngày/giờ hiện tại |
-| 9.5 | Channel Formatting | ✓ | ✓ | Gợi ý định dạng theo platform (ví dụ: Zalo chỉ plain text) |
-| 9.6 | Group Chat Reply Hint | ✓ | ✓ | Hướng dẫn khi nào KHÔNG nên trả lời trong group chat |
+| 9.5 | Channel Formatting | ✓ | ✗ | Gợi ý định dạng theo platform (ví dụ: Zalo chỉ plain text) |
+| 9.6 | Group Chat Reply Hint | ✓ | ✗ | Hướng dẫn khi nào KHÔNG nên trả lời trong group chat |
 | 10 | Additional Context | ✓ | ✓ | ExtraPrompt (context subagent, v.v.) |
-| 11 | Project Context | ✓ | ✓ | Các file context còn lại (AGENTS.md, USER.md, v.v.) |
-| 12.5 | Memory Recall | ✓ | ✗ | Cách tìm kiếm/lấy bộ nhớ và knowledge graph |
-| 13 | Sub-Agent Spawning | ✓ | ✓ | Hướng dẫn tool spawn (bỏ qua cho team agent) |
+| 11 | Project Context (file động) | ✓ | ✗ | Các file theo user và theo session (USER.md, BOOTSTRAP.md, TEAM.md) |
+| 13 | Sub-Agent Spawning | ✓ | ✗ | Hướng dẫn tool spawn (bỏ qua cho team agent) |
 | 15 | Runtime | ✓ | ✓ | Agent ID, thông tin channel, tên group chat |
-| 16 | Recency Reinforcements | ✓ | ✓ | Nhắc nhở persona + memory ở cuối (chống "lost in the middle") |
+| 16 | Recency Reinforcements | ✓ | ✗ | Nhắc nhở persona + quy tắc AGENTS.md ở cuối (chống "lost in the middle") |
 
 ## Chiến lược Primacy và Recency
 
 GoClaw sử dụng mô hình **primacy + recency** có chủ đích để ngăn persona bị trôi:
 
 - **Phần 1.7 (Persona)** — SOUL.md và IDENTITY.md được inject sớm để model nội tâm hóa nhân cách trước khi nhận bất kỳ chỉ dẫn nào
-- **Phần 16 (Recency Reinforcements)** — nhắc nhở ngắn về persona và memory ở cuối prompt, vì model xử lý context gần cuối với trọng số cao hơn
+- **Phần 16 (Recency Reinforcements)** — một lời nhắc ngắn về persona và một lời nhắc về các quy tắc AGENTS.md (`NO_REPLY` khi im lặng, dùng đúng ngôn ngữ của user) ở cuối prompt, vì model xử lý context gần cuối với trọng số cao hơn
 
-Điều này có nghĩa là các file persona xuất hiện **hai lần**: một lần ở đầu, một lần ở cuối. Chi phí ~30 token là xứng đáng cho các cuộc hội thoại dài khi nội dung phần giữa có thể khiến model "quên" nhân cách của mình.
+Điều này có nghĩa là persona được nhắc đến **hai lần**: các file đầy đủ ở đầu, và một lời nhắc ngắn ở cuối. Chi phí ~30 token là xứng đáng cho các cuộc hội thoại dài khi nội dung phần giữa có thể khiến model "quên" nhân cách của mình.
 
-## Minimal vs. Full Mode
+## Khác biệt giữa các Mode
 
-### Khi nào dùng Minimal Mode
+### Khi nào dùng từng Mode
 
-Minimal mode được dùng cho:
-- **Subagent** được spawn qua tool `spawn`
-- **Cron session** (task lên lịch/tự động)
+| Mode | Kích hoạt bởi |
+|------|---------------|
+| `full` | Mặc định cho agent tương tác trực tiếp với người dùng |
+| `task` | Agent tự động hóa (đặt qua `prompt_mode` trong `other_config` của agent), và cron session, vốn bị giới hạn ở task |
+| `minimal` | Heartbeat session (tự động nhận diện từ session key), hoặc đặt qua `prompt_mode` |
+| `none` | Đặt qua `prompt_mode` — hiếm |
 
-Tại sao? Để giảm thời gian khởi động và mức sử dụng context. Subagent không cần user identity, memory recall, hay messaging guidance — chỉ cần tooling và safety.
+### Khác biệt giữa các phần theo Mode
 
-### Khác biệt giữa các phần
-
-**Phần chỉ có trong Full Mode**:
-- Skills (phần 4)
-- MCP Tools (phần 4.5)
-- User Identity (phần 7)
-- Memory Recall (phần 12.5)
-
-**Phần có trong cả hai**:
-- Tất cả phần còn lại (Identity, First-Run Bootstrap, Persona, Tooling, Tool Call Style, Credentialed CLI, Safety, Identity Anchoring, Self-Evolution, Workspace, Team Workspace, Team Members, Sandbox, Time, Channel Formatting, Group Chat Reply Hint, Additional Context, Project Context, Sub-Agent Spawning, Runtime, Recency Reinforcements)
+| Phần | Full | Task | Minimal | None |
+|------|:----:|:----:|:-------:|:----:|
+| Identity | ✓ | ✓ | ✓ | ✓ |
+| First-Run Bootstrap | ✓ | ✓ | ✓ | ✓ |
+| Persona | ✓ | ✓ | ✗ | ✗ |
+| Tooling | ✓ | ✓ | ✓ | ✓ |
+| Execution Bias | ✓ | ✓ | ✗ | ✗ |
+| Tool Call Style | ✓ | ✗ | ✗ | ✗ |
+| Safety | full | slim | full | slim |
+| Self-Evolution | ✓ | ✗ | ✗ | ✗ |
+| Skills | ✓ | pinned + search | chỉ pinned | chỉ pinned |
+| MCP Tools | ✓ | chỉ search mode | ✗ | chỉ search mode |
+| Workspace | ✓ | ✓ | ✓ | ✓ |
+| Team / Delegation | ✓ | ✓ | ✓ | ✗ |
+| Sandbox | ✓ | ✗ | ✗ | ✗ |
+| User Identity | ✓ | ✗ | ✗ | ✗ |
+| Time | ✓ | ✓ | ✓ | ✗ |
+| Channel Formatting | ✓ | ✗ | ✗ | ✗ |
+| Memory Recall | full | slim | minimal | ✗ |
+| Project Context | ✓ | AGENTS_TASK.md, CAPABILITIES.md | AGENTS_CORE.md, CAPABILITIES.md | ✗ |
+| Sub-Agent Spawning | ✓ | ✗ | ✗ | ✗ |
+| Recency Reinforcements | ✓ | ✗ | ✗ | ✗ |
 
 ## Cache Boundary của Prompt
 
@@ -88,45 +106,23 @@ GoClaw chia system prompt tại một marker ẩn để hỗ trợ prompt cachin
 <!-- GOCLAW_CACHE_BOUNDARY -->
 ```
 
-**Phía trên boundary (ổn định — được cache):** Identity, Persona, Tooling, Safety, Skills, MCP Tools, Workspace, Team sections, Sandbox, User Identity, các file Project Context ổn định (AGENTS.md, AGENTS_CORE.md, AGENTS_TASK.md, CAPABILITIES.md, USER_PREDEFINED.md).
+**Phía trên boundary (ổn định — được cache):** Identity, Persona, Tooling, Safety, Skills, MCP Tools, Workspace, Team sections, Sandbox, User Identity, Memory Recall, các file Project Context ổn định (AGENTS.md, AGENTS_CORE.md, AGENTS_TASK.md, CAPABILITIES.md, USER_PREDEFINED.md).
 
-**Phía dưới boundary (động — không cache):** Time, Channel Formatting Hints, Group Chat Reply Hint, Extra Prompt, các file Project Context động (USER.md, BOOTSTRAP.md), Runtime, Recency Reinforcements.
+**Phía dưới boundary (động — không cache):** Time, Channel Formatting Hints, Group Chat Reply Hint, Extra Prompt, các file Project Context động (USER.md, BOOTSTRAP.md, TEAM.md), Sub-Agent Spawning, Runtime, Recency Reinforcements.
 
 Cách chia này trong suốt với model. Với provider không phải Anthropic, marker vẫn được chèn nhưng không có tác dụng.
 
 ---
 
-## Pipeline Truncation
+## Kích thước Prompt
 
-System prompt có thể dài. GoClaw truncate thông minh để vừa trong context:
+GoClaw không giới hạn, đặt ngân sách hay truncate system prompt. Mọi context file mà mode load đều được inject nguyên vẹn, ở mọi kích thước, trong mỗi lần chạy. Prompt dài sẽ để lại ít context window hơn cho lịch sử hội thoại.
 
-### Giới hạn theo từng phần
+Để giữ prompt nhỏ gọn:
 
-Mỗi bootstrap context file (SOUL.md, AGENTS.md, v.v.) có giới hạn kích thước riêng. File vượt giới hạn bị truncate với `[... truncated ...]`.
-
-### Tổng ngân sách
-
-**Ngân sách mặc định là 24,000 token**. Có thể cấu hình trong agent config:
-
-```json
-{
-  "context_window": 200000,
-  "compaction_config": {
-    "system_prompt_budget_tokens": 24000
-  }
-}
-```
-
-### Thứ tự Truncation
-
-Khi toàn bộ prompt vượt ngân sách, GoClaw truncate theo thứ tự này (ít quan trọng nhất trước):
-1. Extra prompt (phần 10)
-2. Skills (phần 4)
-3. Từng context file riêng lẻ (các phần trong Project Context)
-
-Điều này đảm bảo safety, tooling, và workspace guidance không bao giờ bị cắt.
-
-> **Lưu ý:** Các phần safety, tooling, và workspace guidance không bao giờ bị truncate dù ngân sách bị vượt.
+- Giữ SOUL.md, AGENTS.md, và CAPABILITIES.md ngắn
+- Dùng prompt mode gọn hơn (`task` hoặc `minimal`) cho agent tự động hóa
+- Chỉ pin hoặc bật những skill và tool agent cần
 
 ## Xây dựng Prompt (Luồng đơn giản hoá)
 
@@ -143,51 +139,52 @@ Thêm các phần theo thứ tự:
 3.   Safety (quy tắc cốt lõi)
 3.2  Identity Anchoring (chỉ predefined agent — chống social engineering)
 3.5  Self-Evolution (chỉ predefined agent có self_evolve=true)
-4.   Skills (nếu full mode + có skill)
-4.5  MCP Tools (nếu full mode + có MCP tool đăng ký)
+4.   Skills (full mode và task mode; chỉ pinned skill trong minimal mode và none mode)
+4.5  MCP Tools (nếu có MCP tool đăng ký; không có trong minimal mode)
 6.   Workspace (thư mục làm việc)
 6.3  Team Workspace (nếu team context đang hoạt động + có tool team_tasks)
 6.4  Team Members (nếu team context + có danh sách thành viên)
 6.5  Sandbox (nếu có sandbox)
 7.   User Identity (nếu full mode + có owner)
+12.5 Memory Recall (nếu bật memory; ngắn hơn trong task mode và minimal mode)
+11a. Project Context, file ổn định (AGENTS.md, CAPABILITIES.md, v.v.)
+     --- cache boundary ---
 8.   Time (ngày/giờ hiện tại)
 9.5  Channel Formatting (nếu channel có gợi ý đặc biệt, ví dụ: Zalo)
 9.6  Group Chat Reply Hint (nếu là group chat)
 10.  Additional Context (extra prompt)
-11.  Project Context (các file context còn lại: AGENTS.md, USER.md, v.v.)
-12.5 Memory Recall (nếu full mode + bật memory)
+11b. Project Context, file động (USER.md, BOOTSTRAP.md, TEAM.md)
 13.  Sub-Agent Spawning (nếu có tool spawn và không phải team agent)
 15.  Runtime (agent ID, thông tin channel)
-16.  Recency Reinforcements (nhắc nhở persona + memory — chống "lost in the middle")
-
-Kiểm tra tổng kích thước so với ngân sách
-Nếu vượt ngân sách: truncate (xem Pipeline Truncation ở trên)
+16.  Recency Reinforcements (nhắc nhở persona + quy tắc AGENTS.md — chống "lost in the middle")
 
 Trả về chuỗi prompt cuối cùng
 ```
 
 ## Bootstrap File trong Project Context
 
-GoClaw load tối đa 8 file từ workspace hoặc database của agent. Chúng được chia thành hai nhóm:
+GoClaw load các context file từ database. Chúng được chia thành hai nhóm:
 
 **File Persona** (phần 1.7 — được inject sớm):
 - **SOUL.md** — Personality, giọng điệu, ranh giới của agent
 - **IDENTITY.md** — Tên, emoji, loại sinh vật, avatar
 
 **File Project Context** (phần 11 — các file còn lại):
-1. **AGENTS.md** — Danh sách subagent có sẵn
-2. **USER.md** — Context theo từng user (tên, sở thích, múi giờ)
-3. **USER_PREDEFINED.md** — Quy tắc user cơ bản (cho predefined agent)
-4. **BOOTSTRAP.md** — Hướng dẫn lần đầu (user đang onboarding)
-5. **TOOLS.md** — Hướng dẫn sử dụng tool cho user (thông tin, không phải định nghĩa tool)
-6. **MEMORY.json** — Metadata bộ nhớ đã được index
+1. **AGENTS.md** — Quy tắc vận hành (phong cách, memory, hành vi trong group chat)
+2. **AGENTS_CORE.md**, **AGENTS_TASK.md** — Các bộ quy tắc ngắn hơn dùng trong minimal mode và task mode
+3. **CAPABILITIES.md** — Chuyên môn domain và kỹ năng kỹ thuật
+4. **USER.md** — Context theo từng user (tên, sở thích, múi giờ)
+5. **USER_PREDEFINED.md** — Quy tắc user cơ bản (cho predefined agent)
+6. **BOOTSTRAP.md** — Hướng dẫn lần đầu (user đang onboarding)
+
+TOOLS.md và MEMORY.md không được inject. Agent đọc bộ nhớ bằng `memory_search` và `memory_get`.
 
 ### TEAM.md — Inject động cho Team Agent
 
-Khi agent thuộc về một team, context `TEAM.md` được tạo động và inject ở phần 6.3 (Team Workspace). File này không được lưu trên đĩa — nó được lắp ráp lúc runtime từ cấu hình team:
+Khi agent thuộc về một team, context `TEAM.md` được tạo động và inject cùng các file Project Context động. File này không được lưu trên đĩa — nó được lắp ráp lúc runtime từ cấu hình team:
 
 - **Lead agent** nhận hướng dẫn orchestration đầy đủ: cách dispatch task, quản lý thành viên, và phối hợp công việc.
-- **Member agent** nhận phiên bản rút gọn: vai trò của họ, đường dẫn team workspace, và giao thức giao tiếp.
+- **Member agent** nhận phiên bản rút gọn (vai trò của họ, danh sách thành viên, và cách báo cáo tiến độ và blocker), và chỉ trong các session được khởi tạo bởi task đã dispatch.
 
 Khi TEAM.md có mặt, phần Sub-Agent Spawning (13) sẽ bị bỏ qua. Team orchestration (phần 6.3 và 6.4) thay thế hướng dẫn spawn riêng lẻ.
 
@@ -205,7 +202,7 @@ Phần 7 (User Identity) được inject ở Full mode. Nó chứa owner ID củ
 
 ## Phần nhận thức Sandbox
 
-Nếu agent có `sandbox_enabled: true`:
+Nếu [sandbox](/sandbox) được bật trên gateway (`GOCLAW_SANDBOX_MODE` hoặc `agents.defaults.sandbox.mode` đặt thành `non-main` hoặc `all`):
 
 - **Phần Workspace** hiển thị workdir của container (ví dụ: `/workspace`) thay vì đường dẫn host
 - **Phần Sandbox** (6.5) được thêm với chi tiết về:
@@ -274,37 +271,46 @@ Your working directory is: /home/alice/.goclaw/agents/default
 ## User Identity
 Owner IDs: alice@example.com. Treat messages from this ID as the user/owner.
 
+## Memory Recall
+Before answering questions about prior work, call memory_search.
+[... memory guidance ...]
+
+# Agent Configuration
+The following files define your identity, persona, and operational rules.
+
+## AGENTS.md
+<internal_config name="AGENTS.md">
+# AGENTS.md - How You Operate
+[... operating rules ...]
+</internal_config>
+
+[... CAPABILITIES.md and other stable files ...]
+
+<!-- GOCLAW_CACHE_BOUNDARY -->
+
 Current date: 2026-04-05 Sunday (UTC)
 
 ## Additional Context
-[... extra system prompt or subagent context ...]
+[... extra system prompt ...]
 
-# Project Context
-The following project context files have been loaded.
-
-## AGENTS.md
-<context_file name="AGENTS.md">
-# Available Subagents
-- research-bot: Web research and analysis
-[... agent list ...]
+## USER.md
+<context_file name="USER.md">
+[... user profile ...]
 </context_file>
 
-[... more context files ...]
-
-## Memory Recall
-Before answering about prior work, run memory_search on MEMORY.md.
-[... memory guidance ...]
+[... more dynamic context files ...]
 
 ## Sub-Agent Spawning
-To delegate work, use the spawn tool with action=list|steer|kill.
+Use `spawn` for complex/parallel work.
+[... spawn guidance ...]
 
 ## Runtime
-agent=default | channel=my-telegram-bot
+Runtime: agent=default | channel=my-telegram-bot
 
 Trong group chat, agent nhận tên nhóm (chat title) để hiểu rõ hơn ngữ cảnh. Title được sanitize để chống prompt injection và cắt ngắn tối đa 100 ký tự.
 
 Reminder: Stay in character as defined by SOUL.md + IDENTITY.md above. Never break persona.
-Reminder: Before answering questions about prior work, decisions, or preferences, always run memory_search first.
+Reminder: Follow AGENTS.md rules — NO_REPLY when silent, match the user's language.
 ```
 
 ## Sơ đồ: Lắp ráp System Prompt
@@ -324,7 +330,7 @@ Reminder: Before answering questions about prior work, decisions, or preferences
              ▼
 ┌─────────────────────────────────────────┐
 │   Xác định Prompt Mode                  │
-│   (Full hay Minimal?)                   │
+│   (full, task, minimal, hoặc none)      │
 └────────────┬────────────────────────────┘
              │
              ▼
@@ -336,67 +342,48 @@ Reminder: Before answering questions about prior work, decisions, or preferences
              │
              ▼
 ┌─────────────────────────────────────────┐
-│   Kiểm tra tổng kích thước vs. Ngân sách│
-│   (mặc định: 24K token)                 │
-└────────────┬────────────────────────────┘
-             │
-        ┌────┴────┐
-        │          │
-        ▼          ▼
-      Vượt?      Dưới?
-        │          │
-        ▼          │
-   Truncate    ┌──▼──────────────────────┐
-   (từ ít    │   Trả về Prompt cuối    │
-    quan trọng│                         │
-    nhất)     └───────────┬─────────────┘
-        │                  │
-        └──────────────────┘
+│   Trả về Prompt cuối cùng               │
+└─────────────────────────────────────────┘
 ```
 
 ## Ví dụ cấu hình
 
-Để tuỳ chỉnh cách xây dựng system prompt:
+Để tuỳ chỉnh cách xây dựng system prompt, cập nhật agent bằng `PUT /v1/agents/{id}`:
 
 ```json
 {
-  "agents": {
-    "research-bot": {
-      "provider": "anthropic",
-      "model": "claude-sonnet-4-6",
-      "context_window": 200000,
-      "compaction_config": {
-        "system_prompt_budget_tokens": 24000,
-        "target_completion_percentage": 0.75
-      },
-      "memory_config": {
-        "enabled": true,
-        "max_search_results": 5
-      },
-      "sandbox_config": {
-        "enabled": true,
-        "container_dir": "/workspace"
-      }
-    }
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-6",
+  "context_window": 200000,
+  "memory_config": {
+    "enabled": true,
+    "max_results": 5
+  },
+  "sandbox_config": {
+    "mode": "all",
+    "workspace_access": "rw"
+  },
+  "other_config": {
+    "prompt_mode": "full"
   }
 }
 ```
 
 Agent này sẽ:
-- Dùng Claude 3.5 Sonnet
+- Dùng Claude Sonnet 4.6
 - Có context window 200K token
-- Dành 24K token cho system prompt (các phần)
-- Bao gồm phần Memory Recall (bật memory)
-- Bao gồm phần Sandbox (chạy trong sandbox)
+- Bao gồm phần Memory Recall (bật memory), với tối đa 5 kết quả từ tài liệu memory cho mỗi lần `memory_search`
+- Bao gồm phần Sandbox (khi [sandbox](/sandbox) được bật trên gateway)
+- Dùng full prompt mode
+
+> **Lưu ý:** Dùng đúng tên trường như trong ví dụ. Key không xác định bị bỏ qua mà không báo lỗi. `other_config` được thay thế toàn bộ, nên hãy gồm cả các key hiện có mà bạn muốn giữ.
 
 ## Các vấn đề thường gặp
 
 | Vấn đề | Giải pháp |
 |---------|----------|
-| System prompt quá dài / dùng nhiều token | Giảm context file (rút ngắn SOUL.md, ít subagent trong AGENTS.md), tắt các phần không dùng (memory, skills) |
-| Context file bị truncate với `[... truncated ...]` | Các phần bị cắt từ ít đến quan trọng nhất. Safety và tooling được giữ nguyên; context file bị cắt trước. Tăng ngân sách hoặc rút ngắn file |
-| Minimal mode thiếu phần mong đợi | Bình thường — session subagent/cron chỉ lấy AGENTS.md + TOOLS.md. Các phần đầy đủ cần chế độ `PromptFull` |
-| Không kiểm soát được ngân sách prompt | Đặt `context_window` trên agent — ngân sách mặc định là 24K nhưng có thể mở rộng theo context window |
+| System prompt quá dài / dùng nhiều token | Giảm context file (rút ngắn SOUL.md, AGENTS.md, và CAPABILITIES.md), tắt các phần không dùng (memory, skills), hoặc dùng `prompt_mode` gọn hơn |
+| Cron hoặc heartbeat run thiếu phần mong đợi | Bình thường — cron session bị giới hạn ở `task` mode và heartbeat ở `minimal` mode. Các phần đầy đủ cần `full` mode |
 
 ## Tiếp theo
 

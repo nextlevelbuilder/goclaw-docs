@@ -8,12 +8,12 @@
 
 Agent 的 personality 来自两个主要配置文件：
 
-- **SOUL.md**：定义语调、价值观、边界、专业能力和操作风格。这是"你是谁"的文件。
+- **SOUL.md**：定义语调、价值观、边界和操作风格。这是"你是谁"的文件。
 - **IDENTITY.md**：包含名称、emoji、形态类型和头像等元数据。这是"你长什么样"的文件。
 
 **AGENTS.md** 也对整体 persona 有贡献——它定义对话规则、记忆使用和群聊行为。虽然不直接涉及"personality"，但它决定了 agent 在实践中如何表达自己。详见 [Context Files](./context-files.md)。
 
-你可以通过三种方式编辑这些文件：Dashboard UI、WebSocket API 或直接在磁盘上修改。通过 UI 或 API 所做的编辑存储在数据库中。
+你可以通过 Dashboard UI 或 WebSocket API 编辑这些文件。它们存储在数据库中并从数据库读取；磁盘上的副本不会被使用，因此在文件系统上编辑文件没有任何效果。
 
 ## SOUL.md — Personality 文件
 
@@ -47,8 +47,7 @@ Overall energy: concise when appropriate, thorough when needed.
 - Length: Default short
 - Formality: Match the user
 
-## Expertise
-Optional domain-specific knowledge and specialized instructions.
+(For domain expertise and technical skills, see CAPABILITIES.md)
 
 ## Continuity
 Each session, read these files. They are your memory. Update them when you learn who you are.
@@ -76,9 +75,7 @@ Each session, read these files. They are your memory. Update them when you learn
    }
    ```
 
-3. **文件系统**（开发模式）：
-   - 直接编辑 `~/.goclaw/agents/[agentId]/SOUL.md`
-   - 下次会话开始时生效
+3. **在对话中**：open agent，或启用了 `self_evolve` 的 predefined agent，可以通过 `write_file` 重写自己的 SOUL.md。写入的内容会保存到数据库。
 
 ### 示例：从正式到随性
 
@@ -134,7 +131,7 @@ IDENTITY.md 存储 agent *是什么*的事实信息：
 | **Emoji** | 界面/消息中的标识 | "🔮" 或 "🤖" |
 | **Avatar** | 头像 URL 或路径 | "https://example.com/sage.png" 或 "avatars/sage.png" |
 
-> **关于解析字段的说明：** 系统仅从 IDENTITY.md 中提取 **Name**、**Emoji**、**Avatar** 和 **Description**。`Vibe`、`Creature` 和 `Purpose` 字段属于模板，供 agent 自我参考——它们影响 agent 在 system prompt 中对自身的理解，但 GoClaw 不解析它们用于显示。
+> **关于解析字段的说明：** `agent.identity.get` 方法仅从 IDENTITY.md 中提取 **Name**、**Emoji**、**Avatar** 和 **Description**，且仅识别 `Emoji: 🔮` 这样的纯 `Field: value` 行。它不会读取模板中 `- **Emoji:** 🔮` 列表样式的值；使用该样式时，它只返回 agent 的显示名称。`Vibe`、`Creature` 和 `Purpose` 字段属于模板，供 agent 自我参考——它们影响 agent 在 system prompt 中对自身的理解，但 GoClaw 不解析它们用于显示。
 
 ### 编辑 IDENTITY.md
 
@@ -150,15 +147,9 @@ IDENTITY.md 存储 agent *是什么*的事实信息：
      "params": {
        "agentId": "default",
        "name": "IDENTITY.md",
-       "content": "# IDENTITY.md - Who Am I?\n\n- **Name:** Sage\n- **Emoji:** 🔮\n- **Avatar:** avatars/sage.png"
+       "content": "# IDENTITY.md - Who Am I?\n\nName: Sage\nEmoji: 🔮\nAvatar: avatars/sage.png"
      }
    }
-   ```
-
-3. **通过文件系统**：
-   ```bash
-   # 直接编辑文件
-   nano ~/.goclaw/agents/default/IDENTITY.md
    ```
 
 ### 头像处理
@@ -178,7 +169,7 @@ Dashboard 提供两个文件的可视化编辑器：
    - SOUL.md（personality 编辑器）
    - IDENTITY.md（元数据表单）
 4. 实时编辑内容
-5. 点击 **Save** — 文件写入数据库（托管模式）或磁盘（文件系统模式）
+5. 点击 **Save** — 文件写入数据库
 
 ## 通过 WebSocket 编辑
 
@@ -227,7 +218,7 @@ console.log(response.file.name, response.file.size, 'bytes');
 | 头像无法加载 | 检查路径是否正确或 URL 是否可访问；若相对路径不生效，使用绝对 URL |
 | Personality 感觉过于通用 | SOUL.md 太宽泛；添加具体示例和语调描述词 |
 | Agent 过于正式/随意 | 编辑 SOUL.md 的 Style 部分；明确指定 Tone 和 Humor 偏好 |
-| 名称/emoji 未更新 | 确保 IDENTITY.md 已保存；检查文件格式（冒号分隔：`Name: ...`） |
+| 名称/emoji 未更新 | 确保 IDENTITY.md 已保存；检查文件格式（纯冒号分隔的行：`Name: ...`，不带列表符号或加粗） |
 
 ## CAPABILITIES.md — 技能文件
 

@@ -30,30 +30,30 @@ In v3, every agent run goes through a **pluggable 8-stage pipeline**. The legacy
 
 ```
 Setup (runs once)
-└─ ContextStage — inject agent/user/workspace context
+└─ ContextStage — inject agent/user/workspace context, build system prompt
 
-Iteration loop (up to 20 × per turn)
-├─ ThinkStage   — build system prompt, filter tools, call LLM
-├─ PruneStage   — soft/hard trim context, trigger memory flush if needed
+Iteration loop (up to 30 × per turn by default)
+├─ ThinkStage   — filter tools, call LLM
+├─ PruneStage   — trim old tool results, flush memory and compact if over budget
 ├─ ToolStage    — execute tool calls (read-only batches in bounded parallel; others sequential)
 ├─ ObserveStage — process tool results, append to message buffer
-└─ CheckpointStage — track iterations, check exit conditions
+└─ CheckpointStage — save pending messages every 5 iterations
 
 Finalize (runs once, survives cancellation)
-└─ FinalizeStage — sanitize output, flush messages, update session metadata
+└─ FinalizeStage — sanitize output, detect NO_REPLY, flush messages, update session metadata
 ```
 
 ### Stage Details
 
 | Stage | Phase | What it does |
 |-------|-------|-------------|
-| **ContextStage** | Setup | Injects agent/user/workspace context; resolves per-user files |
-| **ThinkStage** | Iteration | Builds system prompt (15+ sections), calls LLM, emits streaming chunks |
-| **PruneStage** | Iteration | Trims context when ≥ 30% full (soft) or ≥ 50% full (hard); triggers memory flush |
+| **ContextStage** | Setup | Injects agent/user/workspace context; resolves per-user files; builds the system prompt once for the run |
+| **ThinkStage** | Iteration | Filters tools, calls LLM, emits streaming chunks |
+| **PruneStage** | Iteration | Acts when history passes 70% of its token budget: trims or clears old tool results. If history is still over the whole budget, flushes memory and compacts |
 | **ToolStage** | Iteration | Executes tool calls. Only registered **read-only** tools run in bounded parallel; mutating, async, MCP-bridged (`mcp_*`), `exec`/`bash`, `wait`, unknown/unregistered tools, and over-budget batches run **sequentially**. A mixed batch with any ineligible call runs entirely sequentially. `PreToolUse` hooks run before any parallel I/O, and results are processed in original assistant order |
-| **ObserveStage** | Iteration | Processes tool results; handles `NO_REPLY` silent completion |
-| **CheckpointStage** | Iteration | Increments counter; breaks loop on max-iter or context cancellation |
-| **FinalizeStage** | Finalize | Runs 7-step output sanitization; atomically flushes messages; updates session metadata |
+| **ObserveStage** | Iteration | Processes tool results; captures the final response |
+| **CheckpointStage** | Iteration | Saves pending messages to the session every 5 iterations for crash recovery. The pipeline runner itself counts iterations and ends the loop |
+| **FinalizeStage** | Finalize | Runs 8-step output sanitization; detects `NO_REPLY` silent completion; atomically flushes messages; updates session metadata |
 
 ## Message Flow
 
@@ -64,7 +64,7 @@ Here's what happens when a user sends a message:
 3. **Route** — Scheduler assigns the message to an agent based on channel bindings
 4. **Queue** — Per-session queue manages concurrency (1 per DM session by default; up to 3 for groups)
 5. **Build Context** — ContextStage injects identity, workspace, per-user files
-6. **Pipeline Loop** — 8-stage pipeline runs up to 20 iterations per turn
+6. **Pipeline Loop** — 8-stage pipeline runs up to 30 iterations per turn by default
 7. **Sanitize** — FinalizeStage cleans output (removes thinking tags, garbled XML, duplicates)
 8. **Deliver** — Response sent back through the originating channel
 
@@ -97,7 +97,7 @@ Each lane has its own semaphore. This prevents cron jobs from starving user mess
 | **3-Tier Memory** | Episodic (recent facts) → Semantic (abstracted summaries) → Dreaming (novel synthesis); driven by consolidation workers |
 | **Orchestration Module** | `BatchQueue[T]` generic for result aggregation; ChildResult capture; media conversion helpers |
 | **Consolidation Workers** | Episodic, semantic, dreaming, dedup workers consume events from DomainEventBus |
-| **Channel Managers** | Telegram, Discord, WhatsApp (native via Baileys bridge), Zalo, Feishu adapters |
+| **Channel Managers** | Telegram, Discord, WhatsApp (native via `whatsmeow`, no separate bridge), Zalo, Feishu adapters |
 | **Scheduler** | 4-lane concurrency with per-session queues |
 
 ## v3 System Overview
@@ -109,7 +109,7 @@ GoClaw v3 ships five new systems — each has its own dedicated page:
 | [Knowledge Vault](/knowledge-vault) | Wikilinks semantic mesh, BM25 + vector hybrid search, L0 auto-injection into prompts |
 | [3-Tier Memory](../core-concepts/memory-system.md) | Episodic → Semantic → Dreaming consolidation pipeline driven by DomainEventBus |
 | [Agent Evolution](/agent-evolution) | Tracks tool/retrieval patterns; auto-suggests and applies prompt/tool adaptations |
-| [Mode Prompt System](/model-steering) | Switchable prompt modes (PromptFull vs PromptMinimal) with per-agent overrides |
+| [Mode Prompt System](/model-steering) | Switchable prompt modes (`full`, `task`, `minimal`, `none`) with per-agent overrides |
 | [Multi-Tenant v3](/multi-tenancy) | Compound user ID scoping across all 22+ store interfaces; vault grants; skill grants |
 
 ## Common Issues
@@ -118,7 +118,7 @@ GoClaw v3 ships five new systems — each has its own dedicated page:
 |---------|----------|
 | Agent not responding | Check scheduler lane concurrency; verify provider API key |
 | Slow responses | Large context window + many tools = slower LLM calls; reduce tool count or context |
-| Tool calls failing | Check `tools.exec_approval` level; review deny patterns for shell commands |
+| Tool calls failing | Check the `tools.execApproval` settings; review deny patterns for shell commands |
 
 ## What's Next
 

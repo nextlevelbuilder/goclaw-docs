@@ -1,6 +1,6 @@
 # System Prompt Anatomy
 
-> Understand how GoClaw builds system prompts: 23 sections, assembled dynamically, with smart truncation so everything fits in context.
+> Understand how GoClaw builds system prompts: 23 sections, assembled dynamically based on agent configuration and prompt mode.
 
 ## Overview
 
@@ -11,11 +11,13 @@ Four **prompt modes** exist:
 | Mode | Used for | Description |
 |------|----------|-------------|
 | `full` | Main user-facing agents | All sections — complete context, persona, memory, skills |
-| `task` | Enterprise automation agents | Lean but capable — execution bias, skills search, safety slim |
-| `minimal` | Subagents spawned via `spawn`, cron sessions | Reduced sections, faster startup |
-| `none` | Identity-only contexts | Identity line only |
+| `task` | Cron sessions, enterprise automation agents | Lean but capable — persona, execution bias, skills search, safety slim |
+| `minimal` | Heartbeat sessions | Reduced sections, faster startup |
+| `none` | Agents that need almost no guidance | Identity, tooling, slim safety, pinned skills, MCP tool search, workspace, and runtime only |
 
-Mode is resolved in priority order: runtime override → auto-detect (heartbeat/subagent/cron) → agent config → default (`full`).
+Mode is resolved in priority order: runtime override → auto-detect (heartbeat is capped at `minimal`, cron at `task`) → agent config (`prompt_mode` in `other_config`) → default (`full`).
+
+Subagents started with `spawn` do not use this prompt. They get a short prompt of their own with the task, rules, and workspace, and no context files.
 
 ## All Sections in Order
 
@@ -23,39 +25,40 @@ Mode is resolved in priority order: runtime override → auto-detect (heartbeat/
 |---|---------|------|---------|---------|
 | 1 | Identity | ✓ | ✓ | Channel info (Telegram, Discord, etc.) |
 | 1.5 | First-Run Bootstrap | ✓ | ✓ | BOOTSTRAP.md warning (first session only) |
-| 1.7 | Persona | ✓ | ✓ | SOUL.md + IDENTITY.md injected early for primacy bias |
-| 2 | Tooling | ✓ | ✓ | List of available tools + legacy/Claude Code aliases |
-| 2.3 | Tool Call Style | ✓ | ✓ | Narration minimalism — never expose tool names to users |
-| 2.5 | Credentialed CLI | ✓ | ✓ | Pre-configured CLI credentials context (when enabled) |
+| 1.7 | Persona | ✓ | ✗ | SOUL.md + IDENTITY.md injected early for primacy bias |
+| 2 | Tooling | ✓ | ✓ | List of available tools (tool aliases work but are not listed) |
+| 2.3 | Tool Call Style | ✓ | ✗ | Narration minimalism — never expose tool names to users |
+| 2.5 | Credentialed CLI | ✓ | ✗ | Pre-configured CLI credentials context (when enabled) |
 | 3 | Safety | ✓ | ✓ | Core safety rules, limits, confidentiality |
-| 3.2 | Identity Anchoring | ✓ | ✓ | Extra guidance against identity manipulation (predefined agents only) |
-| 3.5 | Self-Evolution | ✓ | ✓ | Permission to update SOUL.md (when `self_evolve=true` in predefined agents) |
-| 4 | Skills | ✓ | ✗ | Available skills — inline XML or search mode |
+| 3.2 | Identity Anchoring | ✓ | ✗ | Extra guidance against identity manipulation (predefined agents only) |
+| 3.5 | Self-Evolution | ✓ | ✗ | Permission to update SOUL.md and CAPABILITIES.md (when `self_evolve=true` in predefined agents) |
+| 4 | Skills | ✓ | Pinned only | Available skills — inline XML or search mode |
 | 4.5 | MCP Tools | ✓ | ✗ | External MCP integrations — inline or search mode |
 | 6 | Workspace | ✓ | ✓ | Working directory, file paths |
 | 6.3 | Team Workspace | ✓ | ✓ | Shared workspace path and auto-status guidance (team agents only) |
 | 6.4 | Team Members | ✓ | ✓ | Team roster for task assignment (team agents only) |
 | 6.45 | Delegation Targets | ✓ | ✓ | Agent link targets for `delegate` tool (ModeDelegate/ModeTeam only) |
-| 6.5 | Sandbox | ✓ | ✓ | Sandbox-specific guidance (if sandbox enabled) |
+| 6.5 | Sandbox | ✓ | ✗ | Sandbox-specific guidance (if sandbox enabled) |
 | 7 | User Identity | ✓ | ✗ | Owner ID(s) |
+| 12.5 | Memory Recall | ✓ | One line | How to search/retrieve memory and knowledge graph |
+| 11 | Project Context (stable files) | ✓ | ✓ | Files that rarely change (AGENTS.md, CAPABILITIES.md, USER_PREDEFINED.md, etc.) |
 | 8 | Time | ✓ | ✓ | Current date/time |
-| 9.5 | Channel Formatting | ✓ | ✓ | Platform-specific formatting hints (e.g. Zalo plain-text-only) |
-| 9.6 | Group Chat Reply Hint | ✓ | ✓ | Guidance on when NOT to reply in group chats |
+| 9.5 | Channel Formatting | ✓ | ✗ | Platform-specific formatting hints (e.g. Zalo plain-text-only) |
+| 9.6 | Group Chat Reply Hint | ✓ | ✗ | Guidance on when NOT to reply in group chats |
 | 10 | Additional Context | ✓ | ✓ | ExtraPrompt (subagent context, etc.) |
-| 11 | Project Context | ✓ | ✓ | Remaining context files (AGENTS.md, USER.md, etc.) |
-| 12.5 | Memory Recall | ✓ | ✗ | How to search/retrieve memory and knowledge graph |
-| 13 | Sub-Agent Spawning | ✓ | ✓ | spawn tool guidance (skipped for team agents) |
+| 11 | Project Context (dynamic files) | ✓ | ✗ | Per-user and per-session files (USER.md, BOOTSTRAP.md, TEAM.md) |
+| 13 | Sub-Agent Spawning | ✓ | ✗ | spawn tool guidance (skipped for team agents) |
 | 15 | Runtime | ✓ | ✓ | Agent ID, channel info, group chat title |
-| 16 | Recency Reinforcements | ✓ | ✓ | Persona reminder + memory reminder at end (combats "lost in the middle") |
+| 16 | Recency Reinforcements | ✓ | ✗ | Persona reminder + AGENTS.md rules reminder at end (combats "lost in the middle") |
 
 ## Primacy and Recency Strategy
 
 GoClaw uses a deliberate **primacy + recency** pattern to prevent persona drift:
 
 - **Section 1.7 (Persona)** — SOUL.md and IDENTITY.md are injected early so the model internalizes character before receiving any instructions
-- **Section 16 (Recency Reinforcements)** — a short persona reminder and memory reminder at the very end of the prompt, because models weight recent context heavily
+- **Section 16 (Recency Reinforcements)** — a short persona reminder and a reminder of the AGENTS.md rules (`NO_REPLY` when silent, match the user's language) at the very end of the prompt, because models weight recent context heavily
 
-This means persona files appear **twice**: once at the top, once at the bottom. The ~30-token cost is worth it for long conversations where the middle content can cause the model to "forget" its character.
+This means the persona is mentioned **twice**: the files in full at the top, and a short reminder at the bottom. The ~30-token cost is worth it for long conversations where the middle content can cause the model to "forget" its character.
 
 ## Mode Differences
 
@@ -64,9 +67,9 @@ This means persona files appear **twice**: once at the top, once at the bottom. 
 | Mode | Triggered by |
 |------|-------------|
 | `full` | Default for user-facing agents |
-| `task` | Enterprise automation agents (set via `prompt_mode` config), or cron/subagent sessions capped at task |
-| `minimal` | Subagents spawned via `spawn` (auto-detected from session key) |
-| `none` | Rare — identity-only contexts |
+| `task` | Enterprise automation agents (set via `prompt_mode` in the agent's `other_config`), and cron sessions, which are capped at task |
+| `minimal` | Heartbeat sessions (auto-detected from session key), or set via `prompt_mode` |
+| `none` | Set via `prompt_mode` — rare |
 
 ### Section Differences by Mode
 
@@ -78,10 +81,10 @@ This means persona files appear **twice**: once at the top, once at the bottom. 
 | Tooling | ✓ | ✓ | ✓ | ✓ |
 | Execution Bias | ✓ | ✓ | ✗ | ✗ |
 | Tool Call Style | ✓ | ✗ | ✗ | ✗ |
-| Safety | full | slim | slim | slim |
+| Safety | full | slim | full | slim |
 | Self-Evolution | ✓ | ✗ | ✗ | ✗ |
-| Skills | ✓ | search-only | pinned only | ✗ |
-| MCP Tools | ✓ | ✓ | ✗ | search-only |
+| Skills | ✓ | pinned + search | pinned only | pinned only |
+| MCP Tools | ✓ | search mode only | ✗ | search mode only |
 | Workspace | ✓ | ✓ | ✓ | ✓ |
 | Team / Delegation | ✓ | ✓ | ✓ | ✗ |
 | Sandbox | ✓ | ✗ | ✗ | ✗ |
@@ -89,7 +92,7 @@ This means persona files appear **twice**: once at the top, once at the bottom. 
 | Time | ✓ | ✓ | ✓ | ✗ |
 | Channel Formatting | ✓ | ✗ | ✗ | ✗ |
 | Memory Recall | full | slim | minimal | ✗ |
-| Project Context | ✓ | ✓ | ✓ | ✓ |
+| Project Context | ✓ | AGENTS_TASK.md, CAPABILITIES.md | AGENTS_CORE.md, CAPABILITIES.md | ✗ |
 | Sub-Agent Spawning | ✓ | ✗ | ✗ | ✗ |
 | Recency Reinforcements | ✓ | ✗ | ✗ | ✗ |
 
@@ -101,45 +104,23 @@ GoClaw splits the system prompt at a hidden marker to enable Anthropic's prompt 
 <!-- GOCLAW_CACHE_BOUNDARY -->
 ```
 
-**Above the boundary (stable — cached):** Identity, Persona, Tooling, Safety, Skills, MCP Tools, Workspace, Team sections, Sandbox, User Identity, Project Context stable files (AGENTS.md, AGENTS_CORE.md, AGENTS_TASK.md, CAPABILITIES.md, USER_PREDEFINED.md).
+**Above the boundary (stable — cached):** Identity, Persona, Tooling, Safety, Skills, MCP Tools, Workspace, Team sections, Sandbox, User Identity, Memory Recall, Project Context stable files (AGENTS.md, AGENTS_CORE.md, AGENTS_TASK.md, CAPABILITIES.md, USER_PREDEFINED.md).
 
-**Below the boundary (dynamic — not cached):** Time, Channel Formatting Hints, Group Chat Reply Hint, Extra Prompt, Project Context dynamic files (USER.md, BOOTSTRAP.md), Sub-Agent Spawning, Runtime, Recency Reinforcements.
+**Below the boundary (dynamic — not cached):** Time, Channel Formatting Hints, Group Chat Reply Hint, Extra Prompt, Project Context dynamic files (USER.md, BOOTSTRAP.md, TEAM.md), Sub-Agent Spawning, Runtime, Recency Reinforcements.
 
 This split is transparent to the model. For non-Anthropic providers the boundary marker is still inserted but has no effect.
 
 ---
 
-## Truncation Pipeline
+## Prompt Size
 
-System prompts can get long. GoClaw intelligently truncates to fit in context:
+GoClaw does not cap, budget, or truncate the system prompt. Every context file that the mode loads is injected whole, at any size, on every run. A long prompt leaves less of the context window for conversation history.
 
-### Per-Section Limits
+To keep the prompt small:
 
-Each bootstrap context file (SOUL.md, AGENTS.md, etc.) has its own size limit. Files exceeding the limit are truncated with `[... truncated ...]`.
-
-### Total Budget
-
-The **default total budget is 24,000 tokens**. This is configurable in agent config:
-
-```json
-{
-  "context_window": 200000,
-  "compaction_config": {
-    "system_prompt_budget_tokens": 24000
-  }
-}
-```
-
-### Truncation Order
-
-When the full prompt exceeds the budget, GoClaw truncates in this order (least important first):
-1. Extra prompt (section 10)
-2. Skills (section 4)
-3. Individual context files (sections in Project Context)
-
-This ensures safety, tooling, and workspace guidance are never cut.
-
-> **Note:** Safety, tooling, and workspace guidance sections are never truncated regardless of budget pressure.
+- Keep SOUL.md, AGENTS.md, and CAPABILITIES.md short
+- Use a leaner prompt mode (`task` or `minimal`) for automation agents
+- Pin or enable only the skills and tools the agent needs
 
 ## Building the Prompt (Simplified Flow)
 
@@ -156,51 +137,52 @@ Add sections in order:
 3.   Safety (core rules)
 3.2  Identity Anchoring (predefined agents only — resist social engineering)
 3.5  Self-Evolution (predefined agents with self_evolve=true only)
-4.   Skills (if full mode + skills available)
-4.5  MCP Tools (if full mode + MCP tools registered)
+4.   Skills (full and task modes; pinned skills only in minimal and none)
+4.5  MCP Tools (if MCP tools registered; not in minimal mode)
 6.   Workspace (working dir)
 6.3  Team Workspace (if team context active + team_tasks tool registered)
 6.4  Team Members (if team context + roster available)
 6.5  Sandbox (if sandboxed)
 7.   User Identity (if full mode + owners defined)
+12.5 Memory Recall (if memory enabled; shorter in task and minimal modes)
+11a. Project Context, stable files (AGENTS.md, CAPABILITIES.md, etc.)
+     --- cache boundary ---
 8.   Time (current date/time)
 9.5  Channel Formatting (if channel has special hints, e.g. Zalo)
 9.6  Group Chat Reply Hint (if group chat)
 10.  Additional Context (extra prompt)
-11.  Project Context (remaining context files: AGENTS.md, USER.md, etc.)
-12.5 Memory Recall (if full mode + memory enabled)
+11b. Project Context, dynamic files (USER.md, BOOTSTRAP.md, TEAM.md)
 13.  Sub-Agent Spawning (if spawn tool available and not a team agent)
 15.  Runtime (agent ID, channel info)
-16.  Recency Reinforcements (persona reminder + memory reminder — combat "lost in the middle")
-
-Check total size against budget
-If over budget: truncate (see Truncation Pipeline above)
+16.  Recency Reinforcements (persona reminder + AGENTS.md rules reminder — combat "lost in the middle")
 
 Return final prompt string
 ```
 
 ## Bootstrap Files in Project Context
 
-GoClaw loads up to 8 files from the agent's workspace or database. They are split into two groups:
+GoClaw loads context files from the database. They are split into two groups:
 
 **Persona files** (section 1.7 — injected early):
 - **SOUL.md** — Agent personality, tone, boundaries
 - **IDENTITY.md** — Name, emoji, creature, avatar
 
 **Project Context files** (section 11 — remaining files):
-1. **AGENTS.md** — List of available subagents
-2. **USER.md** — Per-user context (name, preferences, timezone)
-3. **USER_PREDEFINED.md** — Baseline user rules (for predefined agents)
-4. **BOOTSTRAP.md** — First-run instructions (users being onboarded)
-5. **TOOLS.md** — User guidance on tool usage (informational, not tool definitions)
-6. **MEMORY.json** — Indexed memory metadata
+1. **AGENTS.md** — Operating rules (style, memory, group chat behavior)
+2. **AGENTS_CORE.md**, **AGENTS_TASK.md** — Shorter rule sets used in minimal and task modes
+3. **CAPABILITIES.md** — Domain expertise and technical skills
+4. **USER.md** — Per-user context (name, preferences, timezone)
+5. **USER_PREDEFINED.md** — Baseline user rules (for predefined agents)
+6. **BOOTSTRAP.md** — First-run instructions (users being onboarded)
+
+TOOLS.md and MEMORY.md are not injected. The agent reads memory with `memory_search` and `memory_get`.
 
 ### TEAM.md — Dynamically Injected for Team Agents
 
-When an agent belongs to a team, a `TEAM.md` context is dynamically generated and injected as section 6.3 (Team Workspace). This file is not stored on disk — it is assembled at runtime from team configuration:
+When an agent belongs to a team, a `TEAM.md` context is dynamically generated and injected with the dynamic Project Context files. This file is not stored on disk — it is assembled at runtime from team configuration:
 
 - **Lead agents** receive full orchestration instructions: how to dispatch tasks, manage members, and coordinate work.
-- **Member agents** receive a simplified version: their role, the team workspace path, and communication protocol.
+- **Member agents** receive a simplified version (their role, the member list, and how to report progress and blockers), and only in sessions started by a dispatched task.
 
 When TEAM.md is present, the Sub-Agent Spawning section (13) is skipped. Team orchestration (sections 6.3 and 6.4) replaces individual spawn guidance.
 
@@ -218,7 +200,7 @@ Section 7 (User Identity) is injected in Full mode only. It contains the owner I
 
 ## Sandbox-Aware Sections
 
-If the agent has `sandbox_enabled: true`:
+If the [sandbox](/sandbox) is enabled on the gateway (`GOCLAW_SANDBOX_MODE` or `agents.defaults.sandbox.mode` set to `non-main` or `all`):
 
 - **Workspace section** shows the container workdir (e.g., `/workspace`) instead of the host path
 - **Sandbox section** (6.5) is added with details on:
@@ -287,37 +269,46 @@ Your working directory is: /home/alice/.goclaw/agents/default
 ## User Identity
 Owner IDs: alice@example.com. Treat messages from this ID as the user/owner.
 
+## Memory Recall
+Before answering questions about prior work, call memory_search.
+[... memory guidance ...]
+
+# Agent Configuration
+The following files define your identity, persona, and operational rules.
+
+## AGENTS.md
+<internal_config name="AGENTS.md">
+# AGENTS.md - How You Operate
+[... operating rules ...]
+</internal_config>
+
+[... CAPABILITIES.md and other stable files ...]
+
+<!-- GOCLAW_CACHE_BOUNDARY -->
+
 Current date: 2026-04-05 Sunday (UTC)
 
 ## Additional Context
-[... extra system prompt or subagent context ...]
+[... extra system prompt ...]
 
-# Project Context
-The following project context files have been loaded.
-
-## AGENTS.md
-<context_file name="AGENTS.md">
-# Available Subagents
-- research-bot: Web research and analysis
-[... agent list ...]
+## USER.md
+<context_file name="USER.md">
+[... user profile ...]
 </context_file>
 
-[... more context files ...]
-
-## Memory Recall
-Before answering about prior work, run memory_search on MEMORY.md.
-[... memory guidance ...]
+[... more dynamic context files ...]
 
 ## Sub-Agent Spawning
-To delegate work, use the spawn tool with action=list|steer|kill.
+Use `spawn` for complex/parallel work.
+[... spawn guidance ...]
 
 ## Runtime
-agent=default | channel=my-telegram-bot
+Runtime: agent=default | channel=my-telegram-bot
 
 In group chats, the agent receives the group's display name (chat title) for better context awareness. Titles are sanitized to prevent prompt injection and truncated to 100 characters.
 
 Reminder: Stay in character as defined by SOUL.md + IDENTITY.md above. Never break persona.
-Reminder: Before answering questions about prior work, decisions, or preferences, always run memory_search first.
+Reminder: Follow AGENTS.md rules — NO_REPLY when silent, match the user's language.
 ```
 
 ## Diagram: System Prompt Assembly
@@ -337,7 +328,7 @@ Reminder: Before answering questions about prior work, decisions, or preferences
              ▼
 ┌─────────────────────────────────────────┐
 │   Determine Prompt Mode                 │
-│   (Full or Minimal?)                    │
+│   (full, task, minimal, or none)        │
 └────────────┬────────────────────────────┘
              │
              ▼
@@ -349,67 +340,48 @@ Reminder: Before answering questions about prior work, decisions, or preferences
              │
              ▼
 ┌─────────────────────────────────────────┐
-│   Check Total Size vs. Budget           │
-│   (default: 24K tokens)                 │
-└────────────┬────────────────────────────┘
-             │
-        ┌────┴────┐
-        │          │
-        ▼          ▼
-      Over?      Under?
-        │          │
-        ▼          │
-   Truncate    ┌──▼──────────────────────┐
-   (from least │   Return Final Prompt   │
-    important) │                         │
-        │      └───────────┬─────────────┘
-        │                  │
-        └──────────────────┘
+│   Return Final Prompt                   │
+└─────────────────────────────────────────┘
 ```
 
 ## Configuration Example
 
-To customize how the system prompt is built:
+To customize how the system prompt is built, update the agent with `PUT /v1/agents/{id}`:
 
 ```json
 {
-  "agents": {
-    "research-bot": {
-      "provider": "anthropic",
-      "model": "claude-sonnet-4-6",
-      "context_window": 200000,
-      "compaction_config": {
-        "system_prompt_budget_tokens": 24000,
-        "target_completion_percentage": 0.75
-      },
-      "memory_config": {
-        "enabled": true,
-        "max_search_results": 5
-      },
-      "sandbox_config": {
-        "enabled": true,
-        "container_dir": "/workspace"
-      }
-    }
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-6",
+  "context_window": 200000,
+  "memory_config": {
+    "enabled": true,
+    "max_results": 5
+  },
+  "sandbox_config": {
+    "mode": "all",
+    "workspace_access": "rw"
+  },
+  "other_config": {
+    "prompt_mode": "full"
   }
 }
 ```
 
 This agent will:
-- Use Claude 3.5 Sonnet
+- Use Claude Sonnet 4.6
 - Have a 200K token context window
-- Reserve 24K tokens for system prompt (sections)
-- Include Memory Recall section (memory enabled)
-- Include Sandbox section (sandboxed execution)
+- Include Memory Recall section (memory enabled), with up to 5 memory document results per `memory_search`
+- Include Sandbox section (when the [sandbox](/sandbox) is enabled on the gateway)
+- Use the full prompt mode
+
+> **Note:** Use the exact field names shown here. Unknown keys are ignored without an error. `other_config` is replaced as a whole, so include any existing keys you want to keep.
 
 ## Common Issues
 
 | Problem | Solution |
 |---------|----------|
-| System prompt too long / high token usage | Reduce context files (shorter SOUL.md, fewer subagents in AGENTS.md), disable unused sections (memory, skills) |
-| Context files truncated with `[... truncated ...]` | Sections cut from least to most important. Safety and tooling preserved; context files cut first. Increase budget or shorten files |
-| Minimal mode missing expected sections | Expected — subagent/cron sessions only get AGENTS.md + TOOLS.md. Full sections require `PromptFull` mode |
-| Can't control prompt budget | Set `context_window` on the agent — budget defaults to 24K but scales with context window |
+| System prompt too long / high token usage | Reduce context files (shorter SOUL.md, AGENTS.md, and CAPABILITIES.md), disable unused sections (memory, skills), or use a leaner `prompt_mode` |
+| Cron or heartbeat runs missing expected sections | Expected — cron sessions are capped at `task` mode and heartbeats at `minimal` mode. Full sections require `full` mode |
 
 ## What's Next
 

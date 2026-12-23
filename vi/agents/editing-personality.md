@@ -8,12 +8,12 @@
 
 Personality của agent được định hình bởi hai file cấu hình chính:
 
-- **SOUL.md**: Định nghĩa giọng điệu, giá trị, ranh giới, chuyên môn, và phong cách vận hành. Đây là file "bạn là ai".
+- **SOUL.md**: Định nghĩa giọng điệu, giá trị, ranh giới, và phong cách vận hành. Đây là file "bạn là ai".
 - **IDENTITY.md**: Chứa metadata như tên, emoji, loại sinh vật, và avatar. Đây là file "bạn trông như thế nào".
 
 **AGENTS.md** cũng đóng góp vào persona tổng thể — nó định nghĩa quy tắc trò chuyện, cách dùng bộ nhớ, và hành vi trong group chat. Dù ít liên quan đến "personality" hơn, nhưng nó ảnh hưởng đến cách agent thể hiện trong thực tế. Xem [Context Files](./context-files.md) để biết thêm chi tiết.
 
-Bạn có thể chỉnh sửa hai file này theo ba cách: qua Dashboard UI, WebSocket API, hoặc trực tiếp trên đĩa. Các chỉnh sửa qua UI hoặc API được lưu vào database.
+Bạn có thể chỉnh sửa hai file này qua Dashboard UI hoặc WebSocket API. Chúng được lưu trong database và được đọc từ đó; bản sao trên đĩa không được dùng, nên chỉnh sửa file trên filesystem không có tác dụng.
 
 ## SOUL.md — File Personality
 
@@ -47,8 +47,7 @@ Overall energy: concise when appropriate, thorough when needed.
 - Length: Default short
 - Formality: Match the user
 
-## Expertise
-Optional domain-specific knowledge and specialized instructions.
+(For domain expertise and technical skills, see CAPABILITIES.md)
 
 ## Continuity
 Each session, read these files. They are your memory. Update them when you learn who you are.
@@ -76,9 +75,7 @@ Each session, read these files. They are your memory. Update them when you learn
    }
    ```
 
-3. **Filesystem** (development mode):
-   - Chỉnh sửa `~/.goclaw/agents/[agentId]/SOUL.md` trực tiếp
-   - Thay đổi có hiệu lực vào lần khởi động session tiếp theo
+3. **Trong chat**: open agent, hoặc predefined agent có `self_evolve` được bật, có thể tự viết lại SOUL.md của mình bằng `write_file`. Nội dung được ghi vào database.
 
 ### Ví dụ: Từ trang trọng sang thân mật
 
@@ -134,7 +131,7 @@ IDENTITY.md lưu thông tin về agent *là ai*:
 | **Emoji** | Huy hiệu trong giao diện/tin nhắn | "🔮" hoặc "🤖" |
 | **Avatar** | URL hoặc đường dẫn ảnh đại diện | "https://example.com/sage.png" hoặc "avatars/sage.png" |
 
-> **Lưu ý về các trường được parse:** Hệ thống chỉ trích xuất **Name**, **Emoji**, **Avatar**, và **Description** từ IDENTITY.md. Các trường `Vibe`, `Creature`, và `Purpose` là một phần của template để agent tự hiểu về mình trong system prompt — chúng không được GoClaw parse cho mục đích hiển thị.
+> **Lưu ý về các trường được parse:** Method `agent.identity.get` chỉ trích xuất **Name**, **Emoji**, **Avatar**, và **Description** từ IDENTITY.md, và chỉ từ các dòng `Field: value` thuần như `Emoji: 🔮`. Nó không đọc được giá trị từ kiểu danh sách `- **Emoji:** 🔮` của template; với kiểu đó, nó chỉ trả về display name của agent. Các trường `Vibe`, `Creature`, và `Purpose` là một phần của template để agent tự hiểu về mình trong system prompt — chúng không được GoClaw parse cho mục đích hiển thị.
 
 ### Cách chỉnh sửa IDENTITY.md
 
@@ -150,15 +147,9 @@ IDENTITY.md lưu thông tin về agent *là ai*:
      "params": {
        "agentId": "default",
        "name": "IDENTITY.md",
-       "content": "# IDENTITY.md - Who Am I?\n\n- **Name:** Sage\n- **Emoji:** 🔮\n- **Avatar:** avatars/sage.png"
+       "content": "# IDENTITY.md - Who Am I?\n\nName: Sage\nEmoji: 🔮\nAvatar: avatars/sage.png"
      }
    }
-   ```
-
-3. **Qua Filesystem**:
-   ```bash
-   # Chỉnh sửa file trực tiếp
-   nano ~/.goclaw/agents/default/IDENTITY.md
    ```
 
 ### Xử lý Avatar
@@ -178,7 +169,7 @@ Dashboard cung cấp visual editor cho cả hai file:
    - SOUL.md (personality editor)
    - IDENTITY.md (metadata form)
 4. Chỉnh sửa nội dung theo thời gian thực
-5. Click **Save** — file được ghi vào DB (managed) hoặc đĩa (filesystem mode)
+5. Click **Save** — file được ghi vào database
 
 ## Chỉnh sửa qua WebSocket
 
@@ -227,7 +218,7 @@ console.log(response.file.name, response.file.size, 'bytes');
 | Avatar không load được | Kiểm tra đường dẫn hoặc URL có thể truy cập; dùng URL tuyệt đối nếu đường dẫn tương đối không hoạt động |
 | Personality cảm thấy chung chung | SOUL.md quá rộng; thêm ví dụ cụ thể và mô tả giọng điệu |
 | Agent quá trang trọng/thân mật | Chỉnh sửa mục Style trong SOUL.md; chỉ định rõ Tone và Humor |
-| Tên/emoji không cập nhật | Đảm bảo IDENTITY.md đã được lưu; kiểm tra định dạng file (dùng dấu hai chấm: `Name: ...`) |
+| Tên/emoji không cập nhật | Đảm bảo IDENTITY.md đã được lưu; kiểm tra định dạng file (các dòng thuần dùng dấu hai chấm: `Name: ...`, không có gạch đầu dòng hay in đậm) |
 
 ## CAPABILITIES.md — File kỹ năng
 

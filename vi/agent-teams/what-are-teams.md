@@ -8,26 +8,26 @@ Agent team cho phép nhiều agent cùng cộng tác trên các task chung. Mộ
 
 Một team bao gồm:
 - **Lead Agent**: Điều phối công việc, tạo và giao task qua `team_tasks`, delegate cho member, tổng hợp kết quả
-- **Member Agents**: Nhận task được dispatch, thực thi độc lập, hoàn thành với kết quả, có thể gửi cập nhật tiến độ qua mailbox
+- **Member Agents**: Nhận task được dispatch, thực thi độc lập, hoàn thành với kết quả, có thể báo cáo tiến độ và comment trên task
 - **Shared Task Board**: Theo dõi công việc, phụ thuộc, mức độ ưu tiên, trạng thái
-- **Team Mailbox**: Tin nhắn trực tiếp giữa tất cả thành viên qua `team_message`
+- **Task Comments**: Ghi chú và báo cáo blocker trên task qua `team_tasks(action="comment")`
 
 ```mermaid
 flowchart TD
     subgraph Team["Agent Team"]
         LEAD["Lead Agent<br/>Điều phối công việc, tạo task,<br/>delegate cho member, tổng hợp kết quả"]
-        M1["Member A<br/>Nhận và thực thi task"]
-        M2["Member B<br/>Nhận và thực thi task"]
-        M3["Member C<br/>Nhận và thực thi task"]
+        M1["Member A<br/>Thực thi task được giao"]
+        M2["Member B<br/>Thực thi task được giao"]
+        M3["Member C<br/>Thực thi task được giao"]
     end
 
     subgraph Shared["Tài nguyên dùng chung"]
-        TB["Task Board<br/>Tạo, nhận, hoàn thành task"]
-        MB["Mailbox<br/>Tin nhắn trực tiếp, broadcast"]
+        TB["Task Board<br/>Tạo, theo dõi, hoàn thành task"]
+        MB["Task Comments<br/>Ghi chú, báo cáo blocker"]
     end
 
     USER["Người dùng"] -->|tin nhắn| LEAD
-    LEAD -->|tạo task + delegate| M1 & M2 & M3
+    LEAD -->|tạo task + giao việc| M1 & M2 & M3
     M1 & M2 & M3 -->|kết quả tự động thông báo| LEAD
     LEAD -->|phản hồi tổng hợp| USER
 
@@ -37,9 +37,9 @@ flowchart TD
 
 ## Nguyên tắc Thiết kế Cốt lõi
 
-**TEAM.md chỉ cho lead**: Chỉ lead nhận `TEAM.md` với hướng dẫn điều phối đầy đủ — quy trình bắt buộc, các mẫu delegation, nhắc nhở follow-up. Member khám phá context theo nhu cầu qua các tool; không lãng phí token cho các agent đang rảnh.
+**TEAM.md tập trung vào lead**: Lead nhận `TEAM.md` với hướng dẫn điều phối đầy đủ — quy trình, lập kế hoạch task, nhắc nhở follow-up. Member nhận `TEAM.md` ngắn hơn với hướng dẫn thực thi, và chỉ trong các session được khởi tạo bởi task đã dispatch; file này không có trong các cuộc chat thông thường của họ, nên không lãng phí token cho các agent đang rảnh.
 
-**Theo dõi task bắt buộc**: Mọi delegation từ lead phải được liên kết với một task trên board. Hệ thống thực thi điều này — delegation không có `team_task_id` sẽ bị từ chối, kèm theo danh sách task đang chờ để giúp lead tự sửa lỗi.
+**Theo dõi task**: Công việc lead giao qua `team_tasks` là một task trên board, nên trạng thái, người phụ trách và kết quả luôn hiển thị. Trước khi tạo task trong một lượt, lead phải `search` hoặc `list` các task hiện có trước; nếu không `create` sẽ trả về lỗi.
 
 **Tự động hoàn thành**: Khi delegation kết thúc, task được liên kết sẽ tự động được đánh dấu là hoàn thành. Các file được tạo trong quá trình thực thi tự động được liên kết với task. Không cần ghi chép thủ công.
 
@@ -47,7 +47,7 @@ flowchart TD
 
 **Xử lý song song**: Khi nhiều member làm việc đồng thời, kết quả được thu thập và gửi đến lead trong một thông báo kết hợp duy nhất.
 
-**Phạm vi của member**: Member không có quyền spawn hay delegate. Họ làm việc trong cấu trúc team — thực thi task, báo cáo tiến độ, và giao tiếp qua mailbox.
+**Phạm vi của member**: Member không có quyền spawn hay delegate. Họ làm việc trong cấu trúc team — thực thi task, báo cáo tiến độ, và giao tiếp qua comment trên task.
 
 ## Team Workspace
 
@@ -77,7 +77,7 @@ Lead kết thúc lượt
 
 ### Domain Event Bus
 
-Mọi thay đổi trạng thái task đều emit typed event (`team_task.created`, `team_task.assigned`, `team_task.completed`, ...) trên domain event bus. Dashboard cập nhật thời gian thực qua WebSocket mà không cần polling.
+Các thay đổi trạng thái task được broadcast dưới dạng event `team.task.*` (`team.task.created`, `team.task.assigned`, `team.task.completed`, ...) trên message bus và qua WebSocket, nên dashboard cập nhật thời gian thực mà không cần polling. Domain event bus mang các event `delegate.*`, nhưng không có event task của team.
 
 ### Circuit Breaker
 
@@ -95,8 +95,8 @@ Lead có thể tạo nhiều task song song và chúng dispatch đồng thời. 
 
 1. Lead nhận yêu cầu
 2. Lead gọi `team_tasks(action="create", subject="Trích xuất điểm chính từ bài nghiên cứu", assignee="researcher")` — hệ thống dispatch đến researcher với `team_task_id` được liên kết
-3. Researcher nhận task, làm việc độc lập, gọi `team_tasks(action="complete", result="<phát hiện>")` — task liên kết tự động hoàn thành, lead được thông báo
-4. Lead gọi `team_tasks(action="create", subject="Viết tóm tắt", assignee="writer", description="Dùng phát hiện của researcher: <phát hiện>", blocked_by=["<task-id-researcher>"])`
+3. Trong cùng lượt đó, lead gọi `team_tasks(action="create", subject="Viết tóm tắt", assignee="writer", description="Dùng phát hiện của researcher", blocked_by=["<task-id-researcher>"])` — task này bắt đầu ở trạng thái `blocked`
+4. Researcher nhận task, làm việc độc lập, gọi `team_tasks(action="complete", result="<phát hiện>")` — task hoàn thành, lead được thông báo
 5. Task của writer tự động unblock khi researcher xong, writer hoàn thành với kết quả
 6. Lead tổng hợp và gửi phản hồi cuối cùng cho người dùng
 
@@ -106,10 +106,10 @@ Lead có thể tạo nhiều task song song và chúng dispatch đồng thời. 
 |--------|-----------|-------------------|-----------|
 | **Điều phối** | Lead điều phối qua task board | Parent chờ kết quả | Ngang hàng trực tiếp |
 | **Theo dõi Task** | Task board chung, phụ thuộc, ưu tiên | Không theo dõi | Không theo dõi |
-| **Nhắn tin** | Tất cả member dùng mailbox | Chỉ với parent | Chỉ với parent |
+| **Nhắn tin** | Comment trên task | Chỉ với parent | Chỉ với parent |
 | **Khả năng mở rộng** | Thiết kế cho 3–10 member | Parent-child đơn giản | Liên kết 1-1 |
 | **Context TEAM.md** | Lead nhận hướng dẫn đầy đủ; member nhận hướng dẫn thực thi | Không áp dụng | Không áp dụng |
-| **Trường hợp dùng** | Nghiên cứu song song, review nội dung, phân tích | Delegate nhanh & chờ | Chuyển giao hội thoại |
+| **Trường hợp dùng** | Nghiên cứu song song, review nội dung, phân tích | Delegate nhanh & chờ | Một agent tham vấn agent khác bằng `delegate` |
 
 **Dùng Team khi**:
 - 3+ agent cần làm việc cùng nhau
@@ -123,7 +123,7 @@ Lead có thể tạo nhiều task song song và chúng dispatch đồng thời. 
 - Không cần giao tiếp giữa các agent
 
 **Dùng Agent Link khi**:
-- Hội thoại cần chuyển giao giữa các agent
+- Một agent cần gửi task cho một agent cụ thể bằng `delegate`
 - Không cần task board hay điều phối
 
 <!-- goclaw-source: 050aafc9 | cập nhật: 2026-04-09 -->

@@ -29,73 +29,70 @@ graph LR
     AC -->|是| TO[ToolStage<br/>执行工具]
     TO --> OB[ObserveStage<br/>处理结果]
     OB --> TH
-    AC -->|否| CP[CheckpointStage<br/>退出检查]
+    AC -->|否| CP[CheckpointStage<br/>定期保存]
     CP --> FI[FinalizeStage<br/>净化 + 刷新]
 ```
 
-循环每轮最多重复 20 次。GoClaw 检测工具循环模式：连续 3 次相同调用后发出**警告**，连续 5 次无进展的相同调用后**强制停止**循环。`exec`/`bash` 工具和 MCP bridge 工具（`mcp_*` 前缀）被视为**中性**——它们既不重置也不增加只读连续计数。
+默认情况下，循环每轮最多重复 30 次。GoClaw 检测工具循环模式：连续 3 次相同调用后发出**警告**，连续 5 次无进展的相同调用后**强制停止**循环。`exec`/`bash` 工具和 MCP bridge 工具（`mcp_*` 前缀）被视为**中性**——它们既不重置也不增加只读连续计数。
 
 ## Agent 类型
 
-GoClaw 有两种具有不同共享模型的 agent 类型：
+GoClaw 有两种具有不同共享模型的 agent 类型。新 agent 始终以**预定义型**创建。开放型 agent 已弃用：请求 `open` 的创建请求会转换为 `predefined`，因此只有已存在的和导入的 agent 才可能是开放型。
 
 ### 开放型 Agent（Open Agent）
 
 每个用户获得所有上下文文件的完整副本。每个用户都可以完全自定义 agent 的个性、指令和行为——agent 针对每个用户独立调整，文件在 session 间持久化。
 
-- 所有 7 个上下文文件均为每用户独立（包括 MEMORY.md）
+- 所有上下文文件均为每用户独立，MEMORY.md 也是如此
 - 用户可以读写任意文件（SOUL.md、IDENTITY.md、AGENTS.md、USER.md 等）
-- 新用户从 agent 级模板开始，随着自定义逐渐差异化
-- 适合：个人助手、个人工作流、快速原型和测试（每个用户可以调整个性而不影响他人）
+- 新用户从内置模板开始，随着自定义逐渐差异化
+- 适合：个人助手、个人工作流（每个用户可以调整个性而不影响他人）
 
 ### 预定义型 Agent（Predefined Agent）
 
 Agent 有固定的共享个性，用户无法通过聊天更改。每个用户只有个人档案文件。可以将其理解为企业聊天机器人——对所有人的品牌声音一致，但它知道你是谁。
 
-- 4 个上下文文件跨所有用户共享（SOUL、IDENTITY、AGENTS、TOOLS）——聊天中只读
-- 3 个文件每用户独立（USER.md、USER_PREDEFINED.md、BOOTSTRAP.md）
+- 跨所有用户共享的上下文文件（AGENTS、SOUL、IDENTITY、CAPABILITIES、USER_PREDEFINED，以及 AGENTS_CORE 和 AGENTS_TASK）——聊天中只读，但启用 `self_evolve` 时 SOUL 和 CAPABILITIES 除外
+- 2 个文件每用户独立（USER.md、BOOTSTRAP.md）
 - 共享文件只能从管理 dashboard 编辑（不能通过对话修改）
 - 适合：团队机器人、品牌助手、需要一致个性的客户支持
 
 | 方面 | 开放型 | 预定义型 |
 |------|--------|----------|
-| Agent 级文件 | 模板（复制给每个用户） | 4 个共享（SOUL、IDENTITY、AGENTS、TOOLS） |
-| 每用户文件 | 全部 7 个 | 3 个（USER.md、USER_PREDEFINED.md、BOOTSTRAP.md） |
+| Agent 级文件 | 无（每个用户从内置模板播种） | 7 个共享（AGENTS、AGENTS_CORE、AGENTS_TASK、SOUL、IDENTITY、CAPABILITIES、USER_PREDEFINED） |
+| 每用户文件 | 全部 8 个 | 2 个（USER.md、BOOTSTRAP.md） |
 | 用户可通过聊天编辑 | 所有文件 | 仅 USER.md |
 | 个性 | 每用户差异化 | 固定，所有人相同 |
 | 使用场景 | 个人助手 | 团队/企业机器人 |
 
 ## 上下文文件
 
-每个 agent 最多有 7 个上下文文件来塑造其行为：
+以下是塑造 agent 行为的主要上下文文件：
 
 | 文件 | 用途 | 示例内容 |
 |------|------|----------|
 | `AGENTS.md` | 操作指令、记忆规则、安全准则 | "Always save important facts to memory..." |
 | `SOUL.md` | 个性和语气 | "You are a friendly coding mentor..." |
 | `IDENTITY.md` | 名称、头像、问候语 | "Name: CodeBot, Emoji: 🤖" |
-| `TOOLS.md` | 工具使用指南 *（仅从文件系统加载——不经 DB 路由，排除在上下文文件拦截器外）* | "Use web_search for current events..." |
+| `CAPABILITIES.md` | 领域专长和技术技能 | "Expertise: Go, PostgreSQL, Kubernetes..." |
 | `USER.md` | 用户档案、时区、偏好 | "Timezone: Asia/Saigon, Language: Vietnamese" |
-| `USER_PREDEFINED.md` | 预定义 agent 用户档案 *（仅预定义 agent，在 agent 级别替换 USER.md）* | "Team member info, shared preferences..." |
+| `USER_PREDEFINED.md` | 基线用户处理规则 *（仅预定义 agent，由所有用户共享）* | "Default language: Vietnamese..." |
 | `BOOTSTRAP.md` | 首次运行仪式（完成后自动删除） | "Introduce yourself and learn about the user..." |
 
-加上 `MEMORY.md`——agent 自动更新的持久化笔记（路由到记忆系统）。
+加上 `MEMORY.md`——agent 自动更新的持久化笔记（路由到记忆系统，不注入提示词）。`TOOLS.md` 不是上下文文件：GoClaw 不会将其加载到提示词中。
 
 上下文文件是 Markdown 格式。通过 Web dashboard、API 编辑，或让 agent 在对话中修改。
 
 ### 截断
 
-大型上下文文件自动截断以适配 LLM 的上下文窗口：
-- 每文件限制：20,000 字符
-- 总预算：24,000 字符
-- 截断保留开头 70% 和结尾 20%
+上下文文件不会被截断。无论大小，每次运行都会完整注入，因此请保持简短，以节省 token 并为对话留出空间。
 
 ## Agent 生命周期
 
 ```mermaid
 graph LR
     C[创建] --> CF[配置<br/>上下文 + 工具]
-    CF --> S[召唤<br/>第一条消息]
+    CF --> S[召唤<br/>生成个性]
     S --> CH[聊天<br/>对话]
     CH --> E[编辑<br/>持续改进]
     E --> CH
@@ -103,8 +100,8 @@ graph LR
 
 1. **创建** — 通过 dashboard 或 API 定义 agent 名称、provider、模型
 2. **配置** — 编写上下文文件，设置工具权限
-3. **召唤** — 发送第一条消息；bootstrap 文件自动播种
-4. **聊天** — 持续对话，带记忆和工具使用
+3. **召唤** — 如果 agent 有描述，LLM 会在创建后立即在后台生成其个性文件
+4. **聊天** — 持续对话，带记忆和工具使用。每个用户首次聊天时会播种其自己的 USER.md 和 BOOTSTRAP.md，并开始简短的引导
 5. **编辑** — 根据需要完善上下文文件、调整设置
 
 ## Agent 访问控制
@@ -116,7 +113,7 @@ graph LR
 3. 用户是否为所有者？→ 以所有者角色允许
 4. 用户是否有共享记录？→ 以共享角色允许
 
-角色：`admin`（完全控制）、`operator`（使用 + 编辑）、`viewer`（只读）
+共享记录上的角色（`admin`、`operator`、`viewer` 或默认的 `user`）只是一个存储的标签，不会改变被共享用户能做的事。参见 [Sharing and Access](/sharing-and-access)。
 
 ## Agent 路由
 
@@ -124,26 +121,32 @@ graph LR
 
 ```jsonc
 {
-  "bindings": {
-    "telegram": {
-      "direct": {
-        "386246614": "code-helper"  // 此用户与 code-helper 对话
-      },
-      "group": {
-        "-100123456": "team-bot"    // 此群组使用 team-bot
+  "bindings": [
+    {
+      "agentId": "code-helper",     // 此用户与 code-helper 对话
+      "match": {
+        "channel": "telegram",
+        "peer": { "kind": "direct", "id": "386246614" }
+      }
+    },
+    {
+      "agentId": "team-bot",        // 此群组使用 team-bot
+      "match": {
+        "channel": "telegram",
+        "peer": { "kind": "group", "id": "-100123456" }
       }
     }
-  }
+  ]
 }
 ```
 
-未绑定的对话转到默认 agent。
+绑定按顺序检查，第一个匹配项生效。省略 `peer` 可匹配该 channel 上的所有对话，此类条目应放在最后。未绑定的对话转到默认 agent。
 
 ## 常见问题
 
 | 问题 | 解决方案 |
 |------|----------|
-| Agent 忽略指令 | 检查 SOUL.md 和 AGENTS.md 内容；确保上下文文件未被截断 |
+| Agent 忽略指令 | 检查 SOUL.md 和 AGENTS.md 内容；保持上下文文件简短且具体 |
 | "Agent not found" 错误 | 在 dashboard 中验证 agent 存在；检查 config 中的 `agents.list` |
 | 上下文文件未更新 | 对于预定义 agent，共享文件更新影响所有用户；每用户文件需要每用户单独编辑 |
 
@@ -155,21 +158,25 @@ Agent 可以处于以下四种状态之一：
 |------|------|
 | `active` | Agent 正在运行并接受对话 |
 | `inactive` | Agent 已禁用；对话被拒绝 |
-| `summoning` | Agent 正在首次初始化 |
-| `summon_failed` | 初始化失败；检查 provider 配置和模型可用性 |
+| `summoning` | LLM 正在根据描述生成 agent 的个性文件 |
+| `summon_failed` | 生成失败；检查 provider 配置和模型可用性 |
 
 ## 自我进化
 
-启用 `self_evolve` 的预定义 agent 可以在对话中更新自己的 `SOUL.md`。这允许 agent 的语气和风格随着交互逐渐演进。更新在 agent 级别应用并影响所有用户。其他共享文件（IDENTITY.md、AGENTS.md）受到保护，只能从 dashboard 编辑。
+启用 `self_evolve` 的预定义 agent 可以在对话中更新自己的 `SOUL.md` 和 `CAPABILITIES.md`。这允许 agent 的语气、风格和专长随着交互逐渐演进。更新在 agent 级别应用并影响所有用户。其他共享文件（IDENTITY.md、AGENTS.md）受到保护，只能从 dashboard 编辑。
 
 在 v3 中，自我进化更进一步：启用 `self_evolution_metrics` 的 agent 会追踪工具使用和检索模式；启用 `self_evolution_suggestions` 的 agent 可以自动应用提示词/工具适配。详见 [Agent 进化](/agent-evolution)。
 
 ## 系统提示词模式
 
-GoClaw 以两种模式构建系统提示词：
+GoClaw 以四种模式构建系统提示词：
 
-- **PromptFull** — 用于主 agent 运行。包含全部 19+ 部分：skill、MCP 工具、记忆召回、用户身份、消息传递、静默回复规则和完整上下文文件。
-- **PromptMinimal** — 用于子 agent（通过 `spawn` 工具生成）和 cron 任务。精简上下文，只包含必要部分（工具、安全、工作空间、bootstrap 文件）。减少轻量操作的启动时间和 token 用量。
+- **`full`** — 默认模式，用于主 agent 运行。包含所有部分：skill、MCP 工具、记忆召回、用户身份、静默回复规则和完整上下文文件。
+- **`task`** — 用于 cron 任务，或按 agent 设置。保留 persona、skill 搜索和简短的记忆提示，并加载较少的上下文文件。
+- **`minimal`** — 用于 heartbeat 运行。只包含必要部分（工具、安全、工作空间）和两个上下文文件。
+- **`none`** — 仅在按 agent 设置时使用。包含身份、工具、精简安全、固定 skill、MCP 工具搜索、工作空间和运行时信息。
+
+通过 `spawn` 工具启动的子 agent 不使用这些模式。它们使用自己的简短提示词，不含上下文文件。参见 [System Prompt Anatomy](/system-prompt-anatomy)。
 
 对于**群聊**会话，system prompt 还会注入群聊上下文——参与者和群组信息——以便 agent 知道自己是多个发言者之一，并能恰当地称呼参与者。
 
@@ -179,15 +186,15 @@ Agent 可以在最终响应中发出 `NO_REPLY` 信号，以抑制向用户发�
 
 ## 循环中压缩（Mid-Loop Compaction）
 
-在长时间运行的任务中，GoClaw 会在**循环过程中**触发上下文压缩——而不仅仅是在运行完成后。当提示词 token 超过上下文窗口的 75%（可通过 `MaxHistoryShare` 配置，默认 `0.75`）时，agent 会总结内存中约前 70% 的消息，保留后 30%，然后继续迭代。这防止了上下文溢出而不中止当前任务。
+在长时间运行的任务中，GoClaw 会在**循环过程中**触发上下文压缩——而不仅仅是在运行完成后。当历史不再适合其预算（上下文窗口减去系统提示词、工具 schema、最大输出 token 以及可选的 `reserveTokensFloor`）时，agent 会总结内存中约前 70% 的消息，保留后 30%，然后继续迭代。这防止了上下文溢出而不中止当前任务。
 
 ## 自动摘要和记忆刷新
 
 每次对话运行结束后，GoClaw 评估是否需要压缩 session 历史：
 
-- **触发条件**：历史超过 50 条消息，或估计 token 超过上下文窗口的 75%
+- **触发条件**：估计历史 token 超过上下文窗口的 85%（`maxHistoryShare`，默认 `0.85`）。消息数量不影响触发
 - **首先记忆刷新**（同步）：agent 在历史被截断前将重要事实写入 `memory/YYYY-MM-DD.md` 文件
-- **摘要**（后台）：LLM 总结旧消息；历史截断到最后 4 条消息；摘要保存用于下次 session
+- **摘要**（后台）：LLM 总结旧消息；历史截断到最后 4 条消息（`keepLastMessages`）；摘要保存用于下次 session
 
 在 v3 中，[三层记忆](./memory-system.md)系统在此基础上增加了异步整合：episodic worker 提取事实，semantic worker 进行抽象，dreaming worker 合成新颖洞察——全部由 DomainEventBus 驱动。
 
@@ -224,7 +231,7 @@ Agent 可以在最终响应中发出 `NO_REPLY` 信号，以抑制向用户发�
 
 ### SubagentDenyAlways
 
-子 agent 不能 spawn 嵌套子 agent——`team_tasks` 工具在子 agent 上下文中被屏蔽。所有委托必须源自顶层 agent。
+部分工具在子 agent 中始终被屏蔽，包括 `team_tasks`、`cron`、`memory_search` 和 `memory_get`。嵌套 spawn 则由深度限制：子 agent 达到 `maxSpawnDepth`（默认 `1`，在 `agents.defaults.subagents` 下最大为 `5`）后 `spawn` 被屏蔽，因此默认情况下子 agent 不能 spawn 自己的子 agent。
 
 ### 生产者-消费者 Announce 队列
 

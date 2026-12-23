@@ -8,7 +8,7 @@
 
 `USER_PREDEFINED.md` 定义预定义 agent 与**每位**用户交互的基线规则。与 `USER.md`（个人且按用户）不同，此文件是 agent 级别的——由 agent 创建者编写一次，应用于所有对话。
 
-GoClaw 在完整模式系统提示的 **Agent 配置**部分加载此文件（非最小模式）。它包含的规则具有权威性：个人 `USER.md` 文件可以用个人上下文补充它，但不能覆盖它。
+GoClaw 在完整模式系统提示的 **Agent 配置**部分加载此文件（task、minimal 或 none 模式中不加载）。它包含的规则具有权威性：个人 `USER.md` 文件可以用个人上下文补充它，但不能覆盖它。
 
 **范围：**
 - Open agent：不使用（open agent 没有 agent 级别的用户规则）
@@ -23,7 +23,7 @@ GoClaw 在完整模式系统提示的 **Agent 配置**部分加载此文件（�
 `USER_PREDEFINED.md` 仅在以下情况下加载：
 
 1. Agent 是**预定义的**（非 open）
-2. 系统提示模式为**完整**（非最小模式——最小模式用于子 agent 和 cron 任务）
+2. 系统提示模式为**完整**（cron 会话以 task 模式运行，heartbeat 以 minimal 模式运行，因此它们不加载此文件）
 
 存在时，GoClaw 向系统提示注入以下说明：
 

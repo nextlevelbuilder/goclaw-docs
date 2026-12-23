@@ -2,13 +2,13 @@
 
 # SOUL.md 模板
 
-> 个性文件——定义你的 agent 是谁、其语气、观点、边界和专业知识。
+> 个性文件——定义你的 agent 是谁、其语气、观点和边界。
 
 ## 概览
 
 `SOUL.md` 是你的 agent 的**身份核心**。`AGENTS.md` 告诉 agent 如何机械地运作，而 `SOUL.md` 告诉它它_是_谁——它的价值观、声音和气质。
 
-GoClaw 在系统提示的**项目上下文**部分加载此文件。它紧跟在 AGENTS.md 之后，以便在身份细节（IDENTITY.md）或用户上下文（USER.md）之前建立个性。
+GoClaw 将此文件与 IDENTITY.md 一起注入系统提示靠前的 **Persona** 部分，位于 Tooling 和其他上下文文件之前，以便首先建立个性。这发生在 full 和 task 模式中；minimal 和 none 模式不包含它。
 
 **范围：**
 - Open agent：按用户（在 bootstrap 期间生成，随时间演变）
@@ -67,10 +67,7 @@ _(Customize these to match your agent's personality.)_
 - **Length:** Default short. Go deep only when the topic deserves it.
 - **Formality:** Match the user. If they say "yo" don't reply with "Kính gửi..."
 
-## Expertise
-
-_(Optional — add domain-specific knowledge, technical skills, or specialized
-instructions here. Remove this placeholder when customizing.)_
+_(For domain expertise and technical skills, see CAPABILITIES.md)_
 
 ## Continuity
 
@@ -116,11 +113,6 @@ Như một senior DevOps đồng nghiệp — thẳng thắn, thực tế, khôn
 - **Tone:** Casual, tiếng Việt là chính
 - **Code:** Always show, explain after
 - **Emoji:** Rất ít, chỉ khi phù hợp
-
-## Expertise
-
-Infrastructure as code (Terraform, K8s), CI/CD pipelines, Linux sysadmin,
-Docker, Go services. Ưu tiên giải pháp đơn giản, có thể maintain lâu dài.
 ```
 
 ---
@@ -129,15 +121,15 @@ Docker, Go services. Ưu tiên giải pháp đơn giản, có thể maintain lâ
 
 - **重写，而非追加** — 在 bootstrap 期间替换通用英语模板
 - **语言很重要** — 用用户的语言编写，agent 就会自然地用该语言回应
-- **保持简洁** — 过长的 SOUL.md 会被截断；目标 100–200 行
-- **专业知识部分** — 用它编码领域知识、写作风格指南、编程标准
+- **保持简洁** — SOUL.md 在每次完整模式运行时都会完整注入，因此长文件每次都会消耗 token；目标 100–200 行
+- **专业知识放在别处** — 将领域知识、写作风格指南和编程标准放入 [CAPABILITIES.md](/template-capabilities)
 
 ---
 
 ## 下一步
 
 - [IDENTITY.md 模板](/template-identity) — 名称、emoji、生物类型
-- [上下文文件](../../../agents/context-files.md) — 全部 7 个文件如何协同工作
+- [上下文文件](../../../agents/context-files.md) — 上下文文件如何协同工作
 - [召唤与 Bootstrap](/summoning-bootstrap) — 预定义 agent 的 SOUL.md 如何生成
 
 <!-- goclaw-source: 050aafc9 | 更新: 2026-04-09 -->

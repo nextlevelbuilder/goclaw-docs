@@ -6,13 +6,14 @@
 
 ## Tổng quan
 
-`TEAM.md` là một **virtual context file** mà GoClaw tự động tạo ra cho mọi agent thuộc một team. Khác với `SOUL.md` hay `AGENTS.md`, bạn không bao giờ viết hay chỉnh sửa file này — hệ thống xây dựng nó mới hoàn toàn mỗi lần agent chạy, dựa trên cấu hình team hiện tại.
+`TEAM.md` là một **virtual context file** mà GoClaw tự động tạo ra cho mọi agent thuộc một team. Khác với `SOUL.md` hay `AGENTS.md`, bạn không bao giờ viết hay chỉnh sửa file này — hệ thống xây dựng nó từ cấu hình team hiện tại khi load agent.
 
 Nó cho agent biết ai là đồng đội, họ giữ vai trò gì, và cách cộng tác thông qua tool `team_tasks`.
 
 **Điểm chính:**
 - Không phải file trên disk — chỉ tồn tại trong system prompt
-- Được tạo lại mỗi lần agent chạy
+- Được tạo khi agent được load và cache cùng với agent; được tạo lại sau khi agent bị invalidate, ví dụ khi team hoặc các thành viên của team thay đổi
+- Lead nhận nó trong mọi full-mode session; member chỉ nhận nó trong các session được khởi tạo bởi task đã dispatch
 - Bỏ qua trong bootstrap (lần chạy đầu tiên) để giảm nhiễu
 - Được bọc trong thẻ `<system_context>` trong prompt (báo hiệu "đừng đọc/ghi file này")
 
@@ -20,11 +21,12 @@ Nó cho agent biết ai là đồng đội, họ giữ vai trò gì, và cách c
 
 ## Khi nào được Inject
 
-TEAM.md được inject khi GoClaw resolve agent lúc runtime:
+TEAM.md được tạo khi GoClaw resolve agent lúc runtime:
 
 1. **Agent là thành viên team** — hệ thống kiểm tra agent có thuộc team nào không
 2. **Chưa có sẵn** — nếu TEAM.md đã được load trước đó, hệ thống bỏ qua việc tạo lại
 3. **Bootstrap bị bỏ qua** — ở lần chạy đầu tiên (bootstrap session), TEAM.md được bỏ qua để giữ phần giới thiệu gọn gàng
+4. **Chat thông thường của member bị bỏ qua** — member không phải lead chỉ nhận TEAM.md khi đang làm một task được dispatch
 
 Khi agent **không** thuộc team nào, một virtual file khác (`AVAILABILITY.md`) được inject thay thế — xem [Ghi chú về AVAILABILITY.md](#ghi-chú-về-availabilitymd) bên dưới.
 
@@ -58,69 +60,69 @@ Mỗi dòng thành viên bao gồm:
 
 ### Lead
 
-Lead thấy toàn bộ hướng dẫn orchestration. Nội dung thay đổi theo phiên bản team:
+Lead thấy toàn bộ hướng dẫn orchestration:
 
-**Team V2 (orchestration nâng cao):**
-
-```
+````
 ## Workflow
 
 Delegate work to team members using `team_tasks` with `assignee`.
 
-    team_tasks(action="create", subject="...", description="...", assignee="agent-key")
+```
+team_tasks(action="create", subject="...", description="...", assignee="agent-key")
+```
 
 The system auto-dispatches to the assigned member and auto-completes when done.
 Do NOT use `spawn` for team delegation — `spawn` is only for self-clone subagent work.
 
 Rules:
 - Always specify `assignee` — match member expertise from the list above
-- Check task board first — ALWAYS call `team_tasks(action="list")` before creating tasks
-- Create all tasks first, then briefly tell the user what you delegated
-- Do NOT add confirmations ("Done!", "Got it!") — just state what was assigned
+- **Check task board first** — call `team_tasks(action="search", query="<keywords>")` to find similar tasks before creating. This uses semantic search and saves tokens vs listing all. The system blocks creation if you skip this step
+- **Create ALL tasks upfront** in one batch, then announce — then STOP. Do NOT create one task, wait for it to finish, then create the next
+- Delegation is NOT completion — do NOT say "done"/"xong"/"finished" after delegating. Only report completion when ALL task results have been delivered
 - Results arrive automatically — do NOT present partial results
-- Prefer delegation — if the user asks to involve the team, delegate immediately
-- Do NOT block on completed tasks — pass results in the new task's description
-- For dependency chains: use `blocked_by` to sequence tasks
+- **Delegate complex work** — tasks requiring member expertise, multiple steps, or parallel execution should use team_tasks. Handle simple requests yourself (greetings, clarifications, lookups, translations, single-tool calls). If you can answer in one response with a single tool call, do it yourself. If it requires sustained work, multiple skills, or member expertise → delegate
+- **Do NOT block on completed tasks** — pass completed task's result in the description instead of using blocked_by
 
-## Task Decomposition (CRITICAL)
+## Task Planning
 
-NEVER assign one big task to one member. ALWAYS break user requests into small, atomic tasks:
+**CRITICAL: Create the full task graph in ONE batch.** Do NOT create→wait→create sequentially.
 
-1. Analyze the request — identify distinct steps, deliverables, and SKILLS needed
-2. Match by SKILL, not topic — assign based on what the task DOES, not what it's ABOUT
-3. Decompose into tasks where each has ONE clear deliverable
-4. Distribute across members — use ALL available members, not just one
-5. Sequence with `blocked_by` — if task B needs task A's output, set blocked_by=[task_A_id]
-   IMPORTANT: `blocked_by` requires real task UUIDs. Create dependency tasks FIRST, get their IDs,
-   THEN create dependent tasks. Do NOT use placeholders like "task_1".
+**Task sizing rules:**
+- Each task = ONE specific action + ONE output (e.g. "write function X" not "build feature Y")
+- If task requires TWO DIFFERENT SKILLS (research + writing, design + coding, analysis + implementation), SPLIT
+- A member should finish in one session — not hours of work
+- Do NOT over-split: "research and summarize" is ONE task (same skill). "compare X and Y" is ONE task
 
-## Orchestration Patterns
+1. Identify ALL distinct deliverables
+2. Create independent tasks FIRST → get their UUIDs from the response
+3. THEN create dependent tasks with `blocked_by=[UUID]` — the system auto-dispatches when blockers complete
+   `blocked_by` only accepts real UUIDs returned by previous create calls. Never use placeholders.
 
-- Parallel: Independent tasks → create all with different assignees
-- Sequential: Create Task A first → get its UUID → create Task B with blocked_by=[A_id]
-- Mixed: Create A+B (parallel) → create C with blocked_by=[A_id, B_id]
+Same member → sequential (higher priority first). Different members → parallel.
+
+**Anti-pattern (WRONG):** create task A → wait for A to finish → create task B
+**Correct pattern:** create A → create B → create C(blocked_by=[A.id, B.id]) → announce → STOP
+
+**Examples:**
+User: "research X and make infographic"
+→ task 1: "Research X" (researcher) → task 2: "Create infographic" (artist, blocked_by=[task1.id])
+
+User: "implement auth with login page and API"
+→ WRONG: 1 task "implement auth system"
+→ RIGHT: task 1: "Create auth API" (backend) → task 2: "Create login page" (frontend, blocked_by=[task1.id])
+
+User: "analyze data and write report"
+→ WRONG: 1 task "analyze and report"
+→ RIGHT: task 1: "Analyze data" (analyst) → task 2: "Write report" (writer, blocked_by=[task1.id])
 
 ## Follow-up Reminders
 
-When you need user input: create+claim task, then ask_user with text=<question>.
-ONLY use when you have a question for the user — NOT for waiting on teammates.
-System auto-sends reminders. Call clear_ask_user when user replies.
-```
+When you need user input/decision: create+claim task, then `ask_user` with text=<question>. ONLY use when you have a question for the user — NOT for waiting on teammates or status updates.
+IMPORTANT: Present the question directly to the user in your response. `ask_user` only sets up periodic REMINDERS in case they don't reply — it does NOT present the question for you.
+System auto-sends reminders. Call `clear_ask_user` when user replies.
 
-**Team V1 (cơ bản):**
-
-```
-## Workflow
-
-Create a task with `team_tasks` (with `assignee`), then the system dispatches automatically.
-Tasks auto-complete when the member finishes.
-
-Rules:
-- Always specify `assignee` when creating tasks
-- Create all tasks first, then briefly tell the user what you delegated
-- Do NOT add confirmations ("Done!", "Got it!") — just state what was assigned
-- Results arrive automatically — do NOT present partial results
-```
+For simple questions about team composition, answer directly from the member list above.
+````
 
 Lead cũng thấy phần **Reviewers** nếu team có thành viên với role reviewer:
 
@@ -135,7 +137,7 @@ Reviewers evaluate quality-critical task results.
 
 Member thấy hướng dẫn tập trung, tối giản:
 
-```
+````
 ## Workflow
 
 As a member, focus entirely on your assigned task.
@@ -143,10 +145,33 @@ As a member, focus entirely on your assigned task.
 Rules:
 - Stay on task — do not deviate from the assignment
 - Your final response becomes the task result — make it clear, complete, and actionable
-- For long tasks, report progress: team_tasks(action="progress", percent=50, text="status")
+- For long tasks, report progress: `team_tasks(action="progress", percent=50, text="status")`
 - The task_id is auto-resolved — you don't need to specify it
 - Task completion is automatic when your run finishes
+
+## Communication
+
+Use `team_tasks(action="comment")` to report issues or ask questions on your current task.
+
+## Blocker Escalation
+
+If blocked (missing info, unclear requirements, need credentials):
 ```
+team_tasks(action="comment", type="blocker", text="what you need")
+```
+This auto-fails the task and notifies the leader, who can retry with updated instructions.
+````
+
+If the team setting `member_requests.enabled` is on, the Communication section is replaced by:
+
+````
+## Requesting Help
+
+Need help from another teammate? Create a request:
+```
+team_tasks(action="create", task_type="request", subject="...", assignee="agent-key")
+```
+````
 
 ### Reviewer
 
@@ -158,7 +183,7 @@ You are a **reviewer**. When evaluating, respond with **APPROVED** or **REJECTED
 
 ---
 
-## Ví dụ Đầy đủ (Lead, Team V2)
+## Ví dụ Đầy đủ (Lead)
 
 Dưới đây là ví dụ thực tế về những gì một lead agent thấy trong system prompt:
 
@@ -195,7 +220,7 @@ Delegate work to team members using `team_tasks` with `assignee`.
 Khi agent **không** thuộc team nào, GoClaw inject một virtual file nhỏ gọi là `AVAILABILITY.md` thay vì TEAM.md. Toàn bộ nội dung của nó là:
 
 ```
-You are NOT part of any team. Do not use team_tasks or team_message tools.
+You are NOT part of any team. Do not use team_tasks tool.
 ```
 
 Điều này ngăn agent lãng phí tool call để kiểm tra các tính năng team không tồn tại.
@@ -206,6 +231,5 @@ You are NOT part of any team. Do not use team_tasks or team_message tools.
 
 - [Tổng quan Agent Teams](/teams-what-are-teams) — cách tạo và quản lý team
 - [Delegation & Handoff](/teams-delegation) — cách lead delegate task cho member
-- [DELEGATION.md Template](../agent-teams/delegation-and-handoff.md) — virtual file anh em dành cho subagent spawning
 
 <!-- goclaw-source: 1296cdbf | cập nhật: 2026-04-11 -->

@@ -2,7 +2,7 @@
 
 # 委派与交接（Delegation & Handoff）
 
-委派（Delegation）允许 lead 通过任务板向成员 agent 分配工作。交接（Handoff）在不中断用户会话的情况下，将对话控制权转移给另一个 agent。
+委派（Delegation）允许 lead 通过任务板向成员 agent 分配工作。通过 agent link 相连的 agent 还可以使用 `delegate` 工具直接互相发送工作。
 
 ## Agent 委派流程
 
@@ -25,7 +25,29 @@ flowchart TD
     end
 ```
 
-> **注意**：`spawn` 工具**仅用于自克隆子 agent**——它不接受 `agent` 参数。委派给团队成员时，始终使用 `team_tasks(action="create", assignee=...)`。
+> **注意**：`spawn` 工具**仅用于自克隆子 agent**——它不接受 `agent` 参数。委派给团队成员时，使用 `team_tasks(action="create", assignee=...)`。
+
+### `delegate` 工具
+
+通过 agent link 连接的 agent 无需任务板即可委派：
+
+```json
+{
+  "agent_key": "analyst_agent",
+  "task": "Summarize the Q1 revenue figures",
+  "mode": "sync",
+  "timeout": 300
+}
+```
+
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `agent_key` | 是 | 目标 agent 的 key；必须存在允许该方向的有效链接 |
+| `task` | 是 | 目标 agent 应完成的工作 |
+| `mode` | 否 | `async`（默认）：立即返回，稍后通报结果。`sync`：等待并直接返回结果 |
+| `timeout` | 否 | `sync` 模式下的等待秒数（默认 300，最大 600） |
+
+链接通过 `agents.links.create` WebSocket 方法或在 dashboard 中创建。创建团队不会创建链接。
 
 ## 创建委派任务
 
@@ -51,7 +73,7 @@ flowchart TD
 - 分派给 lead agent 的任务被阻塞并自动失败
 - 成员请求（非 lead）可选择在分派前要求 lead 审批
 
-> **V2 Lead**：团队 V2 lead 在当前回合未发出 spawn 前不能手动创建任务。这可防止过早创建任务破坏结构化编排流程。
+> **先检查**：Lead 在一个回合中首次 `create` 之前，必须先 `search` 或 `list` 现有任务。否则 `create` 会返回错误，要求先检查类似任务。
 
 ## 并行委派
 
@@ -159,35 +181,9 @@ Edition 结构上的租户范围并发限制：
 
 ## 委派搜索
 
-当 agent 的委派目标过多，超出静态 `AGENTS.md` 的范围（>15 个），使用 `delegate_search` 工具：
+没有用于查找委派目标的搜索工具。GoClaw 会在当前 agent 的 system prompt 的 `## Delegation Targets` 部分列出它链接到的每个 agent，包含 agent key、display name 和链接描述。请为每个链接编写清晰的 `description`，以便 agent 选择正确的目标。
 
-```json
-{
-  "query": "数据分析和可视化",
-  "max_results": 5
-}
-```
-
-**搜索范围**：
-- Agent 名称和 key（全文搜索）
-- Agent 描述（全文搜索）
-- 语义相似度（若有 embedding provider）
-
-**结果**：
-```json
-{
-  "agents": [
-    {
-      "agent_key": "analyst_agent",
-      "display_name": "Data Analyst",
-      "frontmatter": "Analyzes data and creates visualizations"
-    }
-  ],
-  "count": 1
-}
-```
-
-**混合搜索**：结合关键词匹配（FTS）和语义 embedding 以获得最佳结果。
+对于团队成员，lead 则使用 `TEAM.md` 中的成员列表和 `## Team Members` 部分。
 
 ## 访问控制：Agent Link
 
@@ -208,64 +204,10 @@ Edition 结构上的租户范围并发限制：
 
 ## Handoff：对话转移
 
-将对话控制权转移给另一个 agent，不中断用户体验：
+Agent 无法将对话转移给另一个 agent：没有 handoff 工具。你有两种替代方案：
 
-```json
-{
-  "action": "transfer",
-  "agent": "specialist_agent",
-  "reason": "您的请求下一部分需要专家知识",
-  "transfer_context": true
-}
-```
-
-使用 `handoff` 工具并传入上述参数。
-
-### 发生的事情
-
-1. 设置路由覆盖：用户的后续消息转到目标 agent
-2. 对话 context（摘要）传递给目标 agent
-3. 目标 agent 收到带 context 的 handoff 通知
-4. 向 UI 广播事件
-5. 用户的下一条消息路由到新 agent
-6. 可交付的 workspace 文件复制到目标 agent 的团队 workspace
-
-### Handoff 参数
-
-- `action`：`transfer`（默认）或 `clear`
-- `agent`：目标 agent key（`transfer` 必填）
-- `reason`：交接原因（`transfer` 必填）
-- `transfer_context`：传递对话摘要（默认 true）
-
-### 清除 Handoff
-
-```json
-{
-  "action": "clear"
-}
-```
-
-消息将路由到该对话的默认 agent。
-
-### Handoff 通知
-
-发送给目标 agent 的 handoff 通知：
-```
-[Handoff from researcher_agent]
-Reason: 您的请求下一部分需要专家知识
-
-Conversation context:
-[最近对话摘要]
-
-Please greet the user and continue the conversation.
-```
-
-### 使用场景
-
-- 用户的问题变得专业化 → 交接给专家
-- Agent 达到容量上限 → 交接给另一个实例
-- 复杂问题需要多种专业能力 → 部分解决后交接
-- 从研究转向实现 → 交接给工程师
+- **咨询另一个 agent**：当前 agent 使用 `delegate`（或在团队中使用 `team_tasks`），并用得到的结果回复用户。对话仍由当前 agent 负责。
+- **将聊天路由到另一个 agent**：在 gateway 配置的 `bindings` 中添加条目，使来自该聊天的新消息转到你选择的 agent。参见 [Agent 路由](/agents-explained#agent-路由)。
 
 ## 评估循环（Generator-Evaluator 模式）
 
@@ -285,15 +227,15 @@ Please greet the user and continue the conversation.
 
 ## 进度通知
 
-对于异步委派，若团队启用了进度通知，lead 会定期收到分组更新：
+团队可以将任务更新发布到创建任务的聊天中。消息在任务发生变化时发送（已分派、报告进度、完成、失败），而不是定时发送：
 
 ```
-🏗 Your team is working on it...
-- Data Analyst (analyst_agent): 2m15s
-- Report Writer (writer_agent): 45s
+📋 Task #3 "Analyze Q1 report" → dispatched to analyst_agent
+⏳ Task #3 "Analyze Q1 report": 50% — comparing competitors
+✅ Task #3 "Analyze Q1 report" completed
 ```
 
-**间隔**：30 秒。通过团队设置启用/禁用（`progress_notifications`）。
+团队设置中的 `notifications` 对象控制发送哪些事件。进度和失败消息默认关闭。参见[团队通知设置](./team-messaging.md#团队通知设置)。
 
 ## 最佳实践
 
@@ -301,8 +243,7 @@ Please greet the user and continue the conversation.
 2. **不要用 `spawn` 进行委派**：`spawn` 仅用于自克隆，不用于团队成员
 3. **一个回合中创建多个任务**：它们在回合结束后并行分派
 4. **使用 `blocked_by`**：通过依赖关系协调任务顺序
-5. **使用 `spawn(action=wait)`**：当 lead 需要所有结果后再继续时
-6. **优雅处理 handoff**：通知用户转移；传递 context
-7. **在指令中设置迭代限制**：防止无限评估循环
+5. **使用 `spawn(action=wait)`**：当 lead 需要所有子 agent 结果后再继续时
+6. **在指令中设置迭代限制**：防止无限评估循环
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->
