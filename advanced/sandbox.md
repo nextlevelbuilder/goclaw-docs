@@ -26,8 +26,10 @@ Set `GOCLAW_SANDBOX_MODE` (or `agents.defaults.sandbox.mode` in config) to one o
 | Mode | Which agents are sandboxed |
 |---|---|
 | `off` | None — all commands run on host (default) |
-| `non-main` | All agents except `main` and `default` |
+| `non-main` | Every agent, same as `all` |
 | `all` | Every agent |
+
+No mode exempts the `main` or `default` agent.
 
 ## Container Scope
 
@@ -53,11 +55,11 @@ Out of the box, every sandbox container runs with:
 | Memory limit | 512 MB |
 | CPUs | 1.0 |
 | Execution timeout | 300 seconds |
-| Max output | 1 MB (stdout + stderr combined) |
+| Max output | 1 MB each for stdout and stderr |
 | Container prefix | `goclaw-sbx-` |
 | Working directory | `/workspace` |
 
-If a command produces more than 1 MB of output, the output is truncated and `...[output truncated]` is appended.
+If a command produces more than 1 MB on either stream, that stream is truncated and `...[output truncated]` is appended. The `exec` tool then shortens successful output to 30,000 characters before the agent sees it, whatever the sandbox limit is.
 
 ## Configuration
 
@@ -117,7 +119,7 @@ GOCLAW_SANDBOX_NETWORK=false
 | `read_only_root` | bool | true | Mount root filesystem read-only |
 | `tmpfs_size_mb` | int | 0 | Default size for tmpfs mounts (0 = Docker default) |
 | `user` | string | — | Container user, e.g. `1000:1000` or `nobody` |
-| `max_output_bytes` | int | 1048576 | Max stdout+stderr capture per exec (1 MB) |
+| `max_output_bytes` | int | 1048576 | Max capture per exec for each of stdout and stderr (1 MB) |
 | `setup_command` | string | — | Shell command run once after container creation |
 | `env` | object | — | Extra environment variables injected into the container |
 | `idle_hours` | int | 24 | Prune containers idle longer than N hours |
@@ -139,9 +141,9 @@ The workspace directory is mounted at `/workspace` inside the container:
 1. **Creation** — on first exec call for a scope key, `docker run -d ... sleep infinity` starts a long-lived container.
 2. **Execution** — each command runs via `docker exec` inside the running container.
 3. **Pruning** — a background goroutine checks every `prune_interval_min` minutes and destroys containers that have been idle longer than `idle_hours` or exist longer than `max_age_days`.
-4. **Destruction** — `docker rm -f <id>` is called on pruning, session end, or `ReleaseAll` at shutdown.
+4. **Destruction** — `docker rm -f <id>` is called on pruning or `ReleaseAll` at shutdown. A container is not removed when its session ends.
 
-Container names follow the pattern `goclaw-sbx-<sanitized-scope-key>`, where the scope key is derived from the session key, agent ID, or `"shared"` depending on the configured scope.
+Container names follow the pattern `goclaw-sbx-w<hash>-<sanitized-scope-key>`, with the part after `goclaw-sbx-` cut to 50 characters. The scope key is derived from the session key, agent ID, or `"shared"` depending on the configured scope. The hash covers the workspace path, its access mode, and the image, so one `agent` or `shared` scope can have several containers when its runs use different workspaces.
 
 ## Setup with docker-compose
 
@@ -184,22 +186,15 @@ services:
     cap_drop: []
     cap_add:
       - NET_BIND_SERVICE
-    security_opt: []
     group_add:
       - ${DOCKER_GID:-999}
 ```
 
+The overlay leaves `security_opt` alone, so `no-new-privileges` from the base `docker-compose.yml` stays in effect.
+
 > **Security note:** Mounting the Docker socket gives the GoClaw container control over the host Docker daemon. Only use sandbox mode in environments where you trust the GoClaw process itself.
 
 ## Examples
-
-### Sandbox only sub-agents, not the main agent
-
-```bash
-GOCLAW_SANDBOX_MODE=non-main
-```
-
-The `main` and `default` agents run commands on the host. All other agents (sub-agents, specialized workers) are sandboxed.
 
 ### Read-only workspace with custom setup
 
@@ -210,7 +205,9 @@ The `main` and `default` agents run commands on the host. All other agents (sub-
       "sandbox": {
         "mode": "all",
         "workspace_access": "ro",
-        "setup_command": "pip install -q pandas numpy",
+        "network_enabled": true,
+        "read_only_root": false,
+        "setup_command": "pip install -q --break-system-packages pandas numpy",
         "memory_mb": 1024,
         "timeout_sec": 120
       }
@@ -220,6 +217,8 @@ The `main` and `default` agents run commands on the host. All other agents (sub-
 ```
 
 The `setup_command` runs once after the container is created. Use it to pre-install dependencies so they are available on every subsequent `exec`.
+
+Installing packages needs `network_enabled: true` and `read_only_root: false`: with the defaults the container has no network and cannot write to its filesystem. Both settings also apply to the agent's own commands, so to keep the default isolation, build the packages into a custom image and set `image` instead. `GOCLAW_SANDBOX_*` environment variables override `config.json`, so with the compose overlay also set `GOCLAW_SANDBOX_NETWORK=true` there. A failed `setup_command` is only logged (`sandbox setup command failed`); the container is still used.
 
 ### Check active sandbox containers
 
@@ -236,8 +235,8 @@ docker ps --filter "label=goclaw.sandbox=true"
 | `docker not available` in logs | Docker daemon not running or socket not mounted | Start Docker; ensure socket is mounted in compose |
 | Commands fail with sandbox error | Docker unavailable at exec time | Start Docker; ensure socket is mounted in compose; sandbox mode does not fall back to host |
 | `docker run failed` on container creation | Image not found or insufficient permissions | Build the sandbox image; check `DOCKER_GID` |
-| Output truncated at 1 MB | Command produced very large output | Increase `max_output_bytes` or pipe output to a file |
-| Container not cleaned up after session | Pruner not running or `idle_hours` too high | Lower `idle_hours`; check `sandbox pruning started` in logs |
+| Output truncated | Command produced more than 30,000 characters, the `exec` tool's own limit | Write the output to a file and read it in parts; raising `max_output_bytes` does not give the agent more output |
+| Container not cleaned up after session | Containers outlive their session until they are pruned | Lower `idle_hours`; check `sandbox pruning started` in logs |
 | Write fails inside container | `workspace_access: ro` or `read_only_root: true` with no tmpfs | Switch to `rw` or add a tmpfs mount for the target path |
 
 ## Team-Root Workspace Boundaries
@@ -256,7 +255,7 @@ This asymmetry prevents a team-root agent from mutating peer-chat workspaces eve
 
 ## What's Next
 
-- [Custom Tools](/custom-tools) — define shell tools that also benefit from sandbox isolation
+- [Custom Tools](/custom-tools) — extend agents with MCP servers, skills, and CLI credentials
 - [Exec Approval](/exec-approval) — require human approval before any command runs, sandboxed or not
 - [Scheduling & Cron](/scheduling-cron) — run sandboxed agent turns on a schedule
 

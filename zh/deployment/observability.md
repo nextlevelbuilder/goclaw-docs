@@ -24,10 +24,12 @@ graph LR
 
 1. 排空 1000 个 span 的内存缓冲
 2. 批量将 span 插入 PostgreSQL
-3. 将 span 转发给所有附加的 `SpanExporter`（OTel 等）
+3. 将新的 span 转发给所有附加的 `SpanExporter`（OTel 等）
 4. 更新每个 trace 的聚合计数器（总 token、持续时间、状态）
 
 Trace 和 span 通过 `trace_id` 关联。每次 agent 运行创建一个 trace；该运行内的 LLM 调用和工具调用成为子 span。
+
+**保留期：** trace 及其 span 超过 7 天后会自动删除。该期限不可配置；请[导出](#trace-导出)需要保留的 trace。
 
 **记录的 span 类型：**
 
@@ -36,8 +38,7 @@ Trace 和 span 通过 `trace_id` 关联。每次 agent 运行创建一个 trace�
 | `llm_call` | 模型、输入/输出 token、结束原因、延迟 |
 | `tool_call` | 工具名、调用 ID、持续时间、状态 |
 | `agent` | 完整运行生命周期、输出预览 |
-| `embedding` | 向量存储的嵌入生成 |
-| `event` | 离散事件标记（无持续时间） |
+| `event` | 离散事件，例如 hook 执行 |
 
 ## 查看 Trace
 
@@ -52,14 +53,24 @@ Traces UI 包含：
 
 ### 详细模式
 
-默认情况下，span 预览中的输入消息被截断为 500 个字符。要存储完整的 LLM 输入（调试时有用）：
+默认情况下，agent 运行的输入和输出预览被截断为 40,000 个字符，因此大多数 prompt 会完整存储。派生子 agent 的 span 使用 500 个字符的限制，且不包含 LLM 输入。要存储更长的预览（调试时有用）：
 
 ```bash
 export GOCLAW_TRACE_VERBOSE=1
 ./goclaw
 ```
 
-详细模式下，LLM span 存储最多 200 KB 的完整输入/输出；工具 span 存储最多 200 KB 的完整输入和输出。
+详细模式下，LLM span 和工具 span 存储最多 200,000 个字符的输入和输出（子 agent span 为 100,000 个字符）。
+
+任何非空值都会开启详细模式，包括 `0`。随附的 `docker-compose.yml` 在你未设置该变量时将其设为 `0`，因此在 Docker Compose 下详细模式是开启的。要在该环境中关闭，请在 override 文件中将其设为空值：
+
+```yaml
+# docker-compose.override.yml，作为最后一个 -f 文件传入
+services:
+  goclaw:
+    environment:
+      - GOCLAW_TRACE_VERBOSE=
+```
 
 > 详细模式仅用于开发——完整消息可能很大。
 
@@ -161,6 +172,8 @@ export GOCLAW_TELEMETRY_SERVICE_NAME=goclaw-gateway
 
 Span 使用 `gen_ai.*` 语义约定（OpenTelemetry GenAI SIG）导出，加上用于与 PostgreSQL trace 存储关联的 `goclaw.*` 自定义属性。
 
+LLM、工具和 agent span 在开始时即被导出。它们的结果（token 计数、结束原因、持续时间、结束时间、输出和错误状态）只写入 PostgreSQL，因此请在那里或仪表盘中按 `goclaw.trace_id` 查找。
+
 OTel exporter 批量处理 span，最大批次大小为 100，超时为 5 秒。
 
 ## Jaeger 集成
@@ -208,19 +221,16 @@ services:
 |------|------|
 | `gen_ai.request.model` | LLM 模型名称 |
 | `gen_ai.system` | Provider（anthropic、openai 等） |
-| `gen_ai.usage.input_tokens` | 输入消耗的 token |
-| `gen_ai.usage.output_tokens` | 输出产生的 token |
-| `gen_ai.response.finish_reason` | 模型停止原因 |
-| `goclaw.span_type` | `llm_call`、`tool_call`、`agent`、`embedding`、`event` |
+| `goclaw.span_type` | `llm_call`、`tool_call`、`agent`、`event` |
 | `goclaw.tool.name` | 工具 span 的工具名称 |
 | `goclaw.trace_id` | 链接回 PostgreSQL 的 UUID |
-| `goclaw.duration_ms` | 实际时钟持续时间 |
+| `goclaw.duration_ms` | 实际时钟持续时间（仅 `event` span） |
 
 ## 用量分析
 
-GoClaw 通过后台 worker（每小时 HH:05:00 UTC 运行）将 token 计数和费用聚合为每小时快照。这些数据驱动仪表盘的用量图表和 `/v1/usage` API 端点。
+GoClaw 通过后台 worker（每小时 HH:05:00 UTC 运行）将 token 计数和费用聚合为每小时快照。这些数据驱动仪表盘的用量图表和 `/v1/usage/timeseries`、`/v1/usage/breakdown`、`/v1/usage/summary` API 端点。
 
-`usage_snapshots` 表存储按 agent、用户和 provider 预计算的聚合数据——即使有数百万 span，仪表盘查询也能保持快速。启动时，worker 自动补全遗漏的小时数据。
+`usage_snapshots` 表存储按小时、agent、provider、模型、channel 和租户预计算（用户仅以去重计数形式存储）的聚合数据——即使有数百万 span，仪表盘查询也能保持快速。启动时，worker 自动补全遗漏的小时数据。
 
 `activity_logs` 表记录管理员操作、配置变更和安全事件作为审计记录。
 
@@ -241,7 +251,7 @@ GoClaw 通过后台 worker（每小时 HH:05:00 UTC 运行）将 token 计数和
 | Jaeger 中无 span | 二进制构建时未加 `-tags otel` | 使用 `go build -tags otel` 重新构建 |
 | `GOCLAW_TELEMETRY_ENABLED` 被忽略 | 缺少 OTel 构建标签 | 检查 docker 构建参数中的 `ENABLE_OTEL: "true"` |
 | Span 缓冲区已满（日志警告） | Agent 吞吐量高 | 在代码中增大缓冲区或减小刷新间隔 |
-| 输入预览被截断 | 正常行为 | 设置 `GOCLAW_TRACE_VERBOSE=1` 获取完整输入 |
+| 输入预览被截断 | 输入超过预览限制（默认 40,000 个字符） | 设置 `GOCLAW_TRACE_VERBOSE=1` 将限制提高到 200,000 |
 | Span 在 DB 中但不在 Jaeger | 端点配置错误 | 检查 `GOCLAW_TELEMETRY_ENDPOINT` 和端口可达性 |
 
 ## 下一步

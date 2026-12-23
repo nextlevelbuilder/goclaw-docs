@@ -39,7 +39,7 @@ The `secure_cli_agent_grants` table links a binary to a specific agent and optio
 | Field | Behaviour |
 |-------|-----------|
 | `deny_args` | Override forbidden argument patterns for this agent |
-| `deny_verbose` | Override verbose flag stripping for this agent |
+| `deny_verbose` | Override the verbose flag patterns that cause a command to be rejected for this agent |
 | `timeout_seconds` | Override process timeout for this agent |
 | `tips` | Override the hint injected into TOOLS.md for this agent |
 | `enabled` | Disable a grant without deleting it |
@@ -48,7 +48,7 @@ The `secure_cli_agent_grants` table links a binary to a specific agent and optio
 When an agent runs a binary, GoClaw resolves settings in this order:
 1. Binary defaults
 2. Grant overrides (any non-null fields replace the binary default)
-3. Per-grant `encrypted_env` is decrypted and merged into the child process environment at execution time (overrides binary-level env vars for this agent only)
+3. A non-empty per-grant `encrypted_env` replaces the binary-level env vars as a whole for this agent. The two are not merged, so repeat any binary-level variable the agent still needs in the grant
 
 ## Per-Agent Env Overrides
 
@@ -64,7 +64,7 @@ Since migration `000058`, each `secure_cli_agent_grants` row can carry an option
 **Create a grant with env overrides:**
 
 ```bash
-curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants \
+curl -X POST http://localhost:18790/v1/cli-credentials/{id}/agent-grants \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -99,7 +99,7 @@ Send `env_vars` in the `PUT` body. Three-state semantics:
 - **`{...}`** — replaces the entire env map (empty `{}` treated the same as `null`)
 
 ```bash
-curl -X PUT http://localhost:8080/v1/cli-credentials/{id}/agent-grants/{grantId} \
+curl -X PUT http://localhost:18790/v1/cli-credentials/{id}/agent-grants/{grantId} \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"env_vars": null}'
@@ -116,7 +116,7 @@ curl -X PUT http://localhost:8080/v1/cli-credentials/{id}/agent-grants/{grantId}
 - Every call is audited: caller ID, tenant ID, grant ID, binary ID, and timestamp are logged at INFO level.
 
 ```bash
-curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal \
+curl -X POST http://localhost:18790/v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -137,7 +137,7 @@ Returns `{"env_vars": {}}` when no env override is set for the grant.
 
 Not all environment variable names are accepted. GoClaw rejects keys that could allow privilege escalation, shell injection, TLS bypass, or exfiltration.
 
-**Key shape requirement:** keys must match `^[A-Z_][A-Z0-9_]*$` — uppercase, digits, underscores only. Lowercase, spaces, and special characters (including Shellshock-class function definitions) are rejected.
+**Key shape requirement:** keys must match `^[A-Z_][A-Z0-9_]*$` after they are converted to uppercase — letters, digits, underscores only, not starting with a digit. Lowercase keys are accepted, and the denylist below is case-insensitive. Spaces and special characters (including Shellshock-class function definitions) are rejected.
 
 **Exact-match denials:**
 

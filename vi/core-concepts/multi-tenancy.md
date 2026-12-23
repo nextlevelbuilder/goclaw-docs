@@ -33,20 +33,20 @@ graph LR
 **Thiết lập:**
 
 ```bash
-# Build và onboard
-go build -o goclaw . && ./goclaw onboard
+# Build kèm web dashboard (cần Go, Node.js và pnpm) và onboard
+make build-full && ./goclaw onboard
 
 # Khởi động gateway
 source .env.local && ./goclaw
 
-# Mở dashboard tại http://localhost:3777
+# Mở dashboard tại http://localhost:18790
 # Đăng nhập bằng gateway token + user ID "system"
 ```
 
 **Identity propagation:** GoClaw không tự xác thực người dùng. App của bạn truyền user ID qua header `X-GoClaw-User-Id` — GoClaw phân vùng toàn bộ dữ liệu theo ID đó. Mỗi người dùng có session, memory, context file, và workspace riêng biệt:
 
 ```bash
-curl -X POST http://localhost:3777/v1/chat/completions \
+curl -X POST http://localhost:18790/v1/chat/completions \
   -H "Authorization: Bearer YOUR_GATEWAY_TOKEN" \
   -H "X-GoClaw-User-Id: user-123" \
   -H "Content-Type: application/json" \
@@ -104,7 +104,7 @@ sequenceDiagram
     Admin->>GC: tenants.users.add {tenant_id, user_id: "user-123", role: "admin"}
 
     Admin->>GC: api_keys.create {tenant_id, scopes: ["operator.read", "operator.write"]}
-    GC-->>Admin: {key: "goclaw_sk_abc123..."}
+    GC-->>Admin: {key: "goclaw_abc123..."}
 
     Note over Admin: Lưu API key vào config/secrets của backend
 ```
@@ -126,7 +126,7 @@ GoClaw xác định tenant từ thông tin xác thực được dùng để kế
 | **API key** (gắn tenant) | Tự động từ `tenant_id` của key | Tích hợp SaaS thông thường |
 | **API key** (system-level) + `X-GoClaw-Tenant-Id` | Giá trị header (UUID hoặc slug) | Công cụ admin cross-tenant |
 | **Browser pairing** | Tenant đã pair | Dashboard operator |
-| **Không có thông tin xác thực** | Master tenant | Dev / single-user mode |
+| **Không có thông tin xác thực** | Master tenant, chỉ khi không cấu hình gateway token (nếu có, request bị từ chối hoặc browser pairing bắt đầu) | Phát triển local |
 
 **Owner IDs:** Cấu hình qua `GOCLAW_OWNER_IDS` (cách nhau bằng dấu phẩy). Chỉ owner mới có quyền cross-tenant với gateway token. Mặc định: `system`.
 
@@ -150,7 +150,7 @@ Tất cả HTTP endpoint chấp nhận các header chuẩn sau:
 
 ```bash
 curl -X POST https://goclaw.example.com/v1/chat/completions \
-  -H "Authorization: Bearer goclaw_sk_abc123..." \
+  -H "Authorization: Bearer goclaw_abc123..." \
   -H "X-GoClaw-User-Id: user-456" \
   -H "Content-Type: application/json" \
   -d '{
@@ -194,11 +194,11 @@ API key dùng scope để kiểm soát mức quyền truy cập:
 
 | Scope | Role | Quyền hạn |
 |-------|------|-----------|
-| `operator.admin` | admin | Toàn quyền — agent, config, API key, tenant |
-| `operator.read` | viewer | Chỉ đọc — liệt kê agent, session, config |
-| `operator.write` | operator | Đọc + ghi — chat, tạo session, quản lý agent |
+| `operator.admin` | admin | Quyền admin — agent, config, API key, skill (tạo tenant còn cần `operator.provision`, hoặc gateway token với owner ID) |
+| `operator.read` | viewer | Chỉ đọc — liệt kê agent, session, skill |
+| `operator.write` | operator | Đọc + ghi — chat, quản lý session, cron job và team task |
 | `operator.approvals` | operator | Duyệt/từ chối execution request |
-| `operator.provision` | operator | Tạo tenant và quản lý tenant user |
+| `operator.provision` | viewer | Tạo tenant và thêm user vào tenant qua WebSocket. Chỉ có tác dụng khi đi cùng `operator.admin` |
 | `operator.pairing` | operator | Quản lý device pairing |
 
 Key có `["operator.read", "operator.write"]` có role `operator`. Key có `["operator.admin"]` có role `admin`.
@@ -282,15 +282,15 @@ GoClaw có hai edition giới hạn tài nguyên theo từng triển khai. Editi
 | Số agent tối đa | không giới hạn | 5 |
 | Số team tối đa | không giới hạn | 1 |
 | Số thành viên team tối đa | không giới hạn | 5 |
-| Subagent concurrent tối đa | không giới hạn | 2 |
-| Độ sâu subagent tối đa | không giới hạn | 1 |
+| Subagent concurrent tối đa | giá trị config (mặc định 20) | 2 |
+| Độ sâu subagent tối đa | giá trị config (mặc định 1) | 1 |
 | Knowledge graph | ✓ | ✗ |
 | RBAC | ✓ | ✗ |
 | Vector search | ✓ | ✗ |
 
-**`MaxSubagentConcurrent`** — giới hạn số subagent chạy song song mỗi request. Trong Lite edition là 2, ngăn tình trạng quá tải trên các triển khai tự host.
+**`MaxSubagentConcurrent`** — giới hạn số subagent chạy song song mỗi tenant, tính trên tất cả agent và request của tenant đó. Trong Lite edition là 2, ngăn tình trạng quá tải trên các triển khai tự host. Standard edition không đặt thêm mức trần riêng, nên `agents.defaults.subagents.maxConcurrent` (mặc định 20) được áp dụng.
 
-**`MaxSubagentDepth`** — giới hạn độ sâu spawn đệ quy. Trong Lite edition, subagent không thể tiếp tục spawn subagent khác (depth=1).
+**`MaxSubagentDepth`** — giới hạn độ sâu spawn đệ quy. Trong Lite edition, subagent không thể tiếp tục spawn subagent khác (depth=1). Standard edition dùng `agents.defaults.subagents.maxSpawnDepth`, mặc định cũng là 1.
 
 ---
 
@@ -308,7 +308,7 @@ Các gợi ý của agent (cảnh báo budget, gợi ý tạo skill, nhắc báo
 |------|---------|-------|
 | `GOCLAW_OWNER_IDS` | `system` | Danh sách user ID có quyền cross-tenant (cách nhau bằng dấu phẩy) |
 | `GOCLAW_LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
-| `GOCLAW_CONFIG` | `config.json5` | Đường dẫn tới file cấu hình gateway |
+| `GOCLAW_CONFIG` | `config.json` | Đường dẫn tới file cấu hình gateway |
 
 ---
 

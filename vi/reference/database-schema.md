@@ -13,7 +13,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";  -- Tạo UUID v7
 CREATE EXTENSION IF NOT EXISTS "vector";    -- pgvector cho embeddings
 ```
 
-Hàm `uuid_generate_v7()` tùy chỉnh cung cấp UUID theo thứ tự thời gian. Tất cả primary key dùng hàm này mặc định.
+Hàm `uuid_generate_v7()` tùy chỉnh cung cấp UUID theo thứ tự thời gian, và phần lớn primary key dùng hàm này mặc định. Một số bảng mặc định dùng `gen_random_uuid()` (ví dụ `episodic_summaries`, `vault_*`, `hooks`, `webhooks`, `usage_cap_*`, `usage_pricing_*`, `browser_cookies`), và một vài bảng không có giá trị mặc định vì gateway tự đặt ID (ví dụ `api_keys`, `tenants`, `workstations`, `usage_events`).
 
 Phiên bản schema được theo dõi bởi `golang-migrate`. Chạy `goclaw migrate up` hoặc `goclaw upgrade` để áp dụng tất cả migration. Phiên bản schema hiện tại: **80**.
 
@@ -25,6 +25,8 @@ SQLite (bản desktop) không hỗ trợ `pgvector`. Các tính năng **chỉ c�
 - Tìm kiếm vector `episodic_summaries` (HNSW index trên `embedding`)
 - Tự động liên kết `vault_documents` qua độ tương đồng vector
 - Tìm kiếm ngữ nghĩa `kg_entities` (HNSW index trên `embedding`)
+
+Trên SQLite, các bảng này tồn tại nhưng không có cột vector và `tsvector`, và tìm kiếm từ khóa dùng khớp `LIKE` thay cho full-text search. Các bảng `usage_pricing_*`, `usage_cap_*` và `vault_versions` không tồn tại ở đó, nên usage cap và ngân sách hàng tháng của agent không được thực thi trên SQLite.
 
 ---
 
@@ -49,8 +51,6 @@ erDiagram
     agents ||--o{ kg_relations : "has"
     agents ||--o{ usage_snapshots : "measured in"
     agent_teams ||--o{ team_tasks : "has"
-    agent_teams ||--o{ team_messages : "has"
-    agent_teams ||--o{ team_workspace_files : "stores"
     memory_documents ||--o{ memory_chunks : "split into"
     cron_jobs ||--o{ cron_run_logs : "logs"
     traces ||--o{ spans : "contains"
@@ -61,8 +61,7 @@ erDiagram
     kg_entities ||--o{ kg_relations : "source of"
     team_tasks ||--o{ team_task_comments : "has"
     team_tasks ||--o{ team_task_events : "logs"
-    team_workspace_files ||--o{ team_workspace_file_versions : "versioned by"
-    team_workspace_files ||--o{ team_workspace_comments : "commented on"
+    team_tasks ||--o{ team_task_attachments : "has"
     agents ||--o| agent_heartbeats : "has"
     agent_heartbeats ||--o{ heartbeat_run_logs : "logs"
     agents ||--o{ agent_config_permissions : "has"
@@ -73,6 +72,8 @@ erDiagram
 
 ## Các bảng
 
+> **Phạm vi tenant:** migration 027 thêm cột `tenant_id UUID NOT NULL` (FK → `tenants`) vào các bảng được tạo trước đó, như `llm_providers`, `agents`, `sessions`, `skills`, `traces` và `usage_snapshots`. Danh sách cột của các bảng cũ này không liệt kê cột đó. `api_keys.tenant_id` có thể NULL, còn `builtin_tools`, `cron_run_logs`, `agent_heartbeats` và `heartbeat_run_logs` không có cột này.
+
 ### `llm_providers`
 
 LLM provider đã đăng ký. API key được mã hóa AES-256-GCM.
@@ -80,9 +81,9 @@ LLM provider đã đăng ký. API key được mã hóa AES-256-GCM.
 | Cột | Type | Constraint | Mô tả |
 |-----|------|------------|-------|
 | `id` | UUID | PK | UUID v7 |
-| `name` | VARCHAR(50) | UNIQUE NOT NULL | Identifier (ví dụ `openrouter`) |
+| `name` | VARCHAR(50) | NOT NULL, unique theo tenant | Identifier (ví dụ `openrouter`) |
 | `display_name` | VARCHAR(255) | | Tên hiển thị |
-| `provider_type` | VARCHAR(30) | NOT NULL DEFAULT `openai_compat` | `openai_compat` hoặc `anthropic` |
+| `provider_type` | VARCHAR(30) | NOT NULL DEFAULT `openai_compat` | `openai_compat`, `anthropic_native`, `gemini_native`, `chatgpt_oauth`, `claude_cli` và các loại khác |
 | `api_base` | TEXT | | Custom endpoint URL |
 | `api_key` | TEXT | | API key đã mã hóa |
 | `enabled` | BOOLEAN | NOT NULL DEFAULT true | |
@@ -99,7 +100,7 @@ Bản ghi agent core. Mỗi agent có context, tools, và model configuration ri
 | Cột | Type | Constraint | Mô tả |
 |-----|------|------------|-------|
 | `id` | UUID | PK | UUID v7 |
-| `agent_key` | VARCHAR(100) | UNIQUE NOT NULL | Slug identifier (ví dụ `researcher`) |
+| `agent_key` | VARCHAR(100) | NOT NULL, unique theo tenant trong số các agent chưa bị xóa | Slug identifier (ví dụ `researcher`) |
 | `display_name` | VARCHAR(255) | | Tên hiển thị trong UI |
 | `owner_id` | VARCHAR(255) | NOT NULL | User ID của người tạo |
 | `provider` | VARCHAR(50) | NOT NULL DEFAULT `openrouter` | LLM provider |
@@ -114,15 +115,22 @@ Bản ghi agent core. Mỗi agent có context, tools, và model configuration ri
 | `memory_config` | JSONB | | Cấu hình memory system |
 | `compaction_config` | JSONB | | Cấu hình session compaction |
 | `context_pruning` | JSONB | | Cấu hình context pruning |
-| `other_config` | JSONB | NOT NULL DEFAULT `{}` | Config misc (ví dụ `description` để summoning) |
+| `other_config` | JSONB | NOT NULL DEFAULT `{}` | Config misc không có cột riêng |
+| `emoji` | TEXT | NOT NULL DEFAULT `''` | Emoji của agent (migration 037) |
+| `agent_description` | TEXT | NOT NULL DEFAULT `''` | Mô tả dùng cho summoning (migration 037) |
+| `thinking_level` | TEXT | NOT NULL DEFAULT `''` | Mức thinking (migration 037) |
+| `max_tokens` | INT | NOT NULL DEFAULT 0 | Số output token tối đa; 0 = mặc định (migration 037) |
+| `self_evolve` / `skill_evolve` | BOOLEAN | NOT NULL DEFAULT false | Bật/tắt self-evolution (migration 037) |
+| `skill_nudge_interval` | INT | NOT NULL DEFAULT 0 | Khoảng cách giữa các lần nhắc skill evolution (migration 037) |
+| `reasoning_config`, `workspace_sharing`, `chatgpt_oauth_routing`, `shell_deny_groups`, `kg_dedup_config` | JSONB | NOT NULL DEFAULT `{}` | Cài đặt per-agent (migration 037) |
 | `is_default` | BOOLEAN | NOT NULL DEFAULT false | Đánh dấu là default agent |
 | `agent_type` | VARCHAR(20) | NOT NULL DEFAULT `open` | `open` hoặc `predefined` |
-| `status` | VARCHAR(20) | DEFAULT `active` | `active`, `inactive`, `summoning` |
+| `status` | VARCHAR(20) | DEFAULT `active` | `active`, `inactive`, `summoning`, `summon_failed` |
 | `frontmatter` | TEXT | | Tóm tắt chuyên môn ngắn cho delegation và UI |
 | `tsv` | tsvector | GENERATED ALWAYS | Full-text search vector (display_name + frontmatter) |
 | `embedding` | vector(1536) | | Semantic search embedding |
-| `budget_monthly_cents` | INTEGER | | Ngưỡng chi tiêu hàng tháng tính bằng USD cents; NULL = không giới hạn (migration 015). Migration 072 bridge mọi giá trị non-NULL thành một row `usage_cap_policies` với window `month` và `source = 'agent_budget_monthly_cents'` (1 cent = 10.000 micros). |
-| `model_fallback` | JSONB | NOT NULL DEFAULT `{}` | Mảng thứ tự các model fallback được thử khi primary model thất bại (migration 065) |
+| `budget_monthly_cents` | INTEGER | | Ngưỡng chi tiêu hàng tháng tính bằng USD cents; NULL hoặc 0 = không giới hạn (migration 015). Migration 072 bridge mọi giá trị dương thành một row `usage_cap_policies` với window `month` và `source = 'agent_budget_monthly_cents'` (1 cent = 10.000 micros). |
+| `model_fallback` | JSONB | NOT NULL DEFAULT `{}` | Cài đặt fallback: một object gồm `enabled`, `strategy` (`priority_order`), `candidates` (danh sách `{provider, model}` có thứ tự), và tùy chọn `max_attempts` / `cooldown_enabled` (migration 065) |
 | `created_at` | TIMESTAMPTZ | DEFAULT NOW() | |
 | `updated_at` | TIMESTAMPTZ | DEFAULT NOW() | |
 | `deleted_at` | TIMESTAMPTZ | | Soft delete timestamp |
@@ -219,7 +227,7 @@ Chat session. Một session mỗi kết hợp channel/user/agent.
 | Cột | Type | Mô tả |
 |-----|------|-------|
 | `id` | UUID PK | |
-| `session_key` | VARCHAR(500) UNIQUE | Composite key (ví dụ `telegram:123456789`) |
+| `session_key` | VARCHAR(500), unique theo tenant | Composite key (ví dụ `telegram:123456789`) |
 | `agent_id` | UUID FK → agents | |
 | `user_id` | VARCHAR(255) | |
 | `messages` | JSONB DEFAULT `[]` | Lịch sử tin nhắn đầy đủ |
@@ -298,12 +306,12 @@ Skill package được upload với BM25 + semantic search.
 |-----|------|-------|
 | `id` | UUID PK | |
 | `name` | VARCHAR(255) | Tên hiển thị |
-| `slug` | VARCHAR(255) UNIQUE | Identifier URL-safe |
+| `slug` | VARCHAR(255), unique theo tenant | Identifier URL-safe |
 | `description` | TEXT | Mô tả ngắn |
 | `owner_id` | VARCHAR(255) | User ID người tạo |
-| `visibility` | VARCHAR(10) DEFAULT `private` | `private` hoặc `public` |
+| `visibility` | VARCHAR(10) DEFAULT `private` | `private`, `internal` (được đặt khi skill được cấp cho agent hoặc user), hoặc `public` |
 | `version` | INT DEFAULT 1 | Version counter |
-| `status` | VARCHAR(20) DEFAULT `active` | `active` hoặc `archived` |
+| `status` | VARCHAR(20) DEFAULT `active` | `active`, `archived`, hoặc `deleted` |
 | `frontmatter` | JSONB | Skill metadata từ SKILL.md |
 | `file_path` | TEXT | Đường dẫn filesystem đến nội dung skill |
 | `file_size` | BIGINT | Kích thước file (bytes) |
@@ -379,7 +387,7 @@ Device pairing flow (channel user yêu cầu truy cập).
 | `metadata` | JSONB DEFAULT `{}` | Metadata pairing tùy ý (migration 011) |
 | `expires_at` | TIMESTAMPTZ | Thời hạn pairing; NULL = không hết hạn (migration 021) |
 
-**Unique:** `(sender_id, channel)`
+**Unique:** `(tenant_id, sender_id, channel)`
 
 > `pairing_requests` cũng nhận `metadata JSONB DEFAULT '{}'` trong migration 011.
 
@@ -399,7 +407,7 @@ LLM call tracing.
 | `session_key` | TEXT | |
 | `run_id` | TEXT | |
 | `parent_trace_id` | UUID | Cho delegation — liên kết với trace của parent run |
-| `status` | VARCHAR(20) | `running`, `ok`, `error` |
+| `status` | VARCHAR(20) | `running`, `completed`, `error`, `cancelled` |
 | `total_input_tokens` | INT | |
 | `total_output_tokens` | INT | |
 | `total_cost` | NUMERIC(12,6) | Chi phí ước tính |
@@ -410,7 +418,7 @@ LLM call tracing.
 
 **`spans`** — LLM call và tool invocation riêng lẻ trong trace:
 
-Cột chính: `trace_id`, `parent_span_id`, `span_type` (`llm`, `tool`, `agent`), `model`, `provider`, `input_tokens`, `output_tokens`, `total_cost`, `tool_name`, `finish_reason`.
+Cột chính: `trace_id`, `parent_span_id`, `span_type` (`llm_call`, `tool_call`, `agent`, `event`), `model`, `provider`, `input_tokens`, `output_tokens`, `total_cost`, `tool_name`, `finish_reason`.
 
 **Indexes:** Tối ưu cho agent+time, user+time, session, status=error. Partial index `idx_traces_quota` trên `(user_id, created_at DESC)` lọc `parent_trace_id IS NULL` để đếm quota. Cả `traces` và `spans` đều có `team_id UUID FK → agent_teams` (nullable, migration 019) với partial index. `traces` cũng có `idx_traces_start_root` trên `(start_time DESC) WHERE parent_trace_id IS NULL` và `spans` có `idx_spans_trace_type` trên `(trace_id, span_type)` (migration 016).
 
@@ -423,7 +431,7 @@ MCP (Model Context Protocol) tool provider bên ngoài.
 | Cột | Type | Mô tả |
 |-----|------|-------|
 | `id` | UUID PK | |
-| `name` | VARCHAR(255) UNIQUE | Tên server |
+| `name` | VARCHAR(255), unique theo tenant | Tên server |
 | `transport` | VARCHAR(50) | `stdio`, `sse`, `streamable-http` |
 | `command` | TEXT | Stdio: lệnh để spawn |
 | `args` | JSONB | Stdio: tham số |
@@ -443,22 +451,7 @@ MCP (Model Context Protocol) tool provider bên ngoài.
 
 ### `custom_tools`
 
-Dynamic shell-command-backed tool quản lý qua API.
-
-| Cột | Type | Mô tả |
-|-----|------|-------|
-| `id` | UUID PK | |
-| `name` | VARCHAR(100) | Tên tool |
-| `description` | TEXT | Hiển thị cho LLM |
-| `parameters` | JSONB | JSON Schema cho tham số tool |
-| `command` | TEXT | Shell command để thực thi |
-| `working_dir` | TEXT | Thư mục làm việc |
-| `timeout_seconds` | INT DEFAULT 60 | |
-| `env` | BYTEA | Biến môi trường đã mã hóa |
-| `agent_id` | UUID FK → agents (nullable) | Null = global tool |
-| `enabled` | BOOLEAN DEFAULT true | |
-
-**Unique:** tên global (khi `agent_id IS NULL`), `(name, agent_id)` mỗi agent.
+> **Đã xóa trong migration 027.**
 
 ---
 
@@ -469,7 +462,7 @@ Kết nối channel được quản lý bởi database (thay thế cài đặt c
 | Cột | Type | Mô tả |
 |-----|------|-------|
 | `id` | UUID PK | |
-| `name` | VARCHAR(100) UNIQUE | Tên instance |
+| `name` | VARCHAR(100), unique theo tenant | Tên instance |
 | `channel_type` | VARCHAR(50) | `telegram`, `discord`, `feishu`, `zalo_oa`, `zalo_personal`, `whatsapp` |
 | `agent_id` | UUID FK → agents | Agent được gắn |
 | `credentials` | BYTEA | Channel credentials đã mã hóa |
@@ -501,7 +494,7 @@ Phối hợp multi-agent.
 
 **`agent_teams`** — bản ghi team với lead agent.
 
-**`agent_team_members`** — many-to-many `(team_id, agent_id)` với role (`lead`, `member`).
+**`agent_team_members`** — many-to-many `(team_id, agent_id)` với role (`lead`, `member`, `reviewer`).
 
 **`team_tasks`** — task list chia sẻ:
 
@@ -509,14 +502,14 @@ Phối hợp multi-agent.
 |-----|------|-------|
 | `subject` | VARCHAR(500) | Tiêu đề task |
 | `description` | TEXT | Mô tả task đầy đủ |
-| `status` | VARCHAR(20) DEFAULT `pending` | `pending`, `in_progress`, `completed`, `cancelled` |
+| `status` | VARCHAR(20) DEFAULT `pending` | `pending`, `in_progress`, `in_review`, `blocked`, `completed`, `failed`, `cancelled`, `stale` |
 | `owner_agent_id` | UUID | Agent đã claim task |
 | `blocked_by` | UUID[] DEFAULT `{}` | Task ID mà task này đang bị block bởi |
 | `priority` | INT DEFAULT 0 | Cao hơn = ưu tiên cao hơn |
 | `result` | TEXT | Output của task |
 | `task_type` | VARCHAR(30) DEFAULT `general` | Danh mục task (migration 018) |
-| `task_number` | INT DEFAULT 0 | Số thứ tự mỗi team (migration 018) |
-| `identifier` | VARCHAR(20) | ID dễ đọc ví dụ `TSK-1` (migration 018) |
+| `task_number` | INT DEFAULT 0 | Số thứ tự theo team và chat (migration 018) |
+| `identifier` | VARCHAR(20) | ID dễ đọc ví dụ `T-001-ab12` (migration 018) |
 | `created_by_agent_id` | UUID FK → agents | Agent tạo task (migration 018) |
 | `assignee_user_id` | VARCHAR(255) | User được gán (migration 018) |
 | `parent_id` | UUID FK → team_tasks | Task cha cho subtask (migration 018) |
@@ -535,7 +528,7 @@ Phối hợp multi-agent.
 
 **Indexes:** `parent_id` (partial), `(team_id, channel, chat_id)`, `(team_id, task_type)`, `lock_expires_at` (partial in_progress), `(team_id, identifier)` (unique partial), `followup_at` (partial in_progress), `blocked_by` (GIN), `(team_id, owner_agent_id, status)`
 
-**`team_messages`** — mailbox peer-to-peer giữa các agent trong team. Nhận `confidence_score FLOAT` trong migration 021.
+**`team_messages`** — đã xóa trong migration 024.
 
 ---
 
@@ -561,8 +554,11 @@ Key-value store mã hóa cho secrets ghi đè giá trị `config.json` (quản l
 
 | Cột | Type | Mô tả |
 |-----|------|-------|
-| `key` | VARCHAR(100) PK | Tên secret key |
+| `key` | VARCHAR(100) | Tên secret key |
 | `value` | BYTEA | Giá trị mã hóa AES-256-GCM |
+| `tenant_id` | UUID FK → tenants | Tenant sở hữu |
+
+**PK:** `(key, tenant_id)`
 
 ---
 
@@ -655,7 +651,7 @@ Danh bạ liên lạc thống nhất toàn cục được thu thập tự độn
 | `display_name` | VARCHAR(255) | | Tên hiển thị đã resolve |
 | `username` | VARCHAR(255) | | Username/handle platform |
 | `avatar_url` | TEXT | | URL ảnh đại diện |
-| `peer_kind` | VARCHAR(20) | | ví dụ `user`, `bot`, `group` |
+| `peer_kind` | VARCHAR(20) | | `direct` hoặc `group` |
 | `metadata` | JSONB | DEFAULT `{}` | Dữ liệu bổ sung theo platform |
 | `thread_id` | VARCHAR(100) | | Định danh thread/topic trong chat (migration 035) |
 | `thread_type` | VARCHAR(20) | | Phân loại loại thread (migration 035) |
@@ -719,7 +715,7 @@ Metrics tổng hợp theo giờ mỗi kết hợp agent/provider/model/channel. 
 | `kg_relations` | INT DEFAULT 0 | Số KG relation tại thời điểm |
 | `created_at` | TIMESTAMPTZ | |
 
-**Unique:** `(bucket_hour, COALESCE(agent_id, '00000000...'), provider, model, channel)` — cho phép upsert an toàn.
+**Unique:** `(bucket_hour, COALESCE(agent_id, '00000000...'), provider, model, channel, tenant_id)` — cho phép upsert an toàn.
 
 **Indexes:** `bucket_hour DESC`, `(agent_id, bucket_hour DESC)`, `(provider, bucket_hour DESC)` (partial non-empty), `(channel, bucket_hour DESC)` (partial non-empty)
 
@@ -727,63 +723,46 @@ Metrics tổng hợp theo giờ mỗi kết hợp agent/provider/model/channel. 
 
 ### `team_workspace_files`
 
-Lưu trữ file chia sẻ theo phạm vi `(team_id, chat_id)`. Hỗ trợ pinning, tagging, và soft-archiving. (migration 018)
-
-| Cột | Type | Constraint | Mô tả |
-|-----|------|------------|-------|
-| `id` | UUID | PK | UUID v7 |
-| `team_id` | UUID FK → agent_teams | NOT NULL | Team sở hữu |
-| `channel` | VARCHAR(50) DEFAULT `''` | | Context channel |
-| `chat_id` | VARCHAR(255) DEFAULT `''` | | User/chat ID do hệ thống tạo |
-| `file_name` | VARCHAR(255) | NOT NULL | Tên file hiển thị |
-| `mime_type` | VARCHAR(100) | | MIME type |
-| `file_path` | TEXT | NOT NULL | Đường dẫn lưu trữ |
-| `size_bytes` | BIGINT DEFAULT 0 | | Kích thước file |
-| `uploaded_by` | UUID FK → agents | NOT NULL | Agent đã upload |
-| `task_id` | UUID FK → team_tasks (nullable) | | Task liên kết |
-| `pinned` | BOOLEAN DEFAULT false | | Ghim vào workspace |
-| `tags` | TEXT[] DEFAULT `{}` | | Tag có thể tìm kiếm |
-| `metadata` | JSONB | | Metadata bổ sung |
-| `archived_at` | TIMESTAMPTZ | | Soft delete timestamp |
-| `created_at` / `updated_at` | TIMESTAMPTZ | | |
-
-**Unique:** `(team_id, chat_id, file_name)`
-
-**Indexes:** `(team_id, chat_id)`, `uploaded_by`, `task_id` (partial), `archived_at` (partial), `(team_id, pinned)` (partial true), `tags` (GIN)
+> **Đã xóa trong migration 024.** File giờ được đính kèm vào task qua [`team_task_attachments`](#team_task_attachments).
 
 ---
 
 ### `team_workspace_file_versions`
 
-Lịch sử version cho workspace file. Mỗi lần upload version mới tạo một row. (migration 018)
-
-| Cột | Type | Constraint | Mô tả |
-|-----|------|------------|-------|
-| `id` | UUID | PK | UUID v7 |
-| `file_id` | UUID FK → team_workspace_files | NOT NULL | File cha |
-| `version` | INT | NOT NULL | Số version |
-| `file_path` | TEXT | NOT NULL | Đường dẫn lưu trữ cho version này |
-| `size_bytes` | BIGINT DEFAULT 0 | | |
-| `uploaded_by` | UUID FK → agents | NOT NULL | |
-| `created_at` | TIMESTAMPTZ | NOT NULL | |
-
-**Unique:** `(file_id, version)`
+> **Đã xóa trong migration 024.**
 
 ---
 
 ### `team_workspace_comments`
 
-Annotation trên workspace file. (migration 018)
+> **Đã xóa trong migration 024.**
+
+---
+
+### `team_task_attachments`
+
+File đính kèm vào team task, tham chiếu theo path. (migration 024; `tenant_id` thêm ở migration 027, `custom_scope` thêm ở migration 043, `base_name` thêm ở migration 048)
 
 | Cột | Type | Constraint | Mô tả |
 |-----|------|------------|-------|
 | `id` | UUID | PK | UUID v7 |
-| `file_id` | UUID FK → team_workspace_files | NOT NULL | File được comment |
-| `agent_id` | UUID FK → agents | NOT NULL | Agent đang comment |
-| `content` | TEXT | NOT NULL | Nội dung comment |
-| `created_at` | TIMESTAMPTZ | NOT NULL | |
+| `task_id` | UUID FK → team_tasks | NOT NULL ON DELETE CASCADE | Task cha |
+| `team_id` | UUID FK → agent_teams | NOT NULL ON DELETE CASCADE | Team sở hữu |
+| `chat_id` | VARCHAR(255) | NOT NULL DEFAULT `''` | Phạm vi chat |
+| `path` | TEXT | NOT NULL | Đường dẫn file |
+| `file_size` | BIGINT | NOT NULL DEFAULT 0 | Kích thước file (bytes) |
+| `mime_type` | VARCHAR(100) | DEFAULT `''` | MIME type |
+| `created_by_agent_id` | UUID FK → agents (nullable) | | Agent đã đính kèm file |
+| `created_by_sender_id` | VARCHAR(255) | DEFAULT `''` | Channel user đã đính kèm file |
+| `metadata` | JSONB | NOT NULL DEFAULT `{}` | Metadata bổ sung |
+| `base_name` | TEXT GENERATED ALWAYS | | Tên file viết thường lấy từ `path` |
+| `custom_scope` | VARCHAR(255) | | Dành cho mở rộng sau này |
+| `tenant_id` | UUID FK → tenants | NOT NULL | Tenant sở hữu |
+| `created_at` | TIMESTAMPTZ | NOT NULL DEFAULT NOW() | |
 
-**Index:** `file_id`
+**Unique:** `(task_id, path)`
+
+**Indexes:** `task_id`, `team_id`, `tenant_id`, `(tenant_id, base_name)`
 
 ---
 
@@ -836,7 +815,7 @@ Cấu hình credential injection cho Exec tool (Direct Exec Mode). Admin map tê
 | `description` | TEXT | NOT NULL DEFAULT `''` | Mô tả dành cho admin |
 | `encrypted_env` | BYTEA | NOT NULL | JSON env map mã hóa AES-256-GCM |
 | `deny_args` | JSONB DEFAULT `[]` | | Regex pattern của argument prefix bị cấm |
-| `deny_verbose` | JSONB DEFAULT `[]` | | Verbose flag pattern cần loại bỏ |
+| `deny_verbose` | JSONB DEFAULT `[]` | | Pattern verbose flag; lệnh dùng một trong các flag này sẽ bị từ chối |
 | `timeout_seconds` | INT DEFAULT 30 | | Timeout process |
 | `tips` | TEXT DEFAULT `''` | | Gợi ý inject vào context TOOLS.md |
 | `is_global` | BOOLEAN | NOT NULL DEFAULT true | Nếu true, tất cả agent đều dùng được; nếu false, chỉ agent có grant mới truy cập được |
@@ -918,7 +897,7 @@ Log thực thi mỗi lần chạy heartbeat. (migration 022)
 | `id` | UUID | PK | UUID v7 |
 | `heartbeat_id` | UUID FK → agent_heartbeats | NOT NULL ON DELETE CASCADE | Heartbeat config cha |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | Agent sở hữu |
-| `status` | VARCHAR(20) | NOT NULL | `ok`, `error`, `skipped` |
+| `status` | VARCHAR(20) | NOT NULL | `ok`, `error`, `skipped`, `suppressed` |
 | `summary` | TEXT | | Tóm tắt ngắn lần chạy |
 | `error` | TEXT | | Thông báo lỗi nếu thất bại |
 | `duration_ms` | INT | | Thời gian chạy (millisecond) |
@@ -1021,26 +1000,26 @@ Kho key-value tập trung cho cấu hình hệ thống theo tenant. Fallback v�
 | 43 | Thêm `team_id` và `custom_scope` vào `vault_documents`; thay unique constraint cũ bằng constraint hỗ trợ team; thêm trigger `trg_vault_docs_team_null_scope`; thêm `custom_scope` vào 9 bảng khác |
 | 44 | Seed file context `AGENTS_CORE.md` và `AGENTS_TASK.md` cho tất cả agent hiện có; xóa `AGENTS_MINIMAL.md` |
 | 45 | Thêm `recall_count`, `recall_score`, `last_recalled_at` vào `episodic_summaries`; partial index `idx_episodic_recall_unpromoted` cho dreaming worker |
-| 46 | Cho phép `vault_documents.agent_id` là NULL cho file team-scoped và tenant-shared; FK chuyển từ CASCADE sang SET NULL; thay unique index; thêm trigger và partial index |
+| 46 | Cho phép `vault_documents.agent_id` là NULL cho file team-scoped và tenant-shared; FK chuyển từ CASCADE sang SET NULL; thay unique index; thêm trigger `trg_vault_docs_agent_null_scope` và partial index `idx_vault_docs_agent_scope` |
 | 47 | Thêm unique constraint `uq_cron_jobs_agent_tenant_name` trên `cron_jobs(agent_id, tenant_id, name)` sau khi xóa trùng lặp; thêm cột generated `path_basename` và index `idx_vault_docs_basename` vào `vault_documents` |
-| 48 | `vault_media_linking` — thêm cột generated `base_name` vào `team_task_attachments`; thêm `metadata JSONB NOT NULL DEFAULT '{}'` vào `vault_links`; sửa CASCADE FK constraints |
-| 49 | `vault_path_prefix_index` — thêm concurrent index `idx_vault_docs_path_prefix` trên `vault_documents(path text_pattern_ops)` cho truy vấn `LIKE 'prefix%'` nhanh |
+| 48 | `vault_media_linking` — thêm cột generated `base_name` `lower(regexp_replace(path, '.+/', ''))` vào `team_task_attachments`; thêm `metadata JSONB NOT NULL DEFAULT '{}'` vào `vault_links`; sửa CASCADE FK constraints |
+| 49 | `vault_path_prefix_index` — thêm concurrent index `idx_vault_docs_path_prefix` trên `vault_documents(tenant_id, path text_pattern_ops)` cho truy vấn `LIKE 'prefix%'` nhanh |
 | 50 | Seed row `stt` vào `builtin_tools` (Speech-to-Text qua ElevenLabs Scribe hoặc proxy); `ON CONFLICT DO NOTHING` giữ nguyên cài đặt do người dùng tùy chỉnh |
-| 51 | Backfill `mode: "cache-ttl"` vào `agents.context_pruning` cho các agent đã có config context_pruning tùy chỉnh nhưng thiếu trường `mode`; **không thay đổi mặc định toàn cục** — pruning vẫn là opt-in |
+| 51 | Backfill `mode: "cache-ttl"` vào `agents.context_pruning` cho các agent đã có config context_pruning tùy chỉnh nhưng thiếu trường `mode`; **không thay đổi mặc định toàn cục**. Pruning được bật mặc định khi runtime; đặt `mode: "off"` để tắt |
 | 52 | Hệ thống agent hooks — tạo ba bảng `agent_hooks`, `hook_executions` và `tenant_hook_budget` |
 | 53 | Mở rộng `agent_hooks`: nới lỏng CHECK `handler_type` để thêm `'script'`; mở rộng CHECK `source` để thêm `'builtin'`; xóa unique index theo scope (script thường cần nhiều hook trên cùng một event) |
 | 54 | Thêm cột `name VARCHAR(255)` vào `agent_hooks`; tạo bảng junction N:M `agent_hook_agents`; chuyển FK `agent_id` hiện có sang bảng junction; đổi tên `agent_hooks` → `hooks` và `agent_hook_agents` → `hook_agents`; xóa cột `agent_id` cũ khỏi `hooks` |
 | 55 | Thêm CHECK constraint `vault_documents_scope_consistency` (NOT VALID) trên `vault_documents` để đảm bảo tính nhất quán scope/agent_id/team_id: `personal` yêu cầu `agent_id NOT NULL`, `team` yêu cầu `team_id NOT NULL`, `shared` yêu cầu cả hai NULL, `custom` không ràng buộc |
-| 56 | `vault_chat_id` — thêm cột `chat_id TEXT NULL` vào `vault_documents` và index `(tenant_id, chat_id, agent_id)` cho chat-scoped vault isolation. Migration #56 follow-up (v3.11.2): drop scope-consistency check trước backfill UPDATEs để tránh lỗi constraint trên data cũ |
+| 56 | `vault_chat_id` — thêm cột `chat_id TEXT NULL` vào `vault_documents` và index `idx_vault_docs_team_chat` trên `(team_id, chat_id) WHERE team_id IS NOT NULL` cho chat-scoped vault isolation. Migration #56 follow-up (v3.11.2): drop scope-consistency check trước backfill UPDATEs để tránh lỗi constraint trên data cũ |
 | 57 | `heartbeat_provider_fk_set_null` (PG) — dọn sạch orphan phòng thủ, drop FK hiện có bằng tra tên constraint, thêm lại dưới tên `agent_heartbeats_provider_id_fkey` với `ON DELETE SET NULL`. Khóa `ACCESS EXCLUSIVE` ngắn trên `agent_heartbeats` trong ALTER (dưới một giây với bảng nhỏ). SQLite: schema v25 → v26, rebuild toàn bộ bảng `agent_heartbeats` với FK clause mới; `INSERT … SELECT` tường minh 25 cột giữ nguyên dữ liệu hiện có; `idx_heartbeats_due` được tạo lại. |
 | 58 | `agent_grants_env_override` — thêm cột `encrypted_env BYTEA` vào `secure_cli_agent_grants`; NULL nghĩa là kế thừa env cấp binary. Theo pattern AES-256-GCM của `secure_cli_user_credentials.encrypted_env`. |
-| 59 | `webhooks` — tạo bảng `webhooks` (registry webhook HTTP outbound) và `webhook_calls` (log audit delivery với retry state). Scoped theo tenant. `webhooks.secret_hash` unique toàn cục khi chưa bị revoke. `webhook_calls.status` CHECK: `queued`, `running`, `done`, `failed`, `dead`. |
+| 59 | `webhooks` — tạo bảng `webhooks` (registry các webhook inbound mà caller bên ngoài sử dụng) và `webhook_calls` (log audit delivery với retry state). Scoped theo tenant. `webhooks.secret_hash` unique toàn cục khi chưa bị revoke. `webhook_calls.status` CHECK: `queued`, `running`, `done`, `failed`, `dead`. |
 | 60 | `webhook_calls_lease_token` — thêm cột `lease_token TEXT` vào `webhook_calls` cho CAS optimistic-concurrency khi worker claim/update; `ReclaimStale` đặt về NULL để CAS in-flight thất bại ở lần thử tiếp theo. |
 | 61 | `webhooks_encrypted_secret` — thêm cột `encrypted_secret TEXT NOT NULL DEFAULT ''` vào `webhooks`; lưu raw secret được mã hóa AES-256-GCM qua `GOCLAW_ENCRYPTION_KEY`. HMAC signing dùng secret đã giải mã, không phải `secret_hash`. Webhook hiện có nhận chuỗi rỗng và cần rotation. |
 | 62 | `workstations` — tạo bảng `workstations` (SSH/Docker remote exec target với `metadata` và `default_env` được mã hóa) và `agent_workstation_links` (junction N:M agent↔workstation có cờ `is_default`). |
 | 63 | `workstation_permissions` — tạo bảng allowlist `workstation_permissions`; mặc định từ chối theo argv[0] binary name; được seed trong transaction `WorkstationStore.Create`. Partial index trên entry đã bật. |
 | 64 | `workstation_activity` — tạo log audit `workstation_activity` cho exec event (`exec`/`deny`); lưu preview lệnh rút gọn + SHA-256 hash; append-only, được dọn hàng đêm qua `Prune(before)`. |
-| 65 | `agent_model_fallback` — thêm cột `model_fallback JSONB NOT NULL DEFAULT '{}'` vào `agents`; mảng thứ tự model fallback được thử khi primary model thất bại. |
+| 65 | `agent_model_fallback` — thêm cột `model_fallback JSONB NOT NULL DEFAULT '{}'` vào `agents`; cài đặt fallback với danh sách ứng viên provider/model có thứ tự được thử khi primary model thất bại. |
 | 66 | `skill_agent_manage_grants` — thêm cột `can_manage BOOLEAN NOT NULL DEFAULT FALSE` vào `skill_agent_grants`; cấp quyền cho agent quản lý (publish, update, delete) skill trong phạm vi tenant. |
 | 67 | `skill_agent_grants_scope_cleanup` — migration chỉ thao tác data; xóa các row `skill_agent_grants` có `tenant_id` không khớp với tenant của agent hoặc skill, đảm bảo tenant-scope isolation trên skill grants. Không thay đổi schema. |
 | 68 | `bitrix_portals` — registry portal Bitrix24 với credential OAuth được mã hóa, seed trước luồng cài đặt. |
@@ -1115,7 +1094,7 @@ Grant truy cập per-agent cho secure CLI binary. Tách biệt "agent nào đư�
 | `binary_id` | UUID FK → secure_cli_binaries | NOT NULL ON DELETE CASCADE | Binary config cha |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | Agent được cấp quyền truy cập |
 | `deny_args` | JSONB | NULL = dùng mặc định của binary | Override pattern argument bị cấm cho agent này |
-| `deny_verbose` | JSONB | NULL = dùng mặc định của binary | Override loại bỏ verbose flag cho agent này |
+| `deny_verbose` | JSONB | NULL = dùng mặc định của binary | Override per-agent cho các pattern verbose flag khiến lệnh bị từ chối |
 | `timeout_seconds` | INTEGER | NULL = dùng mặc định của binary | Override timeout process cho agent này |
 | `tips` | TEXT | NULL = dùng mặc định của binary | Override gợi ý inject vào TOOLS.md cho agent này |
 | `enabled` | BOOLEAN | NOT NULL DEFAULT true | Grant có đang hoạt động không |
@@ -1185,11 +1164,11 @@ Self-evolution Giai đoạn 2: đề xuất thay đổi hành vi từ metric, ch
 | `id` | UUID | PK DEFAULT gen_random_uuid() | |
 | `tenant_id` | UUID FK → tenants | NOT NULL | |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | |
-| `suggestion_type` | TEXT | NOT NULL | Loại đề xuất |
+| `suggestion_type` | TEXT | NOT NULL | `threshold`, `tool_order`, hoặc `skill_add` |
 | `suggestion` | TEXT | NOT NULL | Thay đổi được đề xuất |
 | `rationale` | TEXT | NOT NULL | Lý do đề xuất |
 | `parameters` | JSONB | | Tham số có cấu trúc |
-| `status` | TEXT | NOT NULL DEFAULT `pending` | `pending`, `approved`, `rejected` |
+| `status` | TEXT | NOT NULL DEFAULT `pending` | `pending`, `approved`, `rejected`, `applied`, `rolled_back` |
 | `reviewed_by` | TEXT | | ID người review |
 | `reviewed_at` | TIMESTAMPTZ | | Thời điểm review |
 | `created_at` | TIMESTAMPTZ | NOT NULL DEFAULT NOW() | |
@@ -1214,7 +1193,7 @@ Registry tài liệu Knowledge Vault. Filesystem chứa nội dung; DB chứa pa
 | `scope` | TEXT | NOT NULL DEFAULT `personal` | `personal`, `team`, hoặc tùy chỉnh |
 | `path` | TEXT | NOT NULL | Đường dẫn logic trong vault |
 | `title` | TEXT | NOT NULL DEFAULT `''` | Tiêu đề tài liệu |
-| `doc_type` | TEXT | NOT NULL DEFAULT `note` | Loại tài liệu |
+| `doc_type` | TEXT | NOT NULL DEFAULT `note` | `context`, `memory`, `note`, `skill`, `episodic`, `media`, hoặc `document` |
 | `content_hash` | TEXT | NOT NULL DEFAULT `''` | SHA-256 nội dung file |
 | `embedding` | vector(1536) | | Embedding ngữ nghĩa |
 | `summary` | TEXT | NOT NULL DEFAULT `''` | Tóm tắt do LLM tạo (migration 042) |
@@ -1227,9 +1206,11 @@ Registry tài liệu Knowledge Vault. Filesystem chứa nội dung; DB chứa pa
 
 **Unique:** `(agent_id, COALESCE(team_id, '00000000-0000-0000-0000-000000000000'), scope, path)` (migration 043 thay unique cũ)
 
-**Index:** `tenant_id`, `(agent_id, scope)`, `(agent_id, doc_type)`, `content_hash`, HNSW cosine trên `embedding`, GIN trên `tsv`, `team_id` (partial non-null), `idx_vault_docs_path_prefix` trên `(path text_pattern_ops)` (migration 049), `(tenant_id, chat_id, agent_id)` (migration 056)
+**Index:** `tenant_id`, `(agent_id, scope)`, `(agent_id, doc_type)`, `content_hash`, HNSW cosine trên `embedding` (m=16, ef=64), GIN trên `tsv`, `team_id` (partial non-null), `idx_vault_docs_agent_scope` trên `(agent_id, scope) WHERE agent_id IS NOT NULL` (migration 046), `idx_vault_docs_basename` trên `(tenant_id, path_basename)` (migration 047), `idx_vault_docs_path_prefix` trên `(tenant_id, path text_pattern_ops)` (migration 049 — truy vấn `LIKE 'prefix%'` nhanh), `idx_vault_docs_team_chat` trên `(team_id, chat_id) WHERE team_id IS NOT NULL` (migration 056)
 
-> **Trigger:** `trg_vault_docs_team_null_scope` — khi `team_id` bị set NULL (team bị xóa), `scope` tự động reset về `'personal'`.
+> **Trigger:**
+> - `trg_vault_docs_team_null_scope` — khi `team_id` bị set NULL (team bị xóa), `scope` tự động reset về `'personal'`.
+> - `trg_vault_docs_agent_null_scope` — khi `agent_id` bị set NULL (agent bị xóa) và không có team nào được đặt, `scope` được reset về `'shared'` (migration 046).
 
 > **Constraint (migration 055):** `vault_documents_scope_consistency` CHECK (NOT VALID) đảm bảo tính nhất quán scope/ownership:
 > ```sql
@@ -1303,7 +1284,7 @@ Lưu vòng đời subagent task để theo dõi audit trail, phân bổ chi phí
 | `output_tokens` | BIGINT | NOT NULL DEFAULT 0 | Số output token |
 | `origin_channel` | VARCHAR(50) | | Channel kích hoạt root task |
 | `origin_chat_id` | VARCHAR(255) | | Chat ID của tin nhắn gốc |
-| `origin_peer_kind` | VARCHAR(20) | | Loại peer (`user`, `group`, v.v.) |
+| `origin_peer_kind` | VARCHAR(20) | | Loại peer (`direct` hoặc `group`) |
 | `origin_user_id` | VARCHAR(255) | | User đã kích hoạt root task |
 | `spawned_by` | UUID | | ID của row `subagent_tasks` cha (tự tham chiếu) |
 | `completed_at` | TIMESTAMPTZ | | Thời điểm task kết thúc |
@@ -1331,11 +1312,9 @@ Lưu vòng đời subagent task để theo dõi audit trail, phân bổ chi phí
 | `id` | UUID | PK DEFAULT gen_random_uuid() | |
 | `tenant_id` | UUID | NOT NULL DEFAULT MasterTenantID | Tenant sở hữu; master UUID cho hook scope global |
 | `scope` | VARCHAR(8) | NOT NULL CHECK (`global`, `tenant`, `agent`) | Phạm vi hook |
-| `event` | VARCHAR(32) | NOT NULL | Tên event (ví dụ `before_tool`, `after_tool`) |
+| `event` | VARCHAR(32) | NOT NULL | `session_start`, `user_prompt_submit`, `pre_tool_use`, `post_tool_use`, `stop`, `subagent_start`, hoặc `subagent_stop` |
 | `handler_type` | VARCHAR(16) | NOT NULL CHECK (`command`, `http`, `prompt`, `script`) | Loại handler (migration 053 thêm `script`) |
-| `config` | JSONB | NOT NULL DEFAULT `{}` | Tùy chọn theo handler (command path, HTTP URL, prompt template) |
-| `script` | TEXT | | Nguồn script inline cho handler type `script` (migration 053) |
-| `builtin` | TEXT | | Định danh handler builtin cho hook có `source = 'builtin'` (migration 053) |
+| `config` | JSONB | NOT NULL DEFAULT `{}` | Tùy chọn theo handler (command path, HTTP URL, prompt template, nguồn script) |
 | `name` | VARCHAR(255) | | Nhãn hiển thị cho người dùng (migration 054) |
 | `matcher` | VARCHAR(256) | | Regex tùy chọn áp dụng lên `tool_name` trước khi hook kích hoạt |
 | `if_expr` | TEXT | | Biểu thức CEL tùy chọn đánh giá trên `tool_input` |
@@ -1414,7 +1393,7 @@ Ngân sách token/chi phí prompt-handler theo tenant mỗi tháng. Mỗi tenant
 
 ### `webhooks`
 
-Registry webhook HTTP outbound. Mỗi webhook định nghĩa một endpoint mà GoClaw gọi khi agent tạo ra LLM response hoặc channel message. Secret được mã hóa AES-256-GCM qua `GOCLAW_ENCRYPTION_KEY`. (migration 059, 061)
+Registry webhook inbound. Caller bên ngoài xác thực bằng secret hoặc chữ ký HMAC của webhook để gọi `POST /v1/webhooks/llm` (chạy agent) hoặc `POST /v1/webhooks/message` (gửi tin nhắn channel). Chỉ có callback tùy chọn của lời gọi async là đi ra từ GoClaw. Secret được mã hóa AES-256-GCM qua `GOCLAW_ENCRYPTION_KEY`. (migration 059, 061)
 
 | Cột | Type | Ràng buộc | Mô tả |
 |-----|------|-----------|-------|
@@ -1422,7 +1401,7 @@ Registry webhook HTTP outbound. Mỗi webhook định nghĩa một endpoint mà 
 | `tenant_id` | UUID | NOT NULL | Tenant sở hữu; mọi truy vấn đều lọc theo tenant |
 | `agent_id` | UUID FK → agents | ON DELETE SET NULL | Agent gắn kết; NULL = webhook cho toàn tenant |
 | `name` | TEXT | NOT NULL | Nhãn dễ đọc |
-| `kind` | TEXT | NOT NULL CHECK (`llm`, `message`) | Loại trigger |
+| `kind` | TEXT | NOT NULL CHECK (`llm`, `message`) | Endpoint mà webhook được phép gọi |
 | `secret_prefix` | TEXT | | Vài ký tự đầu của raw secret để hiển thị |
 | `secret_hash` | TEXT | NOT NULL | SHA-256 hex của raw secret; dùng để tra cứu bearer token |
 | `encrypted_secret` | TEXT | NOT NULL DEFAULT `''` | Raw secret được mã hóa AES-256-GCM qua `GOCLAW_ENCRYPTION_KEY`; dùng cho HMAC signing (migration 061) |
@@ -1473,7 +1452,7 @@ Log delivery cho các lần gọi webhook với retry state và optimistic-concu
 
 ### `workstations`
 
-SSH hoặc Docker remote execution target. Mỗi workstation định nghĩa một kết nối backend; agent dùng qua tool `workstation_exec`. Credential được lưu mã hóa. (migration 062)
+SSH remote execution target. Schema cũng chấp nhận row `docker`, nhưng chưa có Docker backend nào khả dụng, nên lệnh chạy trên đó sẽ thất bại. Mỗi workstation định nghĩa một kết nối backend; agent dùng qua tool `workstation_exec`. Credential được lưu mã hóa. (migration 062)
 
 | Cột | Type | Ràng buộc | Mô tả |
 |-----|------|-----------|-------|
@@ -1624,7 +1603,7 @@ Override giá theo tenant, theo provider, áp lên trên catalog. (migration 070
 
 ### `usage_cap_policies`
 
-Quy tắc cap token/chi phí được đánh giá theo tenant, tùy chọn scope theo agent, provider, kiểu provider hoặc model, trên một window thời gian cuộn. (migration 071; cột `source` thêm ở migration 072)
+Quy tắc cap token/chi phí được đánh giá theo tenant, tùy chọn scope theo agent, provider, kiểu provider hoặc model, trên một window thời gian cố định căn theo lịch UTC (giờ, ngày, tuần tính từ thứ Hai, hoặc tháng). (migration 071; cột `source` thêm ở migration 072)
 
 | Cột | Kiểu | Ràng buộc | Mô tả |
 |--------|------|-------------|-------------|
@@ -1688,7 +1667,7 @@ Reservation in-flight giữ capacity trước khi request hoàn tất, sau đó 
 
 ### `usage_cap_events`
 
-Audit log các quyết định cap (allow/deny) và lý do. (migration 071)
+Audit log các lần gọi bị chặn và các lần gọi được bỏ qua vì provider được miễn, kèm lý do. Các lần gọi được cho phép không được ghi ở đây. (migration 071)
 
 | Cột | Kiểu | Ràng buộc | Mô tả |
 |--------|------|-------------|-------------|
@@ -1696,7 +1675,7 @@ Audit log các quyết định cap (allow/deny) và lý do. (migration 071)
 | `tenant_id` | UUID FK → tenants | NOT NULL ON DELETE CASCADE | Tenant sở hữu |
 | `policy_id` | UUID FK → usage_cap_policies | NULL ON DELETE SET NULL | Policy tạo ra quyết định |
 | `reservation_key` | TEXT | | Reservation liên quan, nếu có |
-| `decision` | TEXT | NOT NULL | Kết quả quyết định |
+| `decision` | TEXT | NOT NULL | `block` hoặc `skip` |
 | `reason` | TEXT | | Lý do dạng người đọc được |
 | `estimated_tokens` / `estimated_cost_micros` | BIGINT | NOT NULL DEFAULT 0 | Ước tính trước khi chạy |
 | `actual_tokens` / `actual_cost_micros` | BIGINT | NOT NULL DEFAULT 0 | Actual cuối cùng |

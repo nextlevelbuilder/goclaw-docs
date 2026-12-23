@@ -13,7 +13,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";  -- UUID v7 生成
 CREATE EXTENSION IF NOT EXISTS "vector";    -- pgvector 用于 embedding
 ```
 
-自定义 `uuid_generate_v7()` 函数提供时序有序的 UUID。所有主键默认使用此函数。
+自定义 `uuid_generate_v7()` 函数提供时序有序的 UUID，大多数主键默认使用此函数。部分表改为默认使用 `gen_random_uuid()`（例如 `episodic_summaries`、`vault_*`、`hooks`、`webhooks`、`usage_cap_*`、`usage_pricing_*`、`browser_cookies`），还有少数表没有默认值，因为 ID 由 gateway 设置（例如 `api_keys`、`tenants`、`workstations`、`usage_events`）。
 
 Schema 版本由 `golang-migrate` 跟踪。运行 `goclaw migrate up` 或 `goclaw upgrade` 以应用所有迁移。当前 schema 版本：**80**。
 
@@ -25,6 +25,8 @@ SQLite（桌面版）不支持 `pgvector`。以下功能**仅在 PostgreSQL 上�
 - `episodic_summaries` 向量搜索（`embedding` 上的 HNSW 索引）
 - `vault_documents` 语义自动链接（向量相似度）
 - `kg_entities` 语义搜索（`embedding` 上的 HNSW 索引）
+
+在 SQLite 上，这些表存在，但没有向量列和 `tsvector` 列，关键词搜索使用 `LIKE` 匹配而非全文搜索。`usage_pricing_*`、`usage_cap_*` 和 `vault_versions` 表在 SQLite 上不存在，因此用量上限和 agent 月度预算不会在 SQLite 上执行。
 
 ---
 
@@ -49,8 +51,6 @@ erDiagram
     agents ||--o{ kg_relations : "has"
     agents ||--o{ usage_snapshots : "measured in"
     agent_teams ||--o{ team_tasks : "has"
-    agent_teams ||--o{ team_messages : "has"
-    agent_teams ||--o{ team_workspace_files : "stores"
     memory_documents ||--o{ memory_chunks : "split into"
     cron_jobs ||--o{ cron_run_logs : "logs"
     traces ||--o{ spans : "contains"
@@ -61,8 +61,7 @@ erDiagram
     kg_entities ||--o{ kg_relations : "source of"
     team_tasks ||--o{ team_task_comments : "has"
     team_tasks ||--o{ team_task_events : "logs"
-    team_workspace_files ||--o{ team_workspace_file_versions : "versioned by"
-    team_workspace_files ||--o{ team_workspace_comments : "commented on"
+    team_tasks ||--o{ team_task_attachments : "has"
     agents ||--o| agent_heartbeats : "has"
     agent_heartbeats ||--o{ heartbeat_run_logs : "logs"
     agents ||--o{ agent_config_permissions : "has"
@@ -73,6 +72,8 @@ erDiagram
 
 ## 表
 
+> **租户范围：** 迁移 027 为在其之前创建的表（如 `llm_providers`、`agents`、`sessions`、`skills`、`traces` 和 `usage_snapshots`）添加了 `tenant_id UUID NOT NULL` 列（FK → `tenants`）。这些较早的表的列清单中未列出该列。`api_keys.tenant_id` 可空，而 `builtin_tools`、`cron_run_logs`、`agent_heartbeats` 和 `heartbeat_run_logs` 没有此列。
+
 ### `llm_providers`
 
 已注册的 LLM provider。API key 使用 AES-256-GCM 加密。
@@ -80,9 +81,9 @@ erDiagram
 | 列 | 类型 | 约束 | 说明 |
 |--------|------|-------------|-------------|
 | `id` | UUID | PK | UUID v7 |
-| `name` | VARCHAR(50) | UNIQUE NOT NULL | 标识符（如 `openrouter`）|
+| `name` | VARCHAR(50) | NOT NULL，按租户唯一 | 标识符（如 `openrouter`）|
 | `display_name` | VARCHAR(255) | | 人类可读名称 |
-| `provider_type` | VARCHAR(30) | NOT NULL DEFAULT `openai_compat` | `openai_compat` 或 `anthropic` |
+| `provider_type` | VARCHAR(30) | NOT NULL DEFAULT `openai_compat` | `openai_compat`、`anthropic_native`、`gemini_native`、`chatgpt_oauth`、`claude_cli` 等 |
 | `api_base` | TEXT | | 自定义端点 URL |
 | `api_key` | TEXT | | 加密的 API key |
 | `enabled` | BOOLEAN | NOT NULL DEFAULT true | |
@@ -99,7 +100,7 @@ Agent 核心记录。每个 agent 有自己的 context、工具和模型配置�
 | 列 | 类型 | 约束 | 说明 |
 |--------|------|-------------|-------------|
 | `id` | UUID | PK | UUID v7 |
-| `agent_key` | VARCHAR(100) | UNIQUE NOT NULL | Slug 标识符（如 `researcher`）|
+| `agent_key` | VARCHAR(100) | NOT NULL，在未删除的 agent 中按租户唯一 | Slug 标识符（如 `researcher`）|
 | `display_name` | VARCHAR(255) | | UI 显示名称 |
 | `owner_id` | VARCHAR(255) | NOT NULL | 创建者用户 ID |
 | `provider` | VARCHAR(50) | NOT NULL DEFAULT `openrouter` | LLM provider |
@@ -114,15 +115,22 @@ Agent 核心记录。每个 agent 有自己的 context、工具和模型配置�
 | `memory_config` | JSONB | | 记忆系统配置 |
 | `compaction_config` | JSONB | | 会话压缩配置 |
 | `context_pruning` | JSONB | | Context 剪枝配置 |
-| `other_config` | JSONB | NOT NULL DEFAULT `{}` | 杂项配置（如 summoning 的 `description`）|
+| `other_config` | JSONB | NOT NULL DEFAULT `{}` | 没有专用列的杂项配置 |
+| `emoji` | TEXT | NOT NULL DEFAULT `''` | Agent emoji（迁移 037）|
+| `agent_description` | TEXT | NOT NULL DEFAULT `''` | 用于 summoning 的描述（迁移 037）|
+| `thinking_level` | TEXT | NOT NULL DEFAULT `''` | 思考级别（迁移 037）|
+| `max_tokens` | INT | NOT NULL DEFAULT 0 | 最大输出 token 数；0 = 默认值（迁移 037）|
+| `self_evolve` / `skill_evolve` | BOOLEAN | NOT NULL DEFAULT false | 自我进化开关（迁移 037）|
+| `skill_nudge_interval` | INT | NOT NULL DEFAULT 0 | Skill 进化提醒间隔（迁移 037）|
+| `reasoning_config`、`workspace_sharing`、`chatgpt_oauth_routing`、`shell_deny_groups`、`kg_dedup_config` | JSONB | NOT NULL DEFAULT `{}` | 每 agent 设置（迁移 037）|
 | `is_default` | BOOLEAN | NOT NULL DEFAULT false | 标记为默认 agent |
 | `agent_type` | VARCHAR(20) | NOT NULL DEFAULT `open` | `open` 或 `predefined` |
-| `status` | VARCHAR(20) | DEFAULT `active` | `active`、`inactive`、`summoning` |
+| `status` | VARCHAR(20) | DEFAULT `active` | `active`、`inactive`、`summoning`、`summon_failed` |
 | `frontmatter` | TEXT | | 用于委派和 UI 的简短专长摘要 |
 | `tsv` | tsvector | GENERATED ALWAYS | 全文搜索向量（display_name + frontmatter）|
 | `embedding` | vector(1536) | | 语义搜索 embedding |
-| `budget_monthly_cents` | INTEGER | | 月度消费上限（美分）；NULL = 无限制（迁移 015）。迁移 072 将任何非 NULL 值桥接为一条 `month` 窗口的 `usage_cap_policies` 记录，`source = 'agent_budget_monthly_cents'`（1 美分 = 10,000 micros）。|
-| `model_fallback` | JSONB | NOT NULL DEFAULT `{}` | 当主模型失败时按序尝试的 fallback 模型标识符数组（迁移 065）|
+| `budget_monthly_cents` | INTEGER | | 月度消费上限（美分）；NULL 或 0 = 无限制（迁移 015）。迁移 072 将任何正值桥接为一条 `month` 窗口的 `usage_cap_policies` 记录，`source = 'agent_budget_monthly_cents'`（1 美分 = 10,000 micros）。|
+| `model_fallback` | JSONB | NOT NULL DEFAULT `{}` | Fallback 设置：一个对象，包含 `enabled`、`strategy`（`priority_order`）、`candidates`（有序的 `{provider, model}` 列表），以及可选的 `max_attempts` / `cooldown_enabled`（迁移 065）|
 | `created_at` | TIMESTAMPTZ | DEFAULT NOW() | |
 | `updated_at` | TIMESTAMPTZ | DEFAULT NOW() | |
 | `deleted_at` | TIMESTAMPTZ | | 软删除时间戳 |
@@ -219,7 +227,7 @@ Agent 核心记录。每个 agent 有自己的 context、工具和模型配置�
 | 列 | 类型 | 说明 |
 |--------|------|-------------|
 | `id` | UUID PK | |
-| `session_key` | VARCHAR(500) UNIQUE | 复合键（如 `telegram:123456789`）|
+| `session_key` | VARCHAR(500)，按租户唯一 | 复合键（如 `telegram:123456789`）|
 | `agent_id` | UUID FK → agents | |
 | `user_id` | VARCHAR(255) | |
 | `messages` | JSONB DEFAULT `[]` | 完整消息历史 |
@@ -298,12 +306,12 @@ BM25 + 向量混合记忆系统。
 |--------|------|-------------|
 | `id` | UUID PK | |
 | `name` | VARCHAR(255) | 显示名称 |
-| `slug` | VARCHAR(255) UNIQUE | URL 友好的标识符 |
+| `slug` | VARCHAR(255)，按租户唯一 | URL 友好的标识符 |
 | `description` | TEXT | 简短描述 |
 | `owner_id` | VARCHAR(255) | 创建者用户 ID |
-| `visibility` | VARCHAR(10) DEFAULT `private` | `private` 或 `public` |
+| `visibility` | VARCHAR(10) DEFAULT `private` | `private`、`internal`（将 skill 授予 agent 或用户时设置）或 `public` |
 | `version` | INT DEFAULT 1 | 版本计数器 |
-| `status` | VARCHAR(20) DEFAULT `active` | `active` 或 `archived` |
+| `status` | VARCHAR(20) DEFAULT `active` | `active`、`archived` 或 `deleted` |
 | `frontmatter` | JSONB | 来自 SKILL.md 的 skill 元数据 |
 | `file_path` | TEXT | skill 内容的文件系统路径 |
 | `file_size` | BIGINT | 文件大小（字节）|
@@ -379,7 +387,7 @@ BM25 + 向量混合记忆系统。
 | `metadata` | JSONB DEFAULT `{}` | 任意配对元数据（迁移 011）|
 | `expires_at` | TIMESTAMPTZ | 配对过期时间；NULL = 不过期（迁移 021）|
 
-**唯一约束：** `(sender_id, channel)`
+**唯一约束：** `(tenant_id, sender_id, channel)`
 
 > `pairing_requests` 也在迁移 011 中新增了 `metadata JSONB DEFAULT '{}'`。
 
@@ -399,7 +407,7 @@ LLM 调用追踪。
 | `session_key` | TEXT | |
 | `run_id` | TEXT | |
 | `parent_trace_id` | UUID | 委派场景——链接到父运行的 trace |
-| `status` | VARCHAR(20) | `running`、`ok`、`error` |
+| `status` | VARCHAR(20) | `running`、`completed`、`error`、`cancelled` |
 | `total_input_tokens` | INT | |
 | `total_output_tokens` | INT | |
 | `total_cost` | NUMERIC(12,6) | 估算成本 |
@@ -410,7 +418,7 @@ LLM 调用追踪。
 
 **`spans`** — trace 内的单次 LLM 调用和工具调用：
 
-主要列：`trace_id`、`parent_span_id`、`span_type`（`llm`、`tool`、`agent`）、`model`、`provider`、`input_tokens`、`output_tokens`、`total_cost`、`tool_name`、`finish_reason`。
+主要列：`trace_id`、`parent_span_id`、`span_type`（`llm_call`、`tool_call`、`agent`、`event`）、`model`、`provider`、`input_tokens`、`output_tokens`、`total_cost`、`tool_name`、`finish_reason`。
 
 **索引：** 针对 agent+时间、用户+时间、session、status=error 优化。`idx_traces_quota` 部分索引在 `(user_id, created_at DESC)` 上过滤 `parent_trace_id IS NULL` 用于配额计数。`traces` 和 `spans` 均有 `team_id UUID FK → agent_teams`（可空，迁移 019）和部分索引。`traces` 还有 `idx_traces_start_root` 在 `(start_time DESC) WHERE parent_trace_id IS NULL` 上；`spans` 有 `idx_spans_trace_type` 在 `(trace_id, span_type)` 上（迁移 016）。
 
@@ -423,7 +431,7 @@ LLM 调用追踪。
 | 列 | 类型 | 说明 |
 |--------|------|-------------|
 | `id` | UUID PK | |
-| `name` | VARCHAR(255) UNIQUE | Server 名称 |
+| `name` | VARCHAR(255)，按租户唯一 | Server 名称 |
 | `transport` | VARCHAR(50) | `stdio`、`sse`、`streamable-http` |
 | `command` | TEXT | Stdio：要执行的命令 |
 | `args` | JSONB | Stdio：参数 |
@@ -443,22 +451,7 @@ LLM 调用追踪。
 
 ### `custom_tools`
 
-通过 API 管理的动态 shell 命令驱动工具。
-
-| 列 | 类型 | 说明 |
-|--------|------|-------------|
-| `id` | UUID PK | |
-| `name` | VARCHAR(100) | 工具名称 |
-| `description` | TEXT | 向 LLM 显示的描述 |
-| `parameters` | JSONB | 工具参数的 JSON Schema |
-| `command` | TEXT | 要执行的 shell 命令 |
-| `working_dir` | TEXT | 工作目录 |
-| `timeout_seconds` | INT DEFAULT 60 | |
-| `env` | BYTEA | 加密的环境变量 |
-| `agent_id` | UUID FK → agents（可空）| 为 null 时为全局工具 |
-| `enabled` | BOOLEAN DEFAULT true | |
-
-**唯一约束：** 全局名称（`agent_id IS NULL` 时），`(name, agent_id)` 按 agent。
+> **已在迁移 027 中移除。**
 
 ---
 
@@ -469,7 +462,7 @@ LLM 调用追踪。
 | 列 | 类型 | 说明 |
 |--------|------|-------------|
 | `id` | UUID PK | |
-| `name` | VARCHAR(100) UNIQUE | 实例名称 |
+| `name` | VARCHAR(100)，按租户唯一 | 实例名称 |
 | `channel_type` | VARCHAR(50) | `telegram`、`discord`、`feishu`、`zalo_oa`、`zalo_personal`、`whatsapp` |
 | `agent_id` | UUID FK → agents | 绑定的 agent |
 | `credentials` | BYTEA | 加密的 channel 凭证 |
@@ -501,7 +494,7 @@ Agent 间委派权限。源 agent 可以将任务委派给目标 agent。
 
 **`agent_teams`** — 团队记录，包含 lead agent。
 
-**`agent_team_members`** — 多对多 `(team_id, agent_id)`，含角色（`lead`、`member`）。
+**`agent_team_members`** — 多对多 `(team_id, agent_id)`，含角色（`lead`、`member`、`reviewer`）。
 
 **`team_tasks`** — 共享任务列表：
 
@@ -509,14 +502,14 @@ Agent 间委派权限。源 agent 可以将任务委派给目标 agent。
 |--------|------|-------------|
 | `subject` | VARCHAR(500) | 任务标题 |
 | `description` | TEXT | 完整任务描述 |
-| `status` | VARCHAR(20) DEFAULT `pending` | `pending`、`in_progress`、`completed`、`cancelled` |
+| `status` | VARCHAR(20) DEFAULT `pending` | `pending`、`in_progress`、`in_review`、`blocked`、`completed`、`failed`、`cancelled`、`stale` |
 | `owner_agent_id` | UUID | 认领任务的 agent |
 | `blocked_by` | UUID[] DEFAULT `{}` | 阻塞此任务的任务 ID |
 | `priority` | INT DEFAULT 0 | 越高优先级越高 |
 | `result` | TEXT | 任务输出 |
 | `task_type` | VARCHAR(30) DEFAULT `general` | 任务类别（迁移 018）|
-| `task_number` | INT DEFAULT 0 | 每个团队的序列号（迁移 018）|
-| `identifier` | VARCHAR(20) | 人类可读 ID，如 `TSK-1`（迁移 018）|
+| `task_number` | INT DEFAULT 0 | 每个团队和聊天的序列号（迁移 018）|
+| `identifier` | VARCHAR(20) | 人类可读 ID，如 `T-001-ab12`（迁移 018）|
 | `created_by_agent_id` | UUID FK → agents | 创建任务的 agent（迁移 018）|
 | `assignee_user_id` | VARCHAR(255) | 人工用户受托人（迁移 018）|
 | `parent_id` | UUID FK → team_tasks | 子任务的父任务（迁移 018）|
@@ -535,7 +528,7 @@ Agent 间委派权限。源 agent 可以将任务委派给目标 agent。
 
 **索引：** `parent_id`（部分）、`(team_id, channel, chat_id)`、`(team_id, task_type)`、`lock_expires_at`（部分 in_progress）、`(team_id, identifier)`（唯一部分）、`followup_at`（部分 in_progress）、`blocked_by`（GIN）、`(team_id, owner_agent_id, status)`
 
-**`team_messages`** — 团队内 agent 间的点对点邮箱。迁移 021 中新增了 `confidence_score FLOAT`。
+**`team_messages`** — 已在迁移 024 中移除。
 
 ---
 
@@ -561,8 +554,11 @@ Agent 间委派权限。源 agent 可以将任务委派给目标 agent。
 
 | 列 | 类型 | 说明 |
 |--------|------|-------------|
-| `key` | VARCHAR(100) PK | 密钥名称 |
+| `key` | VARCHAR(100) | 密钥名称 |
 | `value` | BYTEA | AES-256-GCM 加密值 |
+| `tenant_id` | UUID FK → tenants | 所属租户 |
+
+**PK：** `(key, tenant_id)`
 
 ---
 
@@ -655,7 +651,7 @@ Agent 间委派权限。源 agent 可以将任务委派给目标 agent。
 | `display_name` | VARCHAR(255) | | 解析后的显示名称 |
 | `username` | VARCHAR(255) | | 平台用户名/handle |
 | `avatar_url` | TEXT | | 头像 URL |
-| `peer_kind` | VARCHAR(20) | | 如 `user`、`bot`、`group` |
+| `peer_kind` | VARCHAR(20) | | `direct` 或 `group` |
 | `metadata` | JSONB | DEFAULT `{}` | 额外的平台特定数据 |
 | `thread_id` | VARCHAR(100) | | 聊天内的线程/话题标识符（migration 035） |
 | `thread_type` | VARCHAR(20) | | 线程类型分类器（migration 035） |
@@ -719,7 +715,7 @@ Agent 间委派权限。源 agent 可以将任务委派给目标 agent。
 | `kg_relations` | INT DEFAULT 0 | 时间点知识图谱关系数 |
 | `created_at` | TIMESTAMPTZ | |
 
-**唯一约束：** `(bucket_hour, COALESCE(agent_id, '00000000...'), provider, model, channel)` — 支持安全的 upsert。
+**唯一约束：** `(bucket_hour, COALESCE(agent_id, '00000000...'), provider, model, channel, tenant_id)` — 支持安全的 upsert。
 
 **索引：** `bucket_hour DESC`、`(agent_id, bucket_hour DESC)`、`(provider, bucket_hour DESC)`（部分非空）、`(channel, bucket_hour DESC)`（部分非空）
 
@@ -727,63 +723,46 @@ Agent 间委派权限。源 agent 可以将任务委派给目标 agent。
 
 ### `team_workspace_files`
 
-按 `(team_id, chat_id)` 范围的共享文件存储。支持置顶、打标签和软归档。（迁移 018）
-
-| 列 | 类型 | 约束 | 说明 |
-|--------|------|-------------|-------------|
-| `id` | UUID | PK | UUID v7 |
-| `team_id` | UUID FK → agent_teams | NOT NULL | 所属团队 |
-| `channel` | VARCHAR(50) DEFAULT `''` | | Channel 上下文 |
-| `chat_id` | VARCHAR(255) DEFAULT `''` | | 系统派生的用户/聊天 ID |
-| `file_name` | VARCHAR(255) | NOT NULL | 显示文件名 |
-| `mime_type` | VARCHAR(100) | | MIME 类型 |
-| `file_path` | TEXT | NOT NULL | 存储路径 |
-| `size_bytes` | BIGINT DEFAULT 0 | | 文件大小 |
-| `uploaded_by` | UUID FK → agents | NOT NULL | 上传者 agent |
-| `task_id` | UUID FK → team_tasks（可空）| | 关联任务 |
-| `pinned` | BOOLEAN DEFAULT false | | 置顶到工作区 |
-| `tags` | TEXT[] DEFAULT `{}` | | 可搜索标签 |
-| `metadata` | JSONB | | 额外元数据 |
-| `archived_at` | TIMESTAMPTZ | | 软删除时间戳 |
-| `created_at` / `updated_at` | TIMESTAMPTZ | | |
-
-**唯一约束：** `(team_id, chat_id, file_name)`
-
-**索引：** `(team_id, chat_id)`、`uploaded_by`、`task_id`（部分）、`archived_at`（部分）、`(team_id, pinned)`（部分 true）、`tags`（GIN）
+> **已在迁移 024 中移除。** 文件现在通过 [`team_task_attachments`](#team_task_attachments) 附加到任务。
 
 ---
 
 ### `team_workspace_file_versions`
 
-工作区文件的版本历史。每次上传新版本创建一行。（迁移 018）
-
-| 列 | 类型 | 约束 | 说明 |
-|--------|------|-------------|-------------|
-| `id` | UUID | PK | UUID v7 |
-| `file_id` | UUID FK → team_workspace_files | NOT NULL | 父文件 |
-| `version` | INT | NOT NULL | 版本号 |
-| `file_path` | TEXT | NOT NULL | 此版本的存储路径 |
-| `size_bytes` | BIGINT DEFAULT 0 | | |
-| `uploaded_by` | UUID FK → agents | NOT NULL | |
-| `created_at` | TIMESTAMPTZ | NOT NULL | |
-
-**唯一约束：** `(file_id, version)`
+> **已在迁移 024 中移除。**
 
 ---
 
 ### `team_workspace_comments`
 
-工作区文件上的注释。（迁移 018）
+> **已在迁移 024 中移除。**
+
+---
+
+### `team_task_attachments`
+
+附加到团队任务的文件，按路径引用。（迁移 024；`tenant_id` 在迁移 027 中添加，`custom_scope` 在迁移 043 中添加，`base_name` 在迁移 048 中添加）
 
 | 列 | 类型 | 约束 | 说明 |
 |--------|------|-------------|-------------|
 | `id` | UUID | PK | UUID v7 |
-| `file_id` | UUID FK → team_workspace_files | NOT NULL | 被注释的文件 |
-| `agent_id` | UUID FK → agents | NOT NULL | 注释者 agent |
-| `content` | TEXT | NOT NULL | 注释文本 |
-| `created_at` | TIMESTAMPTZ | NOT NULL | |
+| `task_id` | UUID FK → team_tasks | NOT NULL ON DELETE CASCADE | 父任务 |
+| `team_id` | UUID FK → agent_teams | NOT NULL ON DELETE CASCADE | 所属团队 |
+| `chat_id` | VARCHAR(255) | NOT NULL DEFAULT `''` | 聊天范围 |
+| `path` | TEXT | NOT NULL | 文件路径 |
+| `file_size` | BIGINT | NOT NULL DEFAULT 0 | 文件大小（字节）|
+| `mime_type` | VARCHAR(100) | DEFAULT `''` | MIME 类型 |
+| `created_by_agent_id` | UUID FK → agents（可空）| | 附加文件的 agent |
+| `created_by_sender_id` | VARCHAR(255) | DEFAULT `''` | 附加文件的 channel 用户 |
+| `metadata` | JSONB | NOT NULL DEFAULT `{}` | 额外元数据 |
+| `base_name` | TEXT GENERATED ALWAYS | | 取自 `path` 的小写文件名 |
+| `custom_scope` | VARCHAR(255) | | 供未来扩展 |
+| `tenant_id` | UUID FK → tenants | NOT NULL | 所属租户 |
+| `created_at` | TIMESTAMPTZ | NOT NULL DEFAULT NOW() | |
 
-**索引：** `file_id`
+**唯一约束：** `(task_id, path)`
+
+**索引：** `task_id`、`team_id`、`tenant_id`、`(tenant_id, base_name)`
 
 ---
 
@@ -836,7 +815,7 @@ Exec 工具的凭证注入配置（Direct Exec Mode）。管理员将二进制�
 | `description` | TEXT | NOT NULL DEFAULT `''` | 管理员可见描述 |
 | `encrypted_env` | BYTEA | NOT NULL | AES-256-GCM 加密的 JSON 环境映射 |
 | `deny_args` | JSONB DEFAULT `[]` | | 禁止参数前缀的正则模式 |
-| `deny_verbose` | JSONB DEFAULT `[]` | | 要剥离的详细标志模式 |
+| `deny_verbose` | JSONB DEFAULT `[]` | | 详细标志模式；使用其中任一标志的命令会被拒绝 |
 | `timeout_seconds` | INT DEFAULT 30 | | 进程超时 |
 | `tips` | TEXT DEFAULT `''` | | 注入 TOOLS.md context 的提示 |
 | `is_global` | BOOLEAN | NOT NULL DEFAULT true | 若为 true，所有 agent 均可使用；若为 false，仅有显式 grant 的 agent 可访问 |
@@ -918,7 +897,7 @@ Exec 工具的凭证注入配置（Direct Exec Mode）。管理员将二进制�
 | `id` | UUID | PK | UUID v7 |
 | `heartbeat_id` | UUID FK → agent_heartbeats | NOT NULL ON DELETE CASCADE | 父心跳配置 |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | 所有者 agent |
-| `status` | VARCHAR(20) | NOT NULL | `ok`、`error`、`skipped` |
+| `status` | VARCHAR(20) | NOT NULL | `ok`、`error`、`skipped`、`suppressed` |
 | `summary` | TEXT | | 简短运行摘要 |
 | `error` | TEXT | | 失败时的错误消息 |
 | `duration_ms` | INT | | 运行时长（毫秒）|
@@ -1021,26 +1000,26 @@ Agent 配置的通用权限表（心跳、cron、文件写入者等）。替代 
 | 43 | 为 `vault_documents` 添加 `team_id` 和 `custom_scope`；用支持团队的复合唯一约束替换旧约束；添加 `trg_vault_docs_team_null_scope` 触发器；为 `vault_links`、`vault_versions`、`memory_documents`、`memory_chunks`、`team_tasks` 等 9 张表添加 `custom_scope` |
 | 44 | 为所有现有 agent 播种 `AGENTS_CORE.md` 和 `AGENTS_TASK.md` context 文件；删除废弃的 `AGENTS_MINIMAL.md` |
 | 45 | 为 `episodic_summaries` 添加 `recall_count`、`recall_score`、`last_recalled_at`；添加局部索引 `idx_episodic_recall_unpromoted` 支持 dreaming worker |
-| 46 | 使 `vault_documents.agent_id` 可为 NULL 以支持团队范围和租户共享文件；FK 改为 SET NULL；替换唯一索引；添加触发器和局部索引 |
+| 46 | 使 `vault_documents.agent_id` 可为 NULL 以支持团队范围和租户共享文件；FK 改为 SET NULL；替换唯一索引；添加触发器 `trg_vault_docs_agent_null_scope` 和局部索引 `idx_vault_docs_agent_scope` |
 | 47 | 在 `cron_jobs(agent_id, tenant_id, name)` 上添加唯一约束并去重现有记录；为 `vault_documents` 添加 `path_basename` 生成列和 `idx_vault_docs_basename` 索引 |
-| 48 | `vault_media_linking` — 为 `team_task_attachments` 添加 `base_name` 生成列；为 `vault_links` 添加 `metadata JSONB NOT NULL DEFAULT '{}'`；修复 CASCADE FK 约束 |
-| 49 | `vault_path_prefix_index` — 在 `vault_documents(path text_pattern_ops)` 上添加并发索引 `idx_vault_docs_path_prefix`，用于快速 `LIKE 'prefix%'` 查询 |
+| 48 | `vault_media_linking` — 为 `team_task_attachments` 添加 `base_name` 生成列 `lower(regexp_replace(path, '.+/', ''))`；为 `vault_links` 添加 `metadata JSONB NOT NULL DEFAULT '{}'`；修复 CASCADE FK 约束 |
+| 49 | `vault_path_prefix_index` — 在 `vault_documents(tenant_id, path text_pattern_ops)` 上添加并发索引 `idx_vault_docs_path_prefix`，用于快速 `LIKE 'prefix%'` 查询 |
 | 50 | 向 `builtin_tools` 插入 `stt` 行（通过 ElevenLabs Scribe 或代理的语音转文字）；`ON CONFLICT DO NOTHING` 保留用户自定义设置 |
-| 51 | 为已有自定义 `context_pruning` 配置但缺少 `mode` 字段的 agent 回填 `mode: "cache-ttl"`；**不改变全局默认值** — 剪枝仍为 opt-in |
+| 51 | 为已有自定义 `context_pruning` 配置但缺少 `mode` 字段的 agent 回填 `mode: "cache-ttl"`；**不改变全局默认值**。剪枝在运行时默认开启；设置 `mode: "off"` 可禁用 |
 | 52 | Agent hooks 系统——创建 `agent_hooks`、`hook_executions` 和 `tenant_hook_budget` 三张表 |
 | 53 | 扩展 `agent_hooks`：放宽 `handler_type` CHECK 约束以添加 `'script'`；扩展 `source` CHECK 以添加 `'builtin'`；删除按 scope 的唯一索引（script 通常对同一 event 需要多个 hook） |
 | 54 | 为 `agent_hooks` 添加 `name VARCHAR(255)` 列；创建 N:M 关联表 `agent_hook_agents`；将现有 `agent_id` FK 迁移到关联表；将 `agent_hooks` → `hooks`、`agent_hook_agents` → `hook_agents` 重命名；从 `hooks` 中删除已废弃的 `agent_id` 列 |
 | 55 | 在 `vault_documents` 上添加 `vault_documents_scope_consistency` CHECK 约束（NOT VALID），强制 scope/agent_id/team_id 一致性：`personal` 要求 `agent_id NOT NULL`，`team` 要求 `team_id NOT NULL`，`shared` 要求两者均为 NULL，`custom` 不受约束 |
-| 56 | `vault_chat_id` — 在 `vault_documents` 中新增 `chat_id TEXT NULL` 列和索引 `(tenant_id, chat_id, agent_id)`，实现 chat 范围的 vault 隔离。Migration #56 follow-up（v3.11.2）：在回填 UPDATE 前 drop scope-consistency check，以避免旧数据触发约束错误 |
+| 56 | `vault_chat_id` — 在 `vault_documents` 中新增 `chat_id TEXT NULL` 列和 `(team_id, chat_id) WHERE team_id IS NOT NULL` 上的索引 `idx_vault_docs_team_chat`，实现 chat 范围的 vault 隔离。Migration #56 follow-up（v3.11.2）：在回填 UPDATE 前 drop scope-consistency check，以避免旧数据触发约束错误 |
 | 57 | `heartbeat_provider_fk_set_null`（PG）— 防御性孤儿清理；通过 constraint 名称查找 drop 现有 FK，以名称 `agent_heartbeats_provider_id_fkey` 和 `ON DELETE SET NULL` 重新添加。`ALTER TABLE` 期间对 `agent_heartbeats` 持短暂 `ACCESS EXCLUSIVE` 锁（小表下不足一秒）。SQLite：schema v25 → v26，对 `agent_heartbeats` 进行全表 rebuild，采用新 FK 子句；显式 25 列 `INSERT … SELECT` 保留所有现有数据行；`idx_heartbeats_due` 重新创建。|
 | 58 | `agent_grants_env_override` — 为 `secure_cli_agent_grants` 添加 `encrypted_env BYTEA` 列；NULL 表示继承 binary 级别的 env。沿用 `secure_cli_user_credentials.encrypted_env` 的 AES-256-GCM 模式。|
-| 59 | `webhooks` — 创建 `webhooks`（出站 HTTP webhook 注册表）和 `webhook_calls`（含重试状态的投递审计日志）两张表。按租户隔离。`webhooks.secret_hash` 在未撤销状态下全局唯一。`webhook_calls.status` CHECK：`queued`、`running`、`done`、`failed`、`dead`。|
+| 59 | `webhooks` — 创建 `webhooks`（供外部调用者使用的入站 webhook 注册表）和 `webhook_calls`（含重试状态的投递审计日志）两张表。按租户隔离。`webhooks.secret_hash` 在未撤销状态下全局唯一。`webhook_calls.status` CHECK：`queued`、`running`、`done`、`failed`、`dead`。|
 | 60 | `webhook_calls_lease_token` — 为 `webhook_calls` 添加 `lease_token TEXT` 列，用于 worker claim/update 的乐观并发 CAS；`ReclaimStale` 将其置为 NULL，使进行中的 CAS 操作在下次尝试时失败。|
 | 61 | `webhooks_encrypted_secret` — 为 `webhooks` 添加 `encrypted_secret TEXT NOT NULL DEFAULT ''` 列；通过 `GOCLAW_ENCRYPTION_KEY` 以 AES-256-GCM 加密存储 raw secret。HMAC 签名使用解密后的 secret，而非 `secret_hash`。现有 webhook 收到空字符串，需要 rotation。|
 | 62 | `workstations` — 创建 `workstations`（SSH/Docker 远程执行目标，`metadata` 和 `default_env` 加密存储）和 `agent_workstation_links`（agent↔workstation N:M 关联表，含 `is_default` 标志）两张表。|
 | 63 | `workstation_permissions` — 创建 `workstation_permissions` allowlist 表；按 argv[0] binary name 默认拒绝；在 `WorkstationStore.Create` 事务中 seed。已启用条目有部分索引。|
 | 64 | `workstation_activity` — 创建 `workstation_activity` 滚动审计日志，记录 exec 事件（`exec`/`deny`）；存储截断的命令预览和 SHA-256 哈希；append-only，通过 `Prune(before)` 每夜清理。|
-| 65 | `agent_model_fallback` — 为 `agents` 添加 `model_fallback JSONB NOT NULL DEFAULT '{}'` 列；有序数组，当主模型失败时按序尝试 fallback 模型。|
+| 65 | `agent_model_fallback` — 为 `agents` 添加 `model_fallback JSONB NOT NULL DEFAULT '{}'` 列；fallback 设置，包含主模型失败时按序尝试的 provider/模型候选列表。|
 | 66 | `skill_agent_manage_grants` — 为 `skill_agent_grants` 添加 `can_manage BOOLEAN NOT NULL DEFAULT FALSE` 列；授予 agent 在租户范围内管理（发布、更新、删除）skill 的权限。|
 | 67 | `skill_agent_grants_scope_cleanup` — 仅操作数据的迁移；删除 `skill_agent_grants` 中 `tenant_id` 与 agent 或 skill 租户不匹配的行，强制 skill grants 的租户范围隔离。无 schema 变更。|
 | 68 | `bitrix_portals` — Bitrix24 portal 注册表，含加密的 OAuth 凭据，在安装流程前预置。|
@@ -1115,7 +1094,7 @@ secure CLI binary 的 per-agent 访问授权。将"哪些 agent 可以使用某�
 | `binary_id` | UUID FK → secure_cli_binaries | NOT NULL ON DELETE CASCADE | 父级 binary 配置 |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | 被授权访问的 agent |
 | `deny_args` | JSONB | NULL = 使用 binary 默认值 | 针对此 agent 的禁止参数模式覆盖 |
-| `deny_verbose` | JSONB | NULL = 使用 binary 默认值 | 针对此 agent 的详细标志剥离覆盖 |
+| `deny_verbose` | JSONB | NULL = 使用 binary 默认值 | 针对此 agent 覆盖会导致命令被拒绝的详细标志模式 |
 | `timeout_seconds` | INTEGER | NULL = 使用 binary 默认值 | 针对此 agent 的进程超时覆盖 |
 | `tips` | TEXT | NULL = 使用 binary 默认值 | 针对此 agent 注入 TOOLS.md 的提示覆盖 |
 | `enabled` | BOOLEAN | NOT NULL DEFAULT true | 此授权是否有效 |
@@ -1185,11 +1164,11 @@ secure CLI binary 的 per-agent 访问授权。将"哪些 agent 可以使用某�
 | `id` | UUID | PK DEFAULT gen_random_uuid() | |
 | `tenant_id` | UUID FK → tenants | NOT NULL | |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | |
-| `suggestion_type` | TEXT | NOT NULL | 建议类型 |
+| `suggestion_type` | TEXT | NOT NULL | `threshold`、`tool_order` 或 `skill_add` |
 | `suggestion` | TEXT | NOT NULL | 提议的变更 |
 | `rationale` | TEXT | NOT NULL | 建议原因 |
 | `parameters` | JSONB | | 可选结构化参数 |
-| `status` | TEXT | NOT NULL DEFAULT `pending` | `pending`、`approved`、`rejected` |
+| `status` | TEXT | NOT NULL DEFAULT `pending` | `pending`、`approved`、`rejected`、`applied`、`rolled_back` |
 | `reviewed_by` | TEXT | | 审核者 ID |
 | `reviewed_at` | TIMESTAMPTZ | | 审核时间 |
 | `created_at` | TIMESTAMPTZ | NOT NULL DEFAULT NOW() | |
@@ -1214,7 +1193,7 @@ Knowledge Vault 文档注册表。文件系统存储内容；数据库存储路�
 | `scope` | TEXT | NOT NULL DEFAULT `personal` | `personal`、`team` 或自定义 |
 | `path` | TEXT | NOT NULL | vault 内的逻辑文件路径 |
 | `title` | TEXT | NOT NULL DEFAULT `''` | 文档标题 |
-| `doc_type` | TEXT | NOT NULL DEFAULT `note` | 文档类型 |
+| `doc_type` | TEXT | NOT NULL DEFAULT `note` | `context`、`memory`、`note`、`skill`、`episodic`、`media` 或 `document` |
 | `content_hash` | TEXT | NOT NULL DEFAULT `''` | 文件内容的 SHA-256 |
 | `embedding` | vector(1536) | | 语义 embedding |
 | `summary` | TEXT | NOT NULL DEFAULT `''` | LLM 生成的摘要（migration 042） |
@@ -1227,9 +1206,11 @@ Knowledge Vault 文档注册表。文件系统存储内容；数据库存储路�
 
 **唯一：** `(agent_id, COALESCE(team_id, '00000000-0000-0000-0000-000000000000'), scope, path)`（migration 043 替换原有唯一约束）
 
-**索引：** `tenant_id`，`(agent_id, scope)`，`(agent_id, doc_type)`，`content_hash`，`embedding` 上的 HNSW cosine，`tsv` 上的 GIN，`team_id`（partial non-null），`idx_vault_docs_path_prefix` 在 `(path text_pattern_ops)` 上（migration 049），`(tenant_id, chat_id, agent_id)`（migration 056）
+**索引：** `tenant_id`，`(agent_id, scope)`，`(agent_id, doc_type)`，`content_hash`，`embedding` 上的 HNSW cosine（m=16, ef=64），`tsv` 上的 GIN，`team_id`（partial non-null），`idx_vault_docs_agent_scope` 在 `(agent_id, scope) WHERE agent_id IS NOT NULL` 上（migration 046），`idx_vault_docs_basename` 在 `(tenant_id, path_basename)` 上（migration 047），`idx_vault_docs_path_prefix` 在 `(tenant_id, path text_pattern_ops)` 上（migration 049 — 快速 `LIKE 'prefix%'` 查询），`idx_vault_docs_team_chat` 在 `(team_id, chat_id) WHERE team_id IS NOT NULL` 上（migration 056）
 
-> **触发器：** `trg_vault_docs_team_null_scope` — 当 `team_id` 被设为 NULL（团队被删除）时，`scope` 自动重置为 `'personal'`。
+> **触发器：**
+> - `trg_vault_docs_team_null_scope` — 当 `team_id` 被设为 NULL（团队被删除）时，`scope` 自动重置为 `'personal'`。
+> - `trg_vault_docs_agent_null_scope` — 当 `agent_id` 被设为 NULL（agent 被删除）且未设置团队时，`scope` 重置为 `'shared'`（migration 046）。
 
 > **约束（migration 055）：** `vault_documents_scope_consistency` CHECK（NOT VALID）强制 scope/ownership 一致性：
 > ```sql
@@ -1303,7 +1284,7 @@ vault 文档之间的双向 wikilink 样式连接。（migration 038；`custom_s
 | `output_tokens` | BIGINT | NOT NULL DEFAULT 0 | 输出 token 数 |
 | `origin_channel` | VARCHAR(50) | | 触发根任务的 channel |
 | `origin_chat_id` | VARCHAR(255) | | 原始消息的 chat ID |
-| `origin_peer_kind` | VARCHAR(20) | | peer 类型（`user`、`group` 等） |
+| `origin_peer_kind` | VARCHAR(20) | | peer 类型（`direct` 或 `group`） |
 | `origin_user_id` | VARCHAR(255) | | 触发根任务的用户 |
 | `spawned_by` | UUID | | 父级 `subagent_tasks` 行的 ID（自引用） |
 | `completed_at` | TIMESTAMPTZ | | 任务完成时间 |
@@ -1331,11 +1312,9 @@ vault 文档之间的双向 wikilink 样式连接。（migration 038；`custom_s
 | `id` | UUID | PK DEFAULT gen_random_uuid() | |
 | `tenant_id` | UUID | NOT NULL DEFAULT MasterTenantID | 所属租户；全局 scope hook 使用 master UUID |
 | `scope` | VARCHAR(8) | NOT NULL CHECK (`global`, `tenant`, `agent`) | Hook 范围 |
-| `event` | VARCHAR(32) | NOT NULL | 事件名称（如 `before_tool`、`after_tool`） |
+| `event` | VARCHAR(32) | NOT NULL | `session_start`、`user_prompt_submit`、`pre_tool_use`、`post_tool_use`、`stop`、`subagent_start` 或 `subagent_stop` |
 | `handler_type` | VARCHAR(16) | NOT NULL CHECK (`command`, `http`, `prompt`, `script`) | Handler 类型（migration 053 添加 `script`） |
-| `config` | JSONB | NOT NULL DEFAULT `{}` | Handler 特定选项（命令路径、HTTP URL、prompt 模板） |
-| `script` | TEXT | | `script` handler 类型的内联脚本源码（migration 053） |
-| `builtin` | TEXT | | `source = 'builtin'` hook 的内置 handler 标识符（migration 053） |
+| `config` | JSONB | NOT NULL DEFAULT `{}` | Handler 特定选项（命令路径、HTTP URL、prompt 模板、脚本源码） |
 | `name` | VARCHAR(255) | | 用户可见的标签（migration 054） |
 | `matcher` | VARCHAR(256) | | hook 触发前对 `tool_name` 应用的可选正则表达式 |
 | `if_expr` | TEXT | | 对 `tool_input` 求值的可选 CEL 表达式 |
@@ -1414,7 +1393,7 @@ Hook 执行的追加专用审计日志。父 hook 被删除时 `hook_id` 设为 
 
 ### `webhooks`
 
-出站 HTTP webhook 注册表。每个 webhook 定义一个端点，当 agent 产生 LLM 响应或 channel 消息时 GoClaw 调用该端点。密钥通过 `GOCLAW_ENCRYPTION_KEY` 以 AES-256-GCM 加密存储。（迁移 059、061）
+入站 webhook 注册表。外部调用者使用 webhook 的密钥或 HMAC 签名进行认证，以调用 `POST /v1/webhooks/llm`（运行 agent）或 `POST /v1/webhooks/message`（发送 channel 消息）。只有异步调用的可选回调由 GoClaw 向外发出。密钥通过 `GOCLAW_ENCRYPTION_KEY` 以 AES-256-GCM 加密存储。（迁移 059、061）
 
 | 列 | 类型 | 约束 | 说明 |
 |----|------|------|------|
@@ -1422,7 +1401,7 @@ Hook 执行的追加专用审计日志。父 hook 被删除时 `hook_id` 设为 
 | `tenant_id` | UUID | NOT NULL | 所属租户；所有查询均按租户过滤 |
 | `agent_id` | UUID FK → agents | ON DELETE SET NULL | 绑定的 agent；NULL = 租户级 webhook |
 | `name` | TEXT | NOT NULL | 可读标签 |
-| `kind` | TEXT | NOT NULL CHECK (`llm`, `message`) | 触发类型 |
+| `kind` | TEXT | NOT NULL CHECK (`llm`, `message`) | webhook 可调用的端点 |
 | `secret_prefix` | TEXT | | raw secret 前几个字符，用于显示 |
 | `secret_hash` | TEXT | NOT NULL | raw secret 的 SHA-256 十六进制；用于 bearer token 查找 |
 | `encrypted_secret` | TEXT | NOT NULL DEFAULT `''` | 通过 `GOCLAW_ENCRYPTION_KEY` AES-256-GCM 加密的 raw secret；用于 HMAC 签名（迁移 061）|
@@ -1473,7 +1452,7 @@ webhook 调用的投递日志，含重试状态和乐观并发锁。实际上为
 
 ### `workstations`
 
-SSH 或 Docker 远程执行目标。每个 workstation 定义一个后端连接；agent 通过 `workstation_exec` 工具使用。凭证加密存储。（迁移 062）
+SSH 远程执行目标。Schema 也接受 `docker` 行，但目前没有可用的 Docker backend，因此在其上执行的命令会失败。每个 workstation 定义一个后端连接；agent 通过 `workstation_exec` 工具使用。凭证加密存储。（迁移 062）
 
 | 列 | 类型 | 约束 | 说明 |
 |----|------|------|------|
@@ -1624,7 +1603,7 @@ workstation exec 事件（`exec` 和 `deny`）的滚动审计日志。Append-onl
 
 ### `usage_cap_policies`
 
-按租户评估的 token/成本上限规则，可选地按 agent、provider、provider 类型或模型在滚动时间窗口上 scope。（迁移 071；`source` 列在迁移 072 添加）
+按租户评估的 token/成本上限规则，可选地按 agent、provider、provider 类型或模型限定范围，并在与 UTC 日历对齐的固定时间窗口（小时、天、从周一开始的周，或月）内计算。（迁移 071；`source` 列在迁移 072 添加）
 
 | 列 | 类型 | 约束 | 说明 |
 |--------|------|-------------|-------------|
@@ -1688,7 +1667,7 @@ workstation exec 事件（`exec` 和 `deny`）的滚动审计日志。Append-onl
 
 ### `usage_cap_events`
 
-上限决策（allow/deny）及其原因的审计日志。（迁移 071）
+记录被阻止的调用以及因 provider 豁免而跳过的调用及其原因的审计日志。被允许的调用不会记录在此。（迁移 071）
 
 | 列 | 类型 | 约束 | 说明 |
 |--------|------|-------------|-------------|
@@ -1696,7 +1675,7 @@ workstation exec 事件（`exec` 和 `deny`）的滚动审计日志。Append-onl
 | `tenant_id` | UUID FK → tenants | NOT NULL ON DELETE CASCADE | 所属租户 |
 | `policy_id` | UUID FK → usage_cap_policies | NULL ON DELETE SET NULL | 产生该决策的 policy |
 | `reservation_key` | TEXT | | 相关预留（如有）|
-| `decision` | TEXT | NOT NULL | 决策结果 |
+| `decision` | TEXT | NOT NULL | `block` 或 `skip` |
 | `reason` | TEXT | | 可读原因 |
 | `estimated_tokens` / `estimated_cost_micros` | BIGINT | NOT NULL DEFAULT 0 | 预飞估算 |
 | `actual_tokens` / `actual_cost_micros` | BIGINT | NOT NULL DEFAULT 0 | 最终 actual |

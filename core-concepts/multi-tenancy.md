@@ -31,20 +31,20 @@ graph LR
 **Setup:**
 
 ```bash
-# Build and onboard
-go build -o goclaw . && ./goclaw onboard
+# Build with the web dashboard included (needs Go, Node.js and pnpm) and onboard
+make build-full && ./goclaw onboard
 
 # Start the gateway
 source .env.local && ./goclaw
 
-# Open dashboard at http://localhost:3777
+# Open dashboard at http://localhost:18790
 # Log in with your gateway token + user ID "system"
 ```
 
 **Identity propagation:** GoClaw doesn't authenticate users itself. Your app passes the user ID in the `X-GoClaw-User-Id` header — GoClaw scopes all data to that ID. Each user gets isolated sessions, memory, context files, and workspace:
 
 ```bash
-curl -X POST http://localhost:3777/v1/chat/completions \
+curl -X POST http://localhost:18790/v1/chat/completions \
   -H "Authorization: Bearer YOUR_GATEWAY_TOKEN" \
   -H "X-GoClaw-User-Id: user-123" \
   -H "Content-Type: application/json" \
@@ -102,7 +102,7 @@ sequenceDiagram
     Admin->>GC: tenants.users.add {tenant_id, user_id: "user-123", role: "admin"}
 
     Admin->>GC: api_keys.create {tenant_id, scopes: ["operator.read", "operator.write"]}
-    GC-->>Admin: {key: "goclaw_sk_abc123..."}
+    GC-->>Admin: {key: "goclaw_abc123..."}
 
     Note over Admin: Store API key in your backend's config/secrets
 ```
@@ -124,7 +124,7 @@ GoClaw determines the tenant from the credentials used to connect:
 | **API key** (tenant-bound) | Auto from key's `tenant_id` | Normal SaaS integration |
 | **API key** (system-level) + `X-GoClaw-Tenant-Id` | Header value (UUID or slug) | Cross-tenant admin tools |
 | **Browser pairing** | Paired tenant | Dashboard operators |
-| **No credentials** | Master tenant | Dev / single-user mode |
+| **No credentials** | Master tenant, only when no gateway token is configured (otherwise the request is rejected or browser pairing starts) | Local development |
 
 **Owner IDs:** Configured via `GOCLAW_OWNER_IDS` (comma-separated). Only owners get cross-tenant access with the gateway token. Default: `system`.
 
@@ -148,7 +148,7 @@ All HTTP endpoints accept these standard headers:
 
 ```bash
 curl -X POST https://goclaw.example.com/v1/chat/completions \
-  -H "Authorization: Bearer goclaw_sk_abc123..." \
+  -H "Authorization: Bearer goclaw_abc123..." \
   -H "X-GoClaw-User-Id: user-456" \
   -H "Content-Type: application/json" \
   -d '{
@@ -192,11 +192,11 @@ API keys use scopes to control access level:
 
 | Scope | Role | Permissions |
 |-------|------|-------------|
-| `operator.admin` | admin | Full access — agents, config, API keys, tenants |
-| `operator.read` | viewer | Read-only — list agents, sessions, configs |
-| `operator.write` | operator | Read + write — chat, create sessions, manage agents |
+| `operator.admin` | admin | Admin access — agents, config, API keys, skills (creating tenants also needs `operator.provision`, or the gateway token with an owner ID) |
+| `operator.read` | viewer | Read-only — list agents, sessions, skills |
+| `operator.write` | operator | Read + write — chat, manage sessions, cron jobs, and team tasks |
 | `operator.approvals` | operator | Approve/reject execution requests |
-| `operator.provision` | operator | Create tenants and manage tenant users |
+| `operator.provision` | viewer | Create tenants and add users to them over WebSocket. Works only together with `operator.admin` |
 | `operator.pairing` | operator | Manage device pairing |
 
 A key with `["operator.read", "operator.write"]` gets `operator` role. A key with `["operator.admin"]` gets `admin` role.
@@ -280,16 +280,16 @@ GoClaw ships with two editions that cap resource usage per deployment. Editions 
 | Max agents | unlimited | 5 |
 | Max teams | unlimited | 1 |
 | Max team members | unlimited | 5 |
-| Max subagent concurrent | unlimited | 2 |
-| Max subagent depth | unlimited | 1 |
+| Max subagent concurrent | config value (default 20) | 2 |
+| Max subagent depth | config value (default 1) | 1 |
 | Knowledge graph | ✓ | ✗ |
 | RBAC | ✓ | ✗ |
 | Team full mode | ✓ | ✗ |
 | Vector search | ✓ | ✗ |
 
-**`MaxSubagentConcurrent`** — caps how many subagents can run in parallel per request. In Lite edition this is 2, preventing resource spikes on self-hosted deployments.
+**`MaxSubagentConcurrent`** — caps how many subagents can run in parallel per tenant, across all of its agents and requests. In Lite edition this is 2, preventing resource spikes on self-hosted deployments. Standard edition adds no ceiling of its own, so `agents.defaults.subagents.maxConcurrent` (default 20) applies.
 
-**`MaxSubagentDepth`** — caps the spawn recursion depth. In Lite edition, subagents cannot themselves spawn further subagents (depth=1).
+**`MaxSubagentDepth`** — caps the spawn recursion depth. In Lite edition, subagents cannot themselves spawn further subagents (depth=1). Standard edition uses `agents.defaults.subagents.maxSpawnDepth`, which also defaults to 1.
 
 ---
 
@@ -307,7 +307,7 @@ Agent nudges (budget warnings, skill evolution suggestions, team progress prompt
 |----------|---------|-------------|
 | `GOCLAW_OWNER_IDS` | `system` | Comma-separated user IDs with cross-tenant access |
 | `GOCLAW_LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
-| `GOCLAW_CONFIG` | `config.json5` | Path to gateway config file |
+| `GOCLAW_CONFIG` | `config.json` | Path to gateway config file |
 
 ---
 

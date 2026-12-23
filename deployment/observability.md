@@ -22,10 +22,12 @@ The `tracing.Collector` runs a background flush loop (every 5 seconds) that:
 
 1. Drains a 1000-span in-memory buffer
 2. Batch-inserts spans into PostgreSQL
-3. Forwards spans to any attached `SpanExporter` (OTel, etc.)
+3. Forwards the new spans to any attached `SpanExporter` (OTel, etc.)
 4. Updates per-trace aggregate counters (total tokens, duration, status)
 
 Traces and spans are linked by `trace_id`. Each agent run creates one trace; LLM calls and tool invocations inside that run become child spans.
+
+**Retention:** traces and their spans are deleted automatically once they are older than 7 days. The period is not configurable; [export](#trace-export) the traces you want to keep.
 
 **Span types recorded:**
 
@@ -34,8 +36,7 @@ Traces and spans are linked by `trace_id`. Each agent run creates one trace; LLM
 | `llm_call` | Model, tokens in/out, finish reason, latency |
 | `tool_call` | Tool name, call ID, duration, status |
 | `agent` | Full run lifecycle, output preview |
-| `embedding` | Embedding generation for vector store operations |
-| `event` | Discrete event marker (no duration) |
+| `event` | Discrete event, such as a hook execution |
 
 ## Viewing Traces
 
@@ -50,14 +51,24 @@ The Traces UI includes:
 
 ### Verbose Mode
 
-By default, input messages are truncated to 500 characters in span previews. To store full LLM inputs (useful for debugging):
+By default, input and output previews of an agent run are truncated to 40,000 characters, so most prompts are stored in full. Spans of spawned sub-agents use a 500-character limit and leave out the LLM input. To store longer previews (useful for debugging):
 
 ```bash
 export GOCLAW_TRACE_VERBOSE=1
 ./goclaw
 ```
 
-In verbose mode, LLM spans store full input/output up to 200 KB; tool spans store full input and output up to 200 KB.
+In verbose mode, LLM and tool spans store input and output up to 200,000 characters (100,000 for sub-agent spans).
+
+Any non-empty value turns verbose mode on, including `0`. The shipped `docker-compose.yml` sets the variable to `0` when you do not set it, so verbose mode is on under Docker Compose. To turn it off there, set it to an empty value in an override file:
+
+```yaml
+# docker-compose.override.yml, passed as the last -f file
+services:
+  goclaw:
+    environment:
+      - GOCLAW_TRACE_VERBOSE=
+```
 
 > Use verbose mode only in dev — full messages can be large.
 
@@ -159,6 +170,8 @@ Or via `config.json`:
 
 Spans are exported using `gen_ai.*` semantic conventions (OpenTelemetry GenAI SIG), plus `goclaw.*` custom attributes for correlation with the PostgreSQL trace store.
 
+LLM, tool, and agent spans are exported when they start. Their results (token counts, finish reason, duration, end time, output, and error status) are written only to PostgreSQL, so look them up there or in the dashboard by `goclaw.trace_id`.
+
 The OTel exporter batches spans with a max batch size of 100 and a 5-second timeout.
 
 ## Jaeger Integration
@@ -206,19 +219,16 @@ services:
 |-----------|-------------|
 | `gen_ai.request.model` | LLM model name |
 | `gen_ai.system` | Provider (anthropic, openai, etc.) |
-| `gen_ai.usage.input_tokens` | Tokens consumed as input |
-| `gen_ai.usage.output_tokens` | Tokens produced as output |
-| `gen_ai.response.finish_reason` | Why the model stopped |
-| `goclaw.span_type` | `llm_call`, `tool_call`, `agent`, `embedding`, `event` |
+| `goclaw.span_type` | `llm_call`, `tool_call`, `agent`, `event` |
 | `goclaw.tool.name` | Tool name for tool spans |
 | `goclaw.trace_id` | UUID linking back to PostgreSQL |
-| `goclaw.duration_ms` | Wall-clock duration |
+| `goclaw.duration_ms` | Wall-clock duration (`event` spans only) |
 
 ## Usage Analytics
 
-GoClaw aggregates token counts and costs into hourly snapshots via a background worker (runs at HH:05:00 UTC). These power the dashboard's usage charts and the `/v1/usage` API endpoint.
+GoClaw aggregates token counts and costs into hourly snapshots via a background worker (runs at HH:05:00 UTC). These power the dashboard's usage charts and the `/v1/usage/timeseries`, `/v1/usage/breakdown`, and `/v1/usage/summary` API endpoints.
 
-The `usage_snapshots` table stores pre-computed aggregates per agent, user, and provider — so dashboard queries stay fast even with millions of spans. On startup, the worker backfills any missed hours automatically.
+The `usage_snapshots` table stores pre-computed aggregates per hour, agent, provider, model, channel, and tenant (users only as a unique count) — so dashboard queries stay fast even with millions of spans. On startup, the worker backfills any missed hours automatically.
 
 An `activity_logs` table records admin actions, config changes, and security events as an audit trail.
 
@@ -239,7 +249,7 @@ This means dashboard users see real-time logs without SSH access, and secrets ne
 | No spans in Jaeger | Binary built without `-tags otel` | Rebuild with `go build -tags otel` |
 | `GOCLAW_TELEMETRY_ENABLED` ignored | OTel build tag missing | Check `ENABLE_OTEL: "true"` in docker build args |
 | Span buffer full (log warning) | High agent throughput | Increase buffer or reduce flush interval in code |
-| Input previews truncated | Normal behavior | Set `GOCLAW_TRACE_VERBOSE=1` for full inputs |
+| Input previews truncated | Input is longer than the preview limit (40,000 characters by default) | Set `GOCLAW_TRACE_VERBOSE=1` to raise the limit to 200,000 |
 | Spans appear in DB but not Jaeger | Endpoint misconfigured | Check `GOCLAW_TELEMETRY_ENDPOINT` and port reachability |
 
 ## What's Next

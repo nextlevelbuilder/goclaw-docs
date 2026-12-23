@@ -123,14 +123,14 @@ Từ v3 (#600), **edition** đang hoạt động thực thi giới hạn concurr
 
 | Trường edition | Lite mặc định | Standard mặc định | Mô tả |
 |---|---|---|---|
-| `MaxSubagentConcurrent` | 2 | không giới hạn (0) | Số sub-agent chạy song song tối đa mỗi tenant |
+| `MaxSubagentConcurrent` | 2 | dùng config mặc định (0) | Số sub-agent chạy song song tối đa mỗi tenant |
 | `MaxSubagentDepth` | 1 | dùng config mặc định | Độ sâu spawn lồng nhau tối đa (1 = sub-agent không thể spawn sub-agent) |
 
-Giá trị `0` nghĩa là không giới hạn. Lite edition là preset bị hạn chế; Standard edition không có giới hạn concurrency.
+Giá trị `0` nghĩa là edition không đặt thêm mức trần riêng; các giới hạn trong `agents.defaults.subagents` vẫn áp dụng. Mặc định của chúng là `maxConcurrent` 20 mỗi tenant, `maxSpawnDepth` 1 và `maxChildrenPerAgent` 5, nên theo mặc định sub-agent không thể spawn sub-agent của riêng nó ở cả hai edition.
 
-Khi một spawn request vượt quá `MaxSubagentConcurrent`, GoClaw từ chối spawn và trả về lỗi cho agent cha. Khi vượt `MaxSubagentDepth`, delegation lồng nhau qua `team_tasks` bị chặn (`SubagentDenyAlways`).
+Khi một spawn request vượt quá giới hạn concurrency, GoClaw từ chối spawn và trả về lỗi cho agent cha. Sub-agent ở độ sâu tối đa sẽ không có tool `spawn`, và lần spawn vượt quá độ sâu đó trả về `spawn depth limit reached`. `team_tasks` không khả dụng cho sub-agent ở mọi độ sâu (`SubagentDenyAlways`).
 
-Những giới hạn này là cấp edition — áp dụng cho mọi tenant trên instance GoClaw bất kể cài đặt budget per-agent.
+Các mức trần của edition áp dụng cho mọi tenant trên instance GoClaw bất kể cài đặt budget per-agent.
 
 ---
 
@@ -169,7 +169,7 @@ Tất cả giới hạn đều tùy chọn — giá trị `0` (hoặc bỏ qua t
 | Trường | Định dạng key | Mô tả |
 |-------|-----------|-------------|
 | `default` | — | Fallback cho bất kỳ người dùng nào không khớp với quy tắc cụ thể hơn |
-| `channels` | Tên channel, ví dụ `"telegram"` | Áp dụng cho tất cả người dùng trên channel đó |
+| `channels` | Tên channel instance, ví dụ `"telegram"` | Áp dụng cho tất cả người dùng trên channel đó |
 | `providers` | Tên provider, ví dụ `"anthropic"` | Áp dụng khi LLM provider đó được dùng |
 | `groups` | ID người dùng/nhóm, ví dụ `"group:telegram:-100123"` | Override theo từng người dùng hoặc nhóm |
 
@@ -178,7 +178,7 @@ Tất cả giới hạn đều tùy chọn — giá trị `0` (hoặc bỏ qua t
 Tầng channel kiểm tra quota trước khi dispatch tin nhắn đến agent. Nếu người dùng vượt giới hạn, agent không bao giờ chạy và người dùng nhận thông báo lỗi. Phản hồi bao gồm cửa sổ nào bị vượt và số đếm hiện tại:
 
 ```
-Quota exceeded: 10/10 requests this hour. Try again later.
+⚠️ Hourly request limit reached (10/10). Please try again later.
 ```
 
 ### `quota.usage` — xem trên dashboard
@@ -231,7 +231,7 @@ Một cap policy trả lời: *với scope này, trong cửa sổ thời gian n�
 | `tenant_id` | Luôn được đặt — mọi policy thuộc về một tenant |
 | `agent_id` | Giới hạn một agent (không đặt = tất cả agent trong tenant) |
 | `provider_id` | Giới hạn một LLM provider record đã cấu hình |
-| `provider_type` | Giới hạn một họ provider, ví dụ `anthropic`, `openai` |
+| `provider_type` | Giới hạn một loại provider. Phải khớp chính xác với `provider_type` của provider, ví dụ `anthropic_native`, `openai_compat` |
 | `model_id` | Giới hạn một model, ví dụ `claude-sonnet-4-5` |
 
 **Loại cửa sổ** (`window`): `hour`, `day`, `week`, hoặc `month`. Cửa sổ căn theo ranh giới lịch UTC — `day` bắt đầu lúc 00:00 UTC, `week` bắt đầu thứ Hai, `month` bắt đầu ngày 1.
@@ -286,9 +286,9 @@ Khi một reservation bị từ chối, GoClaw trả về lỗi `usage cap excee
 
 ### Truy vết quyết định
 
-Mỗi quyết định cap được ghi ở hai nơi:
+Các quyết định cap được ghi ở hai nơi:
 
-- **`usage_cap_events`** — một audit log chỉ-thêm (append-only) các quyết định `allow` / `block` / `skip` với policy, reservation key, token và chi phí ước tính/thực tế, và lý do. Truy vấn được qua events endpoint.
+- **`usage_cap_events`** — một audit log chỉ-thêm (append-only) các quyết định `block` và các quyết định `skip` cho provider được miễn (lý do `provider_not_billable_api`), với policy, reservation key, token và chi phí ước tính, và lý do. Các lần gọi được cho phép không được ghi ở đây. Truy vấn được qua events endpoint.
 - **Trace metadata** — mỗi agent trace mang một block `usage_caps` liệt kê quyết định, các policy ID khớp, reservation key, và token/chi phí ước tính so với thực tế cho mỗi lần thử gọi LLM, để bạn thấy hành vi cap inline với phần còn lại của trace.
 
 ### REST endpoint
@@ -309,7 +309,7 @@ Tất cả usage-cap endpoint yêu cầu admin Bearer token. Các thao tác ghi 
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/usage-caps/policies" \
+  "http://localhost:18790/v1/usage-caps/policies" \
   -d '{
     "agent_id": "11111111-1111-1111-1111-111111111111",
     "window": "day",
@@ -322,9 +322,9 @@ curl -X POST -H "Authorization: Bearer your-token" \
 ```bash
 curl -X POST -H "Authorization: Bearer your-token" \
   -H "Content-Type: application/json" \
-  "http://localhost:8080/v1/usage-caps/policies" \
+  "http://localhost:18790/v1/usage-caps/policies" \
   -d '{
-    "provider_type": "anthropic",
+    "provider_type": "anthropic_native",
     "window": "month",
     "max_cost_usd": 20.00
   }'
@@ -334,7 +334,7 @@ curl -X POST -H "Authorization: Bearer your-token" \
 
 ```bash
 curl -H "Authorization: Bearer your-token" \
-  "http://localhost:8080/v1/usage-caps/utilization"
+  "http://localhost:18790/v1/usage-caps/utilization"
 ```
 
 Model pricing (cung cấp cho phép tính chi phí phía sau cost cap) được cấu hình qua một bộ endpoint riêng — xem [Theo Dõi Chi Phí → Model Pricing](/cost-tracking).
@@ -370,7 +370,7 @@ Index này bao gồm 89% traces (chỉ cấp cao nhất) và làm cho các truy 
 | `quota.usage` trả về `enabled: false` | `quota.enabled` chưa đặt `true` trong config | Đặt `"enabled": true` trong `gateway.quota` |
 | Người dùng chạm quota dù ít dùng | Cache TTL là 60s — số đếm trễ tối đa 1 phút | Hành vi bình thường; increment lạc quan giảm thiểu burst nhanh |
 | `requestsToday` là 0 dù có hoạt động | Không có trace được ghi — tracing có thể bị tắt | Đảm bảo PostgreSQL kết nối và `GOCLAW_POSTGRES_DSN` được đặt |
-| Quota không được thực thi trên một channel | Tên channel trong config không khớp với key channel thực | Dùng chính xác tên channel: `telegram`, `discord`, `feishu`, `zalo`, `whatsapp` |
+| Quota không được thực thi trên một channel | Tên channel trong config không khớp với tên channel instance | Dùng chính xác tên instance hiển thị trong dashboard. Channel cấu hình trong `config.json` được đặt tên theo loại của chúng, ví dụ `telegram`, `discord`, `feishu`, `whatsapp` |
 | Tin nhắn sub-agent được tính vào quota người dùng | Không nên — chỉ trace cấp cao nhất mới được tính | Xác minh bộ lọc `parent_trace_id IS NULL`; kiểm tra xem agent có đang ủy quyền qua subagent tool không |
 
 ---

@@ -28,8 +28,10 @@ graph LR
 | Chế độ | Các agent được sandbox |
 |---|---|
 | `off` | Không có — tất cả lệnh chạy trên host (mặc định) |
-| `non-main` | Tất cả agent ngoại trừ `main` và `default` |
+| `non-main` | Mọi agent, giống `all` |
 | `all` | Mọi agent |
+
+Không có chế độ nào miễn trừ agent `main` hay `default`.
 
 ## Phạm vi Container
 
@@ -55,11 +57,11 @@ Theo mặc định, mọi container sandbox đều chạy với:
 | Giới hạn bộ nhớ | 512 MB |
 | CPUs | 1.0 |
 | Timeout thực thi | 300 giây |
-| Đầu ra tối đa | 1 MB (stdout + stderr cộng lại) |
+| Đầu ra tối đa | 1 MB cho mỗi luồng stdout và stderr |
 | Prefix container | `goclaw-sbx-` |
 | Thư mục làm việc | `/workspace` |
 
-Nếu lệnh tạo ra hơn 1 MB đầu ra, đầu ra bị cắt ngắn và thêm `...[output truncated]` vào cuối.
+Nếu lệnh tạo ra hơn 1 MB trên một trong hai luồng, luồng đó bị cắt ngắn và thêm `...[output truncated]` vào cuối. Sau đó tool `exec` rút gọn đầu ra thành công còn 30.000 ký tự trước khi agent nhìn thấy, bất kể giới hạn của sandbox là bao nhiêu.
 
 ## Cấu hình
 
@@ -119,7 +121,7 @@ GOCLAW_SANDBOX_NETWORK=false
 | `read_only_root` | bool | true | Mount filesystem root chỉ đọc |
 | `tmpfs_size_mb` | int | 0 | Kích thước mặc định cho tmpfs mounts (0 = mặc định Docker) |
 | `user` | string | — | User container, ví dụ `1000:1000` hoặc `nobody` |
-| `max_output_bytes` | int | 1048576 | Đầu ra stdout+stderr tối đa mỗi lần exec (1 MB) |
+| `max_output_bytes` | int | 1048576 | Dung lượng tối đa thu được mỗi lần exec cho từng luồng stdout và stderr (1 MB) |
 | `setup_command` | string | — | Lệnh shell chạy một lần sau khi tạo container |
 | `env` | object | — | Biến môi trường thêm vào trong container |
 | `idle_hours` | int | 24 | Dọn dẹp container idle quá N giờ |
@@ -141,9 +143,9 @@ Thư mục workspace được mount tại `/workspace` bên trong container:
 1. **Tạo** — khi lần đầu gọi exec cho một scope key, `docker run -d ... sleep infinity` khởi chạy một container tồn tại lâu dài.
 2. **Thực thi** — mỗi lệnh chạy qua `docker exec` bên trong container đang chạy.
 3. **Dọn dẹp** — goroutine nền kiểm tra mỗi `prune_interval_min` phút và xóa các container đã idle quá `idle_hours` hoặc tồn tại quá `max_age_days`.
-4. **Hủy** — `docker rm -f <id>` được gọi khi dọn dẹp, kết thúc session, hoặc `ReleaseAll` khi tắt.
+4. **Hủy** — `docker rm -f <id>` được gọi khi dọn dẹp hoặc khi `ReleaseAll` lúc tắt. Container không bị xóa khi session của nó kết thúc.
 
-Tên container theo mẫu `goclaw-sbx-<sanitized-scope-key>`, trong đó scope key được lấy từ session key, agent ID, hoặc `"shared"` tùy theo phạm vi được cấu hình.
+Tên container theo mẫu `goclaw-sbx-w<hash>-<sanitized-scope-key>`, phần sau `goclaw-sbx-` bị cắt còn 50 ký tự. Scope key được lấy từ session key, agent ID, hoặc `"shared"` tùy theo phạm vi được cấu hình. Hash bao gồm đường dẫn workspace, chế độ truy cập của nó và image, nên một phạm vi `agent` hoặc `shared` có thể có nhiều container khi các lần chạy dùng workspace khác nhau.
 
 ## Thiết lập với docker-compose
 
@@ -186,22 +188,15 @@ services:
     cap_drop: []
     cap_add:
       - NET_BIND_SERVICE
-    security_opt: []
     group_add:
       - ${DOCKER_GID:-999}
 ```
 
+Overlay không thay đổi `security_opt`, nên `no-new-privileges` từ `docker-compose.yml` gốc vẫn có hiệu lực.
+
 > **Lưu ý bảo mật:** Mount Docker socket cấp cho container GoClaw quyền kiểm soát Docker daemon của host. Chỉ dùng sandbox mode trong môi trường bạn tin tưởng tiến trình GoClaw.
 
 ## Ví dụ
-
-### Chỉ sandbox sub-agent, không phải agent chính
-
-```bash
-GOCLAW_SANDBOX_MODE=non-main
-```
-
-Agent `main` và `default` chạy lệnh trên host. Tất cả agent khác (sub-agent, worker chuyên biệt) được sandbox.
 
 ### Workspace chỉ đọc với setup tùy chỉnh
 
@@ -212,7 +207,9 @@ Agent `main` và `default` chạy lệnh trên host. Tất cả agent khác (sub
       "sandbox": {
         "mode": "all",
         "workspace_access": "ro",
-        "setup_command": "pip install -q pandas numpy",
+        "network_enabled": true,
+        "read_only_root": false,
+        "setup_command": "pip install -q --break-system-packages pandas numpy",
         "memory_mb": 1024,
         "timeout_sec": 120
       }
@@ -222,6 +219,8 @@ Agent `main` và `default` chạy lệnh trên host. Tất cả agent khác (sub
 ```
 
 `setup_command` chạy một lần sau khi tạo container. Dùng để cài sẵn các dependency để chúng có sẵn cho mọi lần `exec` tiếp theo.
+
+Cài package cần `network_enabled: true` và `read_only_root: false`: với cấu hình mặc định, container không có mạng và không thể ghi vào filesystem của nó. Cả hai cài đặt cũng áp dụng cho lệnh của chính agent, nên để giữ mức cô lập mặc định, hãy build sẵn các package vào một image tùy chỉnh và đặt `image`. Biến môi trường `GOCLAW_SANDBOX_*` ghi đè `config.json`, nên khi dùng compose overlay hãy đặt thêm `GOCLAW_SANDBOX_NETWORK=true` ở đó. Khi `setup_command` thất bại, lỗi chỉ được ghi log (`sandbox setup command failed`); container vẫn được sử dụng.
 
 ### Kiểm tra các container sandbox đang hoạt động
 
@@ -238,8 +237,8 @@ docker ps --filter "label=goclaw.sandbox=true"
 | `docker not available` trong log | Docker daemon không chạy hoặc socket chưa được mount | Khởi động Docker; đảm bảo socket được mount trong compose |
 | Lệnh thất bại với sandbox error | Docker không khả dụng lúc exec | Khởi động Docker; đảm bảo socket được mount trong compose; sandbox mode không fallback sang host |
 | `docker run failed` khi tạo container | Image không tìm thấy hoặc không đủ quyền | Build sandbox image; kiểm tra `DOCKER_GID` |
-| Đầu ra bị cắt ở 1 MB | Lệnh tạo ra đầu ra rất lớn | Tăng `max_output_bytes` hoặc pipe đầu ra vào file |
-| Container không dọn dẹp sau session | Pruner không chạy hoặc `idle_hours` quá cao | Giảm `idle_hours`; kiểm tra `sandbox pruning started` trong log |
+| Đầu ra bị cắt ngắn | Lệnh tạo ra hơn 30.000 ký tự, giới hạn riêng của tool `exec` | Ghi đầu ra vào file rồi đọc từng phần; tăng `max_output_bytes` không giúp agent nhận được nhiều đầu ra hơn |
+| Container không dọn dẹp sau session | Container tồn tại lâu hơn session cho đến khi được dọn dẹp | Giảm `idle_hours`; kiểm tra `sandbox pruning started` trong log |
 | Ghi thất bại bên trong container | `workspace_access: ro` hoặc `read_only_root: true` không có tmpfs | Chuyển sang `rw` hoặc thêm tmpfs mount cho đường dẫn đích |
 
 ## Giới hạn Workspace trong Team-Root
@@ -258,7 +257,7 @@ Sự bất đối xứng này ngăn agent team-root thay đổi workspace của 
 
 ## Tiếp theo
 
-- [Custom Tools](../advanced/custom-tools.md) — định nghĩa shell tool cũng hưởng lợi từ cô lập sandbox
+- [Custom Tools](../advanced/custom-tools.md) — mở rộng agent bằng MCP server, skill và CLI credential
 - [Exec Approval](../advanced/exec-approval.md) — yêu cầu phê duyệt từ người dùng trước khi lệnh chạy, dù có sandbox hay không
 - [Scheduling & Cron](../advanced/scheduling-cron.md) — chạy agent turn được sandbox theo lịch
 

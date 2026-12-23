@@ -41,7 +41,7 @@ secure_cli_binaries（凭证 + 默认值）
 | 字段 | 行为 |
 |------|------|
 | `deny_args` | 覆盖此 agent 的禁止参数模式 |
-| `deny_verbose` | 覆盖此 agent 的详细标志剥离规则 |
+| `deny_verbose` | 覆盖此 agent 中会导致命令被拒绝的详细标志模式 |
 | `timeout_seconds` | 覆盖此 agent 的进程超时 |
 | `tips` | 覆盖注入此 agent TOOLS.md 的提示 |
 | `enabled` | 禁用 grant 而不删除它 |
@@ -50,7 +50,7 @@ secure_cli_binaries（凭证 + 默认值）
 当 agent 运行 binary 时，GoClaw 按以下顺序应用设置：
 1. Binary 默认值
 2. Grant 覆盖（非 null 字段替换 binary 默认值）
-3. Per-grant `encrypted_env` 在执行时解密并合并到子进程环境中（仅对此 agent 覆盖 binary 级别的环境变量）
+3. 非空的 per-grant `encrypted_env` 会为此 agent 整体替换 binary 级别的环境变量。两者不会合并，因此 agent 仍需要的 binary 级别变量必须在授权中重新填写
 
 ## REST API
 
@@ -144,7 +144,7 @@ POST /v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal
 **创建带环境变量覆盖的 grant：**
 
 ```bash
-curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants \
+curl -X POST http://localhost:18790/v1/cli-credentials/{id}/agent-grants \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -178,6 +178,13 @@ curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants \
 - **`null`** — 清除环境变量覆盖（移除 `encrypted_env`）
 - **`{...}`** — 替换整个 env 映射（空 `{}` 与 `null` 效果相同）
 
+```bash
+curl -X PUT http://localhost:18790/v1/cli-credentials/{id}/agent-grants/{grantId} \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"env_vars": null}'
+```
+
 ## 获取解密环境变量
 
 `POST /v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal` 返回特定 grant 的解密明文环境变量。端点使用 POST（而非 GET）以防止 HTTP 缓存并满足 CSRF 安全要求。
@@ -189,7 +196,7 @@ curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants \
 - 每次调用均被审计：调用者 ID、租户 ID、grant ID、binary ID 和时间戳以 INFO 级别记录日志。
 
 ```bash
-curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal \
+curl -X POST http://localhost:18790/v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -210,7 +217,7 @@ curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants/{grantId
 
 并非所有环境变量名称都被接受。GoClaw 拒绝可能导致权限提升、shell 注入、TLS 绕过或数据外泄的 key。
 
-**Key 格式要求：** key 必须匹配 `^[A-Z_][A-Z0-9_]*$`——仅大写字母、数字、下划线。小写字母、空格和特殊字符（包括 Shellshock 类函数定义）均被拒绝。
+**Key 格式要求：** key 转换为大写后必须匹配 `^[A-Z_][A-Z0-9_]*$`——仅限字母、数字、下划线，且不能以数字开头。接受小写 key，下方的 denylist 不区分大小写。空格和特殊字符（包括 Shellshock 类函数定义）会被拒绝。
 
 **精确匹配拒绝：**
 

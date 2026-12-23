@@ -24,10 +24,12 @@ graph LR
 
 1. Drain in-memory buffer 1000 spans
 2. Batch-insert spans vào PostgreSQL
-3. Chuyển spans đến bất kỳ `SpanExporter` nào đã đính kèm (OTel, v.v.)
+3. Chuyển các span mới đến bất kỳ `SpanExporter` nào đã đính kèm (OTel, v.v.)
 4. Cập nhật aggregate counters mỗi trace (tổng tokens, duration, status)
 
 Traces và spans liên kết qua `trace_id`. Mỗi agent run tạo một trace; LLM call và tool invocation trong run đó trở thành child span.
+
+**Thời gian lưu trữ:** trace và các span của nó tự động bị xóa khi cũ hơn 7 ngày. Khoảng thời gian này không cấu hình được; hãy [export](#export-trace) những trace bạn muốn giữ lại.
 
 **Các loại span được ghi:**
 
@@ -36,8 +38,7 @@ Traces và spans liên kết qua `trace_id`. Mỗi agent run tạo một trace; 
 | `llm_call` | Model, tokens vào/ra, finish reason, latency |
 | `tool_call` | Tên tool, call ID, duration, status |
 | `agent` | Toàn bộ run lifecycle, output preview |
-| `embedding` | Tạo embedding cho vector store |
-| `event` | Marker sự kiện rời rạc (không có duration) |
+| `event` | Sự kiện rời rạc, ví dụ một lần chạy hook |
 
 ## Xem Traces
 
@@ -52,14 +53,24 @@ Traces UI bao gồm:
 
 ### Verbose Mode
 
-Mặc định, input message bị cắt còn 500 ký tự trong span preview. Để lưu toàn bộ LLM input (hữu ích khi debug):
+Mặc định, input và output preview của một agent run bị cắt còn 40.000 ký tự, nên phần lớn prompt được lưu đầy đủ. Span của sub-agent được spawn dùng giới hạn 500 ký tự và không ghi LLM input. Để lưu preview dài hơn (hữu ích khi debug):
 
 ```bash
 export GOCLAW_TRACE_VERBOSE=1
 ./goclaw
 ```
 
-Ở verbose mode, LLM span lưu đầy đủ input/output tối đa 200 KB; tool span lưu đầy đủ input và output tối đa 200 KB.
+Ở verbose mode, LLM span và tool span lưu input và output tối đa 200.000 ký tự (100.000 với span của sub-agent).
+
+Mọi giá trị không rỗng đều bật verbose mode, kể cả `0`. File `docker-compose.yml` đi kèm đặt biến này thành `0` khi bạn không đặt, nên verbose mode được bật khi chạy bằng Docker Compose. Để tắt ở đó, đặt biến thành giá trị rỗng trong một file override:
+
+```yaml
+# docker-compose.override.yml, truyền vào làm file -f cuối cùng
+services:
+  goclaw:
+    environment:
+      - GOCLAW_TRACE_VERBOSE=
+```
 
 > Chỉ dùng verbose mode ở môi trường dev — full message có thể rất lớn.
 
@@ -161,6 +172,8 @@ Hoặc qua `config.json`:
 
 Spans được export theo `gen_ai.*` semantic conventions (OpenTelemetry GenAI SIG), cộng thêm các `goclaw.*` custom attributes để liên kết với PostgreSQL trace store.
 
+LLM, tool và agent span được export ngay khi bắt đầu. Kết quả của chúng (token count, finish reason, duration, thời điểm kết thúc, output và trạng thái lỗi) chỉ được ghi vào PostgreSQL, nên hãy tra cứu ở đó hoặc trên dashboard theo `goclaw.trace_id`.
+
 OTel exporter batch spans với max batch size 100 và timeout 5 giây.
 
 ## Tích hợp Jaeger
@@ -208,19 +221,16 @@ services:
 |-----------|-------|
 | `gen_ai.request.model` | Tên LLM model |
 | `gen_ai.system` | Provider (anthropic, openai, v.v.) |
-| `gen_ai.usage.input_tokens` | Tokens dùng làm input |
-| `gen_ai.usage.output_tokens` | Tokens sinh ra làm output |
-| `gen_ai.response.finish_reason` | Lý do model dừng |
-| `goclaw.span_type` | `llm_call`, `tool_call`, `agent`, `embedding`, `event` |
+| `goclaw.span_type` | `llm_call`, `tool_call`, `agent`, `event` |
 | `goclaw.tool.name` | Tên tool cho tool span |
 | `goclaw.trace_id` | UUID liên kết về PostgreSQL |
-| `goclaw.duration_ms` | Wall-clock duration |
+| `goclaw.duration_ms` | Wall-clock duration (chỉ `event` span) |
 
 ## Phân tích Usage
 
-GoClaw tổng hợp token counts và chi phí thành hourly snapshots qua background worker (chạy lúc HH:05:00 UTC). Dữ liệu này cung cấp cho biểu đồ usage trên dashboard và API endpoint `/v1/usage`.
+GoClaw tổng hợp token counts và chi phí thành hourly snapshots qua background worker (chạy lúc HH:05:00 UTC). Dữ liệu này cung cấp cho biểu đồ usage trên dashboard và các API endpoint `/v1/usage/timeseries`, `/v1/usage/breakdown` và `/v1/usage/summary`.
 
-Bảng `usage_snapshots` lưu trữ aggregates được tính sẵn theo agent, user, và provider — giúp dashboard query nhanh ngay cả với hàng triệu spans. Khi khởi động, worker tự động backfill các giờ bị bỏ lỡ.
+Bảng `usage_snapshots` lưu trữ aggregates được tính sẵn theo giờ, agent, provider, model, channel và tenant (user chỉ ở dạng số lượng duy nhất) — giúp dashboard query nhanh ngay cả với hàng triệu spans. Khi khởi động, worker tự động backfill các giờ bị bỏ lỡ.
 
 Bảng `activity_logs` ghi lại hành động admin, thay đổi config, và sự kiện bảo mật như một audit trail.
 
@@ -241,7 +251,7 @@ WebSocket client đã kết nối có thể subscribe nhận live log events. T�
 | Không có span trong Jaeger | Binary build thiếu `-tags otel` | Rebuild với `go build -tags otel` |
 | `GOCLAW_TELEMETRY_ENABLED` bị bỏ qua | Thiếu OTel build tag | Kiểm tra `ENABLE_OTEL: "true"` trong docker build args |
 | Span buffer full (log warning) | Agent throughput cao | Tăng buffer hoặc giảm flush interval trong code |
-| Input preview bị cắt | Hành vi bình thường | Đặt `GOCLAW_TRACE_VERBOSE=1` để lấy full input |
+| Input preview bị cắt | Input dài hơn giới hạn preview (mặc định 40.000 ký tự) | Đặt `GOCLAW_TRACE_VERBOSE=1` để nâng giới hạn lên 200.000 |
 | Spans xuất hiện trong DB nhưng không trong Jaeger | Endpoint cấu hình sai | Kiểm tra `GOCLAW_TELEMETRY_ENDPOINT` và khả năng kết nối port |
 
 ## Tiếp theo

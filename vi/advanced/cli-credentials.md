@@ -41,7 +41,7 @@ Bảng `secure_cli_agent_grants` liên kết binary với agent cụ thể và t
 | Trường | Hành vi |
 |--------|---------|
 | `deny_args` | Override pattern argument bị cấm cho agent này |
-| `deny_verbose` | Override loại bỏ verbose flag cho agent này |
+| `deny_verbose` | Override các pattern verbose flag khiến lệnh bị từ chối cho agent này |
 | `timeout_seconds` | Override timeout process cho agent này |
 | `tips` | Override gợi ý inject vào TOOLS.md cho agent này |
 | `enabled` | Vô hiệu hóa grant mà không xóa |
@@ -50,7 +50,7 @@ Bảng `secure_cli_agent_grants` liên kết binary với agent cụ thể và t
 Khi agent chạy binary, GoClaw áp dụng cài đặt theo thứ tự:
 1. Mặc định của binary
 2. Override từ grant (trường khác null sẽ thay thế mặc định binary)
-3. `encrypted_env` per-grant được giải mã và merge vào môi trường child process lúc thực thi (override env var ở cấp binary cho agent này)
+3. `encrypted_env` per-grant không rỗng sẽ thay thế toàn bộ env var ở cấp binary cho agent này. Hai bên không được merge, nên hãy khai báo lại trong grant mọi biến ở cấp binary mà agent vẫn cần
 
 ## REST API
 
@@ -144,7 +144,7 @@ Từ migration `000058`, mỗi hàng `secure_cli_agent_grants` có thể mang c�
 **Tạo grant với env override:**
 
 ```bash
-curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants \
+curl -X POST http://localhost:18790/v1/cli-credentials/{id}/agent-grants \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -178,6 +178,13 @@ Gửi `env_vars` trong body `PUT`. Ba trạng thái:
 - **`null`** — xóa env override (xóa `encrypted_env`)
 - **`{...}`** — thay thế toàn bộ env map (`{}` rỗng được xử lý như `null`)
 
+```bash
+curl -X PUT http://localhost:18790/v1/cli-credentials/{id}/agent-grants/{grantId} \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"env_vars": null}'
+```
+
 ## Reveal Env Var Đã Giải Mã
 
 `POST /v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal` trả về env var plaintext đã giải mã của một grant cụ thể. Endpoint dùng POST (không phải GET) để ngăn HTTP caching và đảm bảo CSRF safety.
@@ -189,7 +196,7 @@ Gửi `env_vars` trong body `PUT`. Ba trạng thái:
 - Mọi lần gọi đều được audit: caller ID, tenant ID, grant ID, binary ID, và timestamp được log ở mức INFO.
 
 ```bash
-curl -X POST http://localhost:8080/v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal \
+curl -X POST http://localhost:18790/v1/cli-credentials/{id}/agent-grants/{grantId}/env:reveal \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -210,7 +217,7 @@ Trả về `{"env_vars": {}}` khi grant không có env override.
 
 Không phải tất cả tên biến môi trường đều được chấp nhận. GoClaw từ chối các key có thể cho phép leo thang đặc quyền, shell injection, TLS bypass, hoặc exfiltration.
 
-**Yêu cầu hình dạng key:** key phải khớp `^[A-Z_][A-Z0-9_]*$` — chỉ chữ hoa, chữ số, gạch dưới. Chữ thường, khoảng trắng, và ký tự đặc biệt (bao gồm function definition kiểu Shellshock) bị từ chối.
+**Yêu cầu hình dạng key:** key phải khớp `^[A-Z_][A-Z0-9_]*$` sau khi được chuyển sang chữ hoa — chỉ chữ cái, chữ số, gạch dưới, không bắt đầu bằng chữ số. Key chữ thường được chấp nhận, và denylist bên dưới không phân biệt hoa thường. Khoảng trắng và ký tự đặc biệt (bao gồm function definition kiểu Shellshock) bị từ chối.
 
 **Từ chối chính xác:**
 

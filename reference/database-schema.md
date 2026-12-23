@@ -11,7 +11,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";  -- UUID v7 generation
 CREATE EXTENSION IF NOT EXISTS "vector";    -- pgvector for embeddings
 ```
 
-A custom `uuid_generate_v7()` function provides time-ordered UUIDs. All primary keys use this function by default.
+A custom `uuid_generate_v7()` function provides time-ordered UUIDs, and most primary keys use it by default. Some tables default to `gen_random_uuid()` instead (for example `episodic_summaries`, `vault_*`, `hooks`, `webhooks`, `usage_cap_*`, `usage_pricing_*`, `browser_cookies`), and a few have no default because the gateway sets the ID (for example `api_keys`, `tenants`, `workstations`, `usage_events`).
 
 Schema versions are tracked by `golang-migrate`. Run `goclaw migrate up` or `goclaw upgrade` to apply all migrations. Current schema version: **80**.
 
@@ -24,7 +24,7 @@ SQLite (desktop build) does not support `pgvector` operations. The following fea
 - `vault_documents` semantic linking (auto-link via vector similarity)
 - `kg_entities` semantic search (HNSW index on `embedding`)
 
-On SQLite, these tables exist but vector columns are unused. Keyword (FTS) search and all other features function normally.
+On SQLite, these tables exist without the vector and `tsvector` columns, and keyword search uses `LIKE` matching instead of full-text search. The `usage_pricing_*`, `usage_cap_*`, and `vault_versions` tables do not exist there, so usage caps and agent monthly budgets are not enforced on SQLite.
 
 ---
 
@@ -49,8 +49,6 @@ erDiagram
     agents ||--o{ kg_relations : "has"
     agents ||--o{ usage_snapshots : "measured in"
     agent_teams ||--o{ team_tasks : "has"
-    agent_teams ||--o{ team_messages : "has"
-    agent_teams ||--o{ team_workspace_files : "stores"
     memory_documents ||--o{ memory_chunks : "split into"
     cron_jobs ||--o{ cron_run_logs : "logs"
     traces ||--o{ spans : "contains"
@@ -61,8 +59,7 @@ erDiagram
     kg_entities ||--o{ kg_relations : "source of"
     team_tasks ||--o{ team_task_comments : "has"
     team_tasks ||--o{ team_task_events : "logs"
-    team_workspace_files ||--o{ team_workspace_file_versions : "versioned by"
-    team_workspace_files ||--o{ team_workspace_comments : "commented on"
+    team_tasks ||--o{ team_task_attachments : "has"
     agents ||--o| agent_heartbeats : "has"
     agent_heartbeats ||--o{ heartbeat_run_logs : "logs"
     agents ||--o{ agent_config_permissions : "has"
@@ -73,6 +70,8 @@ erDiagram
 
 ## Tables
 
+> **Tenant scope:** migration 027 added a `tenant_id UUID NOT NULL` column (FK → `tenants`) to the tables created before it, such as `llm_providers`, `agents`, `sessions`, `skills`, `traces`, and `usage_snapshots`. The column listings of those older tables leave it out. `api_keys.tenant_id` is nullable, and `builtin_tools`, `cron_run_logs`, `agent_heartbeats`, and `heartbeat_run_logs` have no such column.
+
 ### `llm_providers`
 
 Registered LLM providers. API keys are encrypted with AES-256-GCM.
@@ -80,9 +79,9 @@ Registered LLM providers. API keys are encrypted with AES-256-GCM.
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
 | `id` | UUID | PK | UUID v7 |
-| `name` | VARCHAR(50) | UNIQUE NOT NULL | Identifier (e.g. `openrouter`) |
+| `name` | VARCHAR(50) | NOT NULL, unique per tenant | Identifier (e.g. `openrouter`) |
 | `display_name` | VARCHAR(255) | | Human-readable name |
-| `provider_type` | VARCHAR(30) | NOT NULL DEFAULT `openai_compat` | `openai_compat` or `anthropic` |
+| `provider_type` | VARCHAR(30) | NOT NULL DEFAULT `openai_compat` | `openai_compat`, `anthropic_native`, `gemini_native`, `chatgpt_oauth`, `claude_cli`, and others |
 | `api_base` | TEXT | | Custom endpoint URL |
 | `api_key` | TEXT | | Encrypted API key |
 | `enabled` | BOOLEAN | NOT NULL DEFAULT true | |
@@ -99,7 +98,7 @@ Core agent records. Each agent has its own context, tools, and model configurati
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
 | `id` | UUID | PK | UUID v7 |
-| `agent_key` | VARCHAR(100) | UNIQUE NOT NULL | Slug identifier (e.g. `researcher`) |
+| `agent_key` | VARCHAR(100) | NOT NULL, unique per tenant among non-deleted agents | Slug identifier (e.g. `researcher`) |
 | `display_name` | VARCHAR(255) | | UI display name |
 | `owner_id` | VARCHAR(255) | NOT NULL | User ID of creator |
 | `provider` | VARCHAR(50) | NOT NULL DEFAULT `openrouter` | LLM provider |
@@ -114,15 +113,22 @@ Core agent records. Each agent has its own context, tools, and model configurati
 | `memory_config` | JSONB | | Memory system configuration |
 | `compaction_config` | JSONB | | Session compaction configuration |
 | `context_pruning` | JSONB | | Context pruning configuration |
-| `other_config` | JSONB | NOT NULL DEFAULT `{}` | Miscellaneous config (e.g. `description` for summoning) |
+| `other_config` | JSONB | NOT NULL DEFAULT `{}` | Miscellaneous config without a dedicated column |
+| `emoji` | TEXT | NOT NULL DEFAULT `''` | Agent emoji (migration 037) |
+| `agent_description` | TEXT | NOT NULL DEFAULT `''` | Description used for summoning (migration 037) |
+| `thinking_level` | TEXT | NOT NULL DEFAULT `''` | Thinking level (migration 037) |
+| `max_tokens` | INT | NOT NULL DEFAULT 0 | Max output tokens; 0 = default (migration 037) |
+| `self_evolve` / `skill_evolve` | BOOLEAN | NOT NULL DEFAULT false | Self-evolution toggles (migration 037) |
+| `skill_nudge_interval` | INT | NOT NULL DEFAULT 0 | Skill evolution nudge interval (migration 037) |
+| `reasoning_config`, `workspace_sharing`, `chatgpt_oauth_routing`, `shell_deny_groups`, `kg_dedup_config` | JSONB | NOT NULL DEFAULT `{}` | Per-agent settings (migration 037) |
 | `is_default` | BOOLEAN | NOT NULL DEFAULT false | Marks the default agent |
 | `agent_type` | VARCHAR(20) | NOT NULL DEFAULT `open` | `open` or `predefined` |
-| `status` | VARCHAR(20) | DEFAULT `active` | `active`, `inactive`, `summoning` |
+| `status` | VARCHAR(20) | DEFAULT `active` | `active`, `inactive`, `summoning`, `summon_failed` |
 | `frontmatter` | TEXT | | Short expertise summary for delegation and UI |
 | `tsv` | tsvector | GENERATED ALWAYS | Full-text search vector (display_name + frontmatter) |
 | `embedding` | vector(1536) | | Semantic search embedding |
-| `budget_monthly_cents` | INTEGER | | Monthly spend cap in USD cents; NULL = unlimited (migration 015). Migration 072 bridges any non-NULL value into a `month`-window `usage_cap_policies` row with `source = 'agent_budget_monthly_cents'` (1 cent = 10,000 micros). |
-| `model_fallback` | JSONB | NOT NULL DEFAULT `{}` | Ordered array of fallback model identifiers tried when primary model fails (migration 065) |
+| `budget_monthly_cents` | INTEGER | | Monthly spend cap in USD cents; NULL or 0 = unlimited (migration 015). Migration 072 bridges any positive value into a `month`-window `usage_cap_policies` row with `source = 'agent_budget_monthly_cents'` (1 cent = 10,000 micros). |
+| `model_fallback` | JSONB | NOT NULL DEFAULT `{}` | Fallback settings: an object with `enabled`, `strategy` (`priority_order`), `candidates` (ordered `{provider, model}` list), and optional `max_attempts` / `cooldown_enabled` (migration 065) |
 | `created_at` | TIMESTAMPTZ | DEFAULT NOW() | |
 | `updated_at` | TIMESTAMPTZ | DEFAULT NOW() | |
 | `deleted_at` | TIMESTAMPTZ | | Soft delete timestamp |
@@ -219,7 +225,7 @@ Chat sessions. One session per channel/user/agent combination.
 | Column | Type | Description |
 |--------|------|-------------|
 | `id` | UUID PK | |
-| `session_key` | VARCHAR(500) UNIQUE | Composite key (e.g. `telegram:123456789`) |
+| `session_key` | VARCHAR(500), unique per tenant | Composite key (e.g. `telegram:123456789`) |
 | `agent_id` | UUID FK → agents | |
 | `user_id` | VARCHAR(255) | |
 | `messages` | JSONB DEFAULT `[]` | Full message history |
@@ -298,12 +304,12 @@ Uploaded skill packages with BM25 + semantic search.
 |--------|------|-------------|
 | `id` | UUID PK | |
 | `name` | VARCHAR(255) | Display name |
-| `slug` | VARCHAR(255) UNIQUE | URL-safe identifier |
+| `slug` | VARCHAR(255), unique per tenant | URL-safe identifier |
 | `description` | TEXT | Short description |
 | `owner_id` | VARCHAR(255) | Creator user ID |
-| `visibility` | VARCHAR(10) DEFAULT `private` | `private` or `public` |
+| `visibility` | VARCHAR(10) DEFAULT `private` | `private`, `internal` (set when the skill is granted to an agent or user), or `public` |
 | `version` | INT DEFAULT 1 | Version counter |
-| `status` | VARCHAR(20) DEFAULT `active` | `active` or `archived` |
+| `status` | VARCHAR(20) DEFAULT `active` | `active`, `archived`, or `deleted` |
 | `frontmatter` | JSONB | Skill metadata from SKILL.md |
 | `file_path` | TEXT | Filesystem path to skill content |
 | `file_size` | BIGINT | File size in bytes |
@@ -381,7 +387,7 @@ Device pairing flow (channel users requesting access).
 | `metadata` | JSONB DEFAULT `{}` | Arbitrary pairing metadata (migration 011) |
 | `expires_at` | TIMESTAMPTZ | Pairing expiry; NULL = no expiry (migration 021) |
 
-**Unique:** `(sender_id, channel)`
+**Unique:** `(tenant_id, sender_id, channel)`
 
 > `pairing_requests` also received `metadata JSONB DEFAULT '{}'` in migration 011.
 
@@ -401,7 +407,7 @@ LLM call tracing.
 | `session_key` | TEXT | |
 | `run_id` | TEXT | |
 | `parent_trace_id` | UUID | For delegation — links to parent run's trace |
-| `status` | VARCHAR(20) | `running`, `ok`, `error` |
+| `status` | VARCHAR(20) | `running`, `completed`, `error`, `cancelled` |
 | `total_input_tokens` | INT | |
 | `total_output_tokens` | INT | |
 | `total_cost` | NUMERIC(12,6) | Estimated cost |
@@ -412,7 +418,7 @@ LLM call tracing.
 
 **`spans`** — individual LLM calls and tool invocations within a trace:
 
-Key columns: `trace_id`, `parent_span_id`, `span_type` (`llm`, `tool`, `agent`), `model`, `provider`, `input_tokens`, `output_tokens`, `total_cost`, `tool_name`, `finish_reason`.
+Key columns: `trace_id`, `parent_span_id`, `span_type` (`llm_call`, `tool_call`, `agent`, `event`), `model`, `provider`, `input_tokens`, `output_tokens`, `total_cost`, `tool_name`, `finish_reason`.
 
 **Indexes:** Optimized for agent+time, user+time, session, status=error. Partial index `idx_traces_quota` on `(user_id, created_at DESC)` filters `parent_trace_id IS NULL` for quota counting. Both `traces` and `spans` have `team_id UUID FK → agent_teams` (nullable, migration 019) with partial indexes. `traces` also has `idx_traces_start_root` on `(start_time DESC) WHERE parent_trace_id IS NULL` and `spans` has `idx_spans_trace_type` on `(trace_id, span_type)` (migration 016).
 
@@ -425,7 +431,7 @@ External MCP (Model Context Protocol) tool providers.
 | Column | Type | Description |
 |--------|------|-------------|
 | `id` | UUID PK | |
-| `name` | VARCHAR(255) UNIQUE | Server name |
+| `name` | VARCHAR(255), unique per tenant | Server name |
 | `transport` | VARCHAR(50) | `stdio`, `sse`, `streamable-http` |
 | `command` | TEXT | Stdio: command to spawn |
 | `args` | JSONB | Stdio: arguments |
@@ -445,22 +451,7 @@ External MCP (Model Context Protocol) tool providers.
 
 ### `custom_tools`
 
-Dynamic shell-command-backed tools managed via the API.
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `id` | UUID PK | |
-| `name` | VARCHAR(100) | Tool name |
-| `description` | TEXT | Shown to the LLM |
-| `parameters` | JSONB | JSON Schema for tool parameters |
-| `command` | TEXT | Shell command to execute |
-| `working_dir` | TEXT | Working directory |
-| `timeout_seconds` | INT DEFAULT 60 | |
-| `env` | BYTEA | Encrypted environment variables |
-| `agent_id` | UUID FK → agents (nullable) | Null = global tool |
-| `enabled` | BOOLEAN DEFAULT true | |
-
-**Unique:** name globally (when `agent_id IS NULL`), `(name, agent_id)` per agent.
+> **Removed in migration 027.**
 
 ---
 
@@ -471,7 +462,7 @@ Database-managed channel connections (replaces static config-file channel setup)
 | Column | Type | Description |
 |--------|------|-------------|
 | `id` | UUID PK | |
-| `name` | VARCHAR(100) UNIQUE | Instance name |
+| `name` | VARCHAR(100), unique per tenant | Instance name |
 | `channel_type` | VARCHAR(50) | `telegram`, `discord`, `feishu`, `zalo_oa`, `zalo_personal`, `whatsapp` |
 | `agent_id` | UUID FK → agents | Bound agent |
 | `credentials` | BYTEA | Encrypted channel credentials |
@@ -503,7 +494,7 @@ Collaborative multi-agent coordination.
 
 **`agent_teams`** — team records with a lead agent.
 
-**`agent_team_members`** — many-to-many `(team_id, agent_id)` with role (`lead`, `member`).
+**`agent_team_members`** — many-to-many `(team_id, agent_id)` with role (`lead`, `member`, `reviewer`).
 
 **`team_tasks`** — shared task list:
 
@@ -511,14 +502,14 @@ Collaborative multi-agent coordination.
 |--------|------|-------------|
 | `subject` | VARCHAR(500) | Task title |
 | `description` | TEXT | Full task description |
-| `status` | VARCHAR(20) DEFAULT `pending` | `pending`, `in_progress`, `completed`, `cancelled` |
+| `status` | VARCHAR(20) DEFAULT `pending` | `pending`, `in_progress`, `in_review`, `blocked`, `completed`, `failed`, `cancelled`, `stale` |
 | `owner_agent_id` | UUID | Agent that claimed the task |
 | `blocked_by` | UUID[] DEFAULT `{}` | Task IDs this task is blocked by |
 | `priority` | INT DEFAULT 0 | Higher = higher priority |
 | `result` | TEXT | Task output |
 | `task_type` | VARCHAR(30) DEFAULT `general` | Task category (migration 018) |
-| `task_number` | INT DEFAULT 0 | Sequential number per team (migration 018) |
-| `identifier` | VARCHAR(20) | Human-readable ID e.g. `TSK-1` (migration 018) |
+| `task_number` | INT DEFAULT 0 | Sequential number per team and chat (migration 018) |
+| `identifier` | VARCHAR(20) | Human-readable ID e.g. `T-001-ab12` (migration 018) |
 | `created_by_agent_id` | UUID FK → agents | Agent that created the task (migration 018) |
 | `assignee_user_id` | VARCHAR(255) | Human user assignee (migration 018) |
 | `parent_id` | UUID FK → team_tasks | Parent task for subtasks (migration 018) |
@@ -537,7 +528,7 @@ Collaborative multi-agent coordination.
 
 **Indexes:** `parent_id` (partial), `(team_id, channel, chat_id)`, `(team_id, task_type)`, `lock_expires_at` (partial in_progress), `(team_id, identifier)` (unique partial), `followup_at` (partial in_progress), `blocked_by` (GIN), `(team_id, owner_agent_id, status)`
 
-**`team_messages`** — peer-to-peer mailbox between agents within a team. Received `confidence_score FLOAT` in migration 021.
+**`team_messages`** — removed in migration 024.
 
 ---
 
@@ -563,8 +554,11 @@ Encrypted key-value store for secrets that override `config.json` values (manage
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `key` | VARCHAR(100) PK | Secret key name |
+| `key` | VARCHAR(100) | Secret key name |
 | `value` | BYTEA | AES-256-GCM encrypted value |
+| `tenant_id` | UUID FK → tenants | Owning tenant |
+
+**PK:** `(key, tenant_id)`
 
 ---
 
@@ -657,7 +651,7 @@ Global unified contact directory auto-collected from all channel interactions. N
 | `display_name` | VARCHAR(255) | | Resolved display name |
 | `username` | VARCHAR(255) | | Platform username/handle |
 | `avatar_url` | TEXT | | Profile image URL |
-| `peer_kind` | VARCHAR(20) | | e.g. `user`, `bot`, `group` |
+| `peer_kind` | VARCHAR(20) | | `direct` or `group` |
 | `metadata` | JSONB | DEFAULT `{}` | Extra platform-specific data |
 | `thread_id` | VARCHAR(100) | | Thread/topic identifier within a chat (migration 035) |
 | `thread_type` | VARCHAR(20) | | Thread type classifier (migration 035) |
@@ -721,7 +715,7 @@ Hourly pre-aggregated metrics per agent/provider/model/channel combination. Popu
 | `kg_relations` | INT DEFAULT 0 | Point-in-time KG relation count |
 | `created_at` | TIMESTAMPTZ | |
 
-**Unique:** `(bucket_hour, COALESCE(agent_id, '00000000...'), provider, model, channel)` — enables safe upserts.
+**Unique:** `(bucket_hour, COALESCE(agent_id, '00000000...'), provider, model, channel, tenant_id)` — enables safe upserts.
 
 **Indexes:** `bucket_hour DESC`, `(agent_id, bucket_hour DESC)`, `(provider, bucket_hour DESC)` (partial non-empty), `(channel, bucket_hour DESC)` (partial non-empty)
 
@@ -729,63 +723,46 @@ Hourly pre-aggregated metrics per agent/provider/model/channel combination. Popu
 
 ### `team_workspace_files`
 
-Shared file storage scoped by `(team_id, chat_id)`. Supports pinning, tagging, and soft-archiving. (migration 018)
-
-| Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
-| `id` | UUID | PK | UUID v7 |
-| `team_id` | UUID FK → agent_teams | NOT NULL | Owning team |
-| `channel` | VARCHAR(50) DEFAULT `''` | | Channel context |
-| `chat_id` | VARCHAR(255) DEFAULT `''` | | System-derived user/chat ID |
-| `file_name` | VARCHAR(255) | NOT NULL | Display file name |
-| `mime_type` | VARCHAR(100) | | MIME type |
-| `file_path` | TEXT | NOT NULL | Storage path |
-| `size_bytes` | BIGINT DEFAULT 0 | | File size |
-| `uploaded_by` | UUID FK → agents | NOT NULL | Uploader agent |
-| `task_id` | UUID FK → team_tasks (nullable) | | Linked task |
-| `pinned` | BOOLEAN DEFAULT false | | Pinned to workspace |
-| `tags` | TEXT[] DEFAULT `{}` | | Searchable tags |
-| `metadata` | JSONB | | Extra metadata |
-| `archived_at` | TIMESTAMPTZ | | Soft delete timestamp |
-| `created_at` / `updated_at` | TIMESTAMPTZ | | |
-
-**Unique:** `(team_id, chat_id, file_name)`
-
-**Indexes:** `(team_id, chat_id)`, `uploaded_by`, `task_id` (partial), `archived_at` (partial), `(team_id, pinned)` (partial true), `tags` (GIN)
+> **Removed in migration 024.** Files are now attached to tasks through [`team_task_attachments`](#team_task_attachments).
 
 ---
 
 ### `team_workspace_file_versions`
 
-Version history for workspace files. Each upload of a new version creates a row. (migration 018)
-
-| Column | Type | Constraints | Description |
-|--------|------|-------------|-------------|
-| `id` | UUID | PK | UUID v7 |
-| `file_id` | UUID FK → team_workspace_files | NOT NULL | Parent file |
-| `version` | INT | NOT NULL | Version number |
-| `file_path` | TEXT | NOT NULL | Storage path for this version |
-| `size_bytes` | BIGINT DEFAULT 0 | | |
-| `uploaded_by` | UUID FK → agents | NOT NULL | |
-| `created_at` | TIMESTAMPTZ | NOT NULL | |
-
-**Unique:** `(file_id, version)`
+> **Removed in migration 024.**
 
 ---
 
 ### `team_workspace_comments`
 
-Annotations on workspace files. (migration 018)
+> **Removed in migration 024.**
+
+---
+
+### `team_task_attachments`
+
+Files attached to a team task, referenced by path. (migration 024; `tenant_id` added migration 027, `custom_scope` added migration 043, `base_name` added migration 048)
 
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
 | `id` | UUID | PK | UUID v7 |
-| `file_id` | UUID FK → team_workspace_files | NOT NULL | Commented file |
-| `agent_id` | UUID FK → agents | NOT NULL | Commenting agent |
-| `content` | TEXT | NOT NULL | Comment text |
-| `created_at` | TIMESTAMPTZ | NOT NULL | |
+| `task_id` | UUID FK → team_tasks | NOT NULL ON DELETE CASCADE | Parent task |
+| `team_id` | UUID FK → agent_teams | NOT NULL ON DELETE CASCADE | Owning team |
+| `chat_id` | VARCHAR(255) | NOT NULL DEFAULT `''` | Chat scope |
+| `path` | TEXT | NOT NULL | File path |
+| `file_size` | BIGINT | NOT NULL DEFAULT 0 | File size in bytes |
+| `mime_type` | VARCHAR(100) | DEFAULT `''` | MIME type |
+| `created_by_agent_id` | UUID FK → agents (nullable) | | Agent that attached the file |
+| `created_by_sender_id` | VARCHAR(255) | DEFAULT `''` | Channel user that attached the file |
+| `metadata` | JSONB | NOT NULL DEFAULT `{}` | Extra metadata |
+| `base_name` | TEXT GENERATED ALWAYS | | Lowercase file name taken from `path` |
+| `custom_scope` | VARCHAR(255) | | Future extensibility |
+| `tenant_id` | UUID FK → tenants | NOT NULL | Owning tenant |
+| `created_at` | TIMESTAMPTZ | NOT NULL DEFAULT NOW() | |
 
-**Index:** `file_id`
+**Unique:** `(task_id, path)`
+
+**Indexes:** `task_id`, `team_id`, `tenant_id`, `(tenant_id, base_name)`
 
 ---
 
@@ -838,7 +815,7 @@ Credential injection configuration for the Exec tool (Direct Exec Mode). Admins 
 | `description` | TEXT | NOT NULL DEFAULT `''` | Admin-facing description |
 | `encrypted_env` | BYTEA | NOT NULL | AES-256-GCM encrypted JSON env map |
 | `deny_args` | JSONB DEFAULT `[]` | | Regex patterns of forbidden argument prefixes |
-| `deny_verbose` | JSONB DEFAULT `[]` | | Verbose flag patterns to strip |
+| `deny_verbose` | JSONB DEFAULT `[]` | | Verbose flag patterns; a command that uses one is rejected |
 | `timeout_seconds` | INT DEFAULT 30 | | Process timeout |
 | `tips` | TEXT DEFAULT `''` | | Hint injected into TOOLS.md context |
 | `is_global` | BOOLEAN | NOT NULL DEFAULT true | If true, available to all agents; if false, only agents with an explicit grant |
@@ -920,7 +897,7 @@ Execution log for each heartbeat run. (migration 022)
 | `id` | UUID | PK | UUID v7 |
 | `heartbeat_id` | UUID FK → agent_heartbeats | NOT NULL ON DELETE CASCADE | Parent heartbeat config |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | Owning agent |
-| `status` | VARCHAR(20) | NOT NULL | `ok`, `error`, `skipped` |
+| `status` | VARCHAR(20) | NOT NULL | `ok`, `error`, `skipped`, `suppressed` |
 | `summary` | TEXT | | Short run summary |
 | `error` | TEXT | | Error message if failed |
 | `duration_ms` | INT | | Run duration in milliseconds |
@@ -1023,26 +1000,26 @@ Centralized key-value store for per-tenant system settings. Falls back to master
 | 43 | Adds `team_id` and `custom_scope` to `vault_documents`; replaces old unique constraint with team-aware composite; adds `trg_vault_docs_team_null_scope` trigger; adds `custom_scope` to `vault_links`, `vault_versions`, `memory_documents`, `memory_chunks`, `team_tasks`, `team_task_attachments`, `team_task_comments`, `team_task_events`, `subagent_tasks` |
 | 44 | Seeds `AGENTS_CORE.md` and `AGENTS_TASK.md` context files for all existing agents that lack them; removes deprecated `AGENTS_MINIMAL.md` entries |
 | 45 | Adds `recall_count`, `recall_score`, `last_recalled_at` to `episodic_summaries`; partial index `idx_episodic_recall_unpromoted` on `(agent_id, user_id, recall_score DESC)` where `promoted_at IS NULL` |
-| 46 | Makes `vault_documents.agent_id` nullable for team-scoped and tenant-shared files; FK on delete changes from CASCADE to SET NULL; replaces unique index with tenant_id-leading + COALESCE; adds `trg_vault_docs_agent_null_scope_fix` trigger; partial index `idx_vault_docs_agent_scope` |
+| 46 | Makes `vault_documents.agent_id` nullable for team-scoped and tenant-shared files; FK on delete changes from CASCADE to SET NULL; replaces unique index with tenant_id-leading + COALESCE; adds `trg_vault_docs_agent_null_scope` trigger; partial index `idx_vault_docs_agent_scope` |
 | 47 | Adds unique constraint `uq_cron_jobs_agent_tenant_name` on `cron_jobs(agent_id, tenant_id, name)` after dedup; adds `path_basename` generated column and `idx_vault_docs_basename` index to `vault_documents` |
-| 48 | `vault_media_linking` — adds `base_name` generated column `lower(regexp_replace(file_path, '.+/', ''))` to `team_task_attachments` for basename-based vault linking; adds `metadata JSONB NOT NULL DEFAULT '{}'` to `vault_links` for enrichment pipeline metadata; fixes CASCADE FK constraints on vault-related tables |
-| 49 | `vault_path_prefix_index` — adds concurrent index `idx_vault_docs_path_prefix` on `vault_documents(path text_pattern_ops)` for fast `LIKE 'prefix%'` queries |
+| 48 | `vault_media_linking` — adds `base_name` generated column `lower(regexp_replace(path, '.+/', ''))` to `team_task_attachments` for basename-based vault linking; adds `metadata JSONB NOT NULL DEFAULT '{}'` to `vault_links` for enrichment pipeline metadata; fixes CASCADE FK constraints on vault-related tables |
+| 49 | `vault_path_prefix_index` — adds concurrent index `idx_vault_docs_path_prefix` on `vault_documents(tenant_id, path text_pattern_ops)` for fast `LIKE 'prefix%'` queries |
 | 50 | Seeds `stt` row into `builtin_tools` (Speech-to-Text via ElevenLabs Scribe or proxy); `ON CONFLICT DO NOTHING` preserves user-customized settings |
-| 51 | Backfills `mode: "cache-ttl"` into `agents.context_pruning` for agents that had custom context_pruning config without a `mode` field; does **not** change the global default — pruning remains opt-in |
+| 51 | Backfills `mode: "cache-ttl"` into `agents.context_pruning` for agents that had custom context_pruning config without a `mode` field; does **not** change the global default. Pruning is on by default in the runtime; set `mode: "off"` to disable it |
 | 52 | Agent hooks system — creates `agent_hooks`, `hook_executions`, and `tenant_hook_budget` tables |
 | 53 | Extends `agent_hooks`: relaxes `handler_type` CHECK to add `'script'`; extends `source` CHECK to add `'builtin'`; drops per-scope uniqueness indexes (scripts routinely add many hooks per event) |
 | 54 | Adds `name VARCHAR(255)` column to `agent_hooks`; creates `agent_hook_agents` N:M junction table; migrates existing `agent_id` FK to junction; renames `agent_hooks` → `hooks` and `agent_hook_agents` → `hook_agents`; drops deprecated `agent_id` column from `hooks` |
 | 55 | Adds `vault_documents_scope_consistency` CHECK constraint (NOT VALID) on `vault_documents` enforcing scope/agent_id/team_id coherence: `personal` requires `agent_id NOT NULL`, `team` requires `team_id NOT NULL`, `shared` requires both NULL, `custom` is unconstrained |
-| 56 | `vault_chat_id` — adds `chat_id TEXT NULL` column to `vault_documents` and index `(tenant_id, chat_id, agent_id)` for chat-scoped vault isolation. Migration 056 follow-up (v3.11.2): drops scope-consistency check before backfill UPDATEs to prevent constraint errors on legacy data |
+| 56 | `vault_chat_id` — adds `chat_id TEXT NULL` column to `vault_documents` and index `idx_vault_docs_team_chat` on `(team_id, chat_id) WHERE team_id IS NOT NULL` for chat-scoped vault isolation. Migration 056 follow-up (v3.11.2): drops scope-consistency check before backfill UPDATEs to prevent constraint errors on legacy data |
 | 57 | `heartbeat_provider_fk_set_null` (PG) — defensive orphan cleanup, drops existing FK by constraint-name lookup, re-adds as `agent_heartbeats_provider_id_fkey` with `ON DELETE SET NULL`. Brief `ACCESS EXCLUSIVE` lock on `agent_heartbeats` during ALTER (sub-second on small tables). SQLite: schema v25 → v26, full table rebuild for `agent_heartbeats` with updated FK clause; 25-column `INSERT … SELECT` preserves existing rows; `idx_heartbeats_due` recreated. |
 | 58 | `agent_grants_env_override` — adds `encrypted_env BYTEA` to `secure_cli_agent_grants`; NULL means inherit binary-level env. Mirrors the `secure_cli_user_credentials.encrypted_env` AES-256-GCM pattern for per-grant env injection. |
-| 59 | `webhooks` — creates `webhooks` (outbound HTTP webhook registry) and `webhook_calls` (delivery audit log with retry state) tables. Tenant-scoped. `webhooks.secret_hash` globally unique when not revoked. `webhook_calls.status` CHECK: `queued`, `running`, `done`, `failed`, `dead`. |
+| 59 | `webhooks` — creates `webhooks` (registry of inbound webhooks that external callers use) and `webhook_calls` (delivery audit log with retry state) tables. Tenant-scoped. `webhooks.secret_hash` globally unique when not revoked. `webhook_calls.status` CHECK: `queued`, `running`, `done`, `failed`, `dead`. |
 | 60 | `webhook_calls_lease_token` — adds `lease_token TEXT` to `webhook_calls` for optimistic-concurrency CAS during worker claim/update; `ReclaimStale` sets it to NULL so in-flight CAS operations fail on next attempt. |
 | 61 | `webhooks_encrypted_secret` — adds `encrypted_secret TEXT NOT NULL DEFAULT ''` to `webhooks`; stores AES-256-GCM encrypted raw secret via `GOCLAW_ENCRYPTION_KEY`. HMAC signing uses the decrypted secret, not `secret_hash`. Existing webhooks get empty string and require rotation. |
 | 62 | `workstations` — creates `workstations` (SSH/Docker remote exec targets with encrypted `metadata` and `default_env`) and `agent_workstation_links` (agent↔workstation N:M junction with `is_default` flag) tables. |
 | 63 | `workstation_permissions` — creates `workstation_permissions` allowlist table; default-deny on argv[0] binary name; seeded inside `WorkstationStore.Create` transaction. Partial index on enabled entries. |
 | 64 | `workstation_activity` — creates `workstation_activity` rolling audit log for exec events (`exec`/`deny`); stores truncated command preview + SHA-256 hash; append-only, pruned nightly via `Prune(before)`. |
-| 65 | `agent_model_fallback` — adds `model_fallback JSONB NOT NULL DEFAULT '{}'` to `agents`; ordered array of fallback model identifiers tried when the primary model fails. |
+| 65 | `agent_model_fallback` — adds `model_fallback JSONB NOT NULL DEFAULT '{}'` to `agents`; fallback settings with an ordered list of provider/model candidates tried when the primary model fails. |
 | 66 | `skill_agent_manage_grants` — adds `can_manage BOOLEAN NOT NULL DEFAULT FALSE` to `skill_agent_grants`; grants the agent permission to manage (publish, update, delete) the skill at tenant scope. |
 | 67 | `skill_agent_grants_scope_cleanup` — data-only migration; deletes `skill_agent_grants` rows where `tenant_id` mismatches agent or skill tenant, enforcing tenant-scope isolation on skill grants. No schema changes. |
 | 68 | `bitrix_portals` — Bitrix24 portal registry with encrypted OAuth credentials, seeded before the install flow. |
@@ -1117,7 +1094,7 @@ Per-agent access grants for secure CLI binaries. Separates "which agents can use
 | `binary_id` | UUID FK → secure_cli_binaries | NOT NULL ON DELETE CASCADE | Parent binary config |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | Agent being granted access |
 | `deny_args` | JSONB | NULL = use binary default | Per-agent override for forbidden argument patterns |
-| `deny_verbose` | JSONB | NULL = use binary default | Per-agent override for verbose flag patterns |
+| `deny_verbose` | JSONB | NULL = use binary default | Per-agent override for the verbose flag patterns that cause a rejection |
 | `timeout_seconds` | INTEGER | NULL = use binary default | Per-agent process timeout override |
 | `tips` | TEXT | NULL = use binary default | Per-agent hint injected into TOOLS.md context |
 | `enabled` | BOOLEAN | NOT NULL DEFAULT true | Whether this grant is active |
@@ -1190,11 +1167,11 @@ Stage 2 self-evolution: proposed behavioural changes derived from metrics, pendi
 | `id` | UUID | PK DEFAULT gen_random_uuid() | |
 | `tenant_id` | UUID FK → tenants | NOT NULL | |
 | `agent_id` | UUID FK → agents | NOT NULL ON DELETE CASCADE | |
-| `suggestion_type` | TEXT | NOT NULL | e.g. `prompt_tweak`, `tool_config` |
+| `suggestion_type` | TEXT | NOT NULL | `threshold`, `tool_order`, or `skill_add` |
 | `suggestion` | TEXT | NOT NULL | The proposed change |
 | `rationale` | TEXT | NOT NULL | Why this change is suggested |
 | `parameters` | JSONB | | Optional structured parameters |
-| `status` | TEXT | NOT NULL DEFAULT `pending` | `pending`, `approved`, `rejected` |
+| `status` | TEXT | NOT NULL DEFAULT `pending` | `pending`, `approved`, `rejected`, `applied`, `rolled_back` |
 | `reviewed_by` | TEXT | | Reviewer ID |
 | `reviewed_at` | TIMESTAMPTZ | | Review timestamp |
 | `created_at` | TIMESTAMPTZ | NOT NULL DEFAULT NOW() | |
@@ -1219,7 +1196,7 @@ Knowledge Vault document registry. Filesystem holds content; the database holds 
 | `scope` | TEXT | NOT NULL DEFAULT `personal` | `personal`, `team`, or custom |
 | `path` | TEXT | NOT NULL | Logical file path within vault |
 | `title` | TEXT | NOT NULL DEFAULT `''` | Document title |
-| `doc_type` | TEXT | NOT NULL DEFAULT `note` | e.g. `note`, `reference`, `log` |
+| `doc_type` | TEXT | NOT NULL DEFAULT `note` | `context`, `memory`, `note`, `skill`, `episodic`, `media`, or `document` |
 | `content_hash` | TEXT | NOT NULL DEFAULT `''` | SHA-256 of file content |
 | `embedding` | vector(1536) | | Semantic embedding of summary |
 | `summary` | TEXT | NOT NULL DEFAULT `''` | LLM-generated summary (migration 042) |
@@ -1233,11 +1210,11 @@ Knowledge Vault document registry. Filesystem holds content; the database holds 
 
 **Unique:** `(tenant_id, COALESCE(agent_id, '00000000-0000-0000-0000-000000000000'), COALESCE(team_id, '00000000-0000-0000-0000-000000000000'), scope, path)` (migration 046 replaced migration 043's unique to support nullable `agent_id`)
 
-**Indexes:** `tenant_id`, `(agent_id, scope)`, `(agent_id, doc_type)`, `content_hash`, HNSW cosine on `embedding` (m=16, ef=64), GIN on `tsv`, `team_id` (partial non-null), `idx_vault_docs_agent_scope` on `(agent_id, scope) WHERE agent_id IS NOT NULL` (migration 046), `idx_vault_docs_basename` on `(tenant_id, path_basename)` (migration 047), `idx_vault_docs_path_prefix` on `(path text_pattern_ops)` (migration 049 — fast `LIKE 'prefix%'` queries), `(tenant_id, chat_id, agent_id)` (migration 056)
+**Indexes:** `tenant_id`, `(agent_id, scope)`, `(agent_id, doc_type)`, `content_hash`, HNSW cosine on `embedding` (m=16, ef=64), GIN on `tsv`, `team_id` (partial non-null), `idx_vault_docs_agent_scope` on `(agent_id, scope) WHERE agent_id IS NOT NULL` (migration 046), `idx_vault_docs_basename` on `(tenant_id, path_basename)` (migration 047), `idx_vault_docs_path_prefix` on `(tenant_id, path text_pattern_ops)` (migration 049 — fast `LIKE 'prefix%'` queries), `idx_vault_docs_team_chat` on `(team_id, chat_id) WHERE team_id IS NOT NULL` (migration 056)
 
 > **Triggers:**
 > - `trg_vault_docs_team_null_scope` — when `team_id` is set to NULL (team deleted), `scope` is automatically reset to `'personal'` to prevent orphaned team-scope docs.
-> - `trg_vault_docs_agent_null_scope_fix` — when `agent_id` is set to NULL (agent deleted) and no team is set, `scope` is reset to `'shared'` (migration 046).
+> - `trg_vault_docs_agent_null_scope` — when `agent_id` is set to NULL (agent deleted) and no team is set, `scope` is reset to `'shared'` (migration 046).
 
 > **Constraint (migration 055):** `vault_documents_scope_consistency` CHECK (NOT VALID) enforces scope/ownership coherence:
 > ```sql
@@ -1313,7 +1290,7 @@ Persists subagent task lifecycle for audit trail, cost attribution, and restart 
 | `output_tokens` | BIGINT | NOT NULL DEFAULT 0 | Output token count |
 | `origin_channel` | VARCHAR(50) | | Channel that triggered the root task |
 | `origin_chat_id` | VARCHAR(255) | | Chat ID of the originating message |
-| `origin_peer_kind` | VARCHAR(20) | | Peer kind (`user`, `group`, etc.) |
+| `origin_peer_kind` | VARCHAR(20) | | Peer kind (`direct` or `group`) |
 | `origin_user_id` | VARCHAR(255) | | User who triggered the root task |
 | `spawned_by` | UUID | | ID of parent `subagent_tasks` row (self-referential) |
 | `completed_at` | TIMESTAMPTZ | | When the task finished |
@@ -1341,11 +1318,9 @@ Event-driven hook definitions. Global-scope hooks use `MasterTenantID` as `tenan
 | `id` | UUID | PK DEFAULT gen_random_uuid() | |
 | `tenant_id` | UUID | NOT NULL DEFAULT MasterTenantID | Owning tenant; master UUID for global-scope hooks |
 | `scope` | VARCHAR(8) | NOT NULL CHECK (`global`, `tenant`, `agent`) | Hook scope |
-| `event` | VARCHAR(32) | NOT NULL | Event name (e.g. `before_tool`, `after_tool`) |
+| `event` | VARCHAR(32) | NOT NULL | `session_start`, `user_prompt_submit`, `pre_tool_use`, `post_tool_use`, `stop`, `subagent_start`, or `subagent_stop` |
 | `handler_type` | VARCHAR(16) | NOT NULL CHECK (`command`, `http`, `prompt`, `script`) | Handler kind (migration 053 added `script`) |
-| `config` | JSONB | NOT NULL DEFAULT `{}` | Handler-specific options (command path, HTTP URL, prompt template) |
-| `script` | TEXT | | Inline script source for `script` handler type (migration 053) |
-| `builtin` | TEXT | | Builtin handler identifier for `source = 'builtin'` hooks (migration 053) |
+| `config` | JSONB | NOT NULL DEFAULT `{}` | Handler-specific options (command path, HTTP URL, prompt template, script source) |
 | `name` | VARCHAR(255) | | User-facing label (migration 054) |
 | `matcher` | VARCHAR(256) | | Optional regex applied to `tool_name` before the hook fires |
 | `if_expr` | TEXT | | Optional CEL expression evaluated against `tool_input` |
@@ -1424,7 +1399,7 @@ Per-tenant monthly prompt-handler token/cost budget. One row per tenant tracks m
 
 ### `webhooks`
 
-Outbound HTTP webhook registry. Each webhook defines an endpoint that GoClaw calls when an agent produces an LLM response or a channel message. Secrets are encrypted at rest with AES-256-GCM via `GOCLAW_ENCRYPTION_KEY`. (migrations 059, 061)
+Inbound webhook registry. An external caller authenticates with a webhook's secret or HMAC signature to call `POST /v1/webhooks/llm` (run an agent) or `POST /v1/webhooks/message` (send a channel message). Only the optional callback of an async call goes out from GoClaw. Secrets are encrypted at rest with AES-256-GCM via `GOCLAW_ENCRYPTION_KEY`. (migrations 059, 061)
 
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
@@ -1432,7 +1407,7 @@ Outbound HTTP webhook registry. Each webhook defines an endpoint that GoClaw cal
 | `tenant_id` | UUID | NOT NULL | Owning tenant; all queries filter by tenant |
 | `agent_id` | UUID FK → agents | ON DELETE SET NULL | Bound agent; NULL = tenant-wide webhook |
 | `name` | TEXT | NOT NULL | Human-readable label |
-| `kind` | TEXT | NOT NULL CHECK (`llm`, `message`) | Trigger kind |
+| `kind` | TEXT | NOT NULL CHECK (`llm`, `message`) | Which endpoint the webhook may call |
 | `secret_prefix` | TEXT | | First chars of raw secret for display |
 | `secret_hash` | TEXT | NOT NULL | SHA-256 hex of raw secret; used for bearer-token lookup |
 | `encrypted_secret` | TEXT | NOT NULL DEFAULT `''` | AES-256-GCM encrypted raw secret via `GOCLAW_ENCRYPTION_KEY`; used for HMAC signing (migration 061) |
@@ -1483,7 +1458,7 @@ Delivery log for webhook invocations with retry state and optimistic-concurrency
 
 ### `workstations`
 
-SSH or Docker remote execution targets. Each workstation defines a backend connection; agents use it via the `workstation_exec` tool. Credentials stored encrypted. (migration 062)
+SSH remote execution targets. The schema also accepts `docker` rows, but no Docker backend is available yet, so commands on them fail. Each workstation defines a backend connection; agents use it via the `workstation_exec` tool. Credentials stored encrypted. (migration 062)
 
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
@@ -1634,7 +1609,7 @@ Per-tenant, per-provider price overrides applied on top of the catalog. (migrati
 
 ### `usage_cap_policies`
 
-Token/cost cap rules evaluated per tenant, optionally scoped to an agent, provider, provider type, or model, over a rolling time window. (migration 071; `source` column added migration 072)
+Token/cost cap rules evaluated per tenant, optionally scoped to an agent, provider, provider type, or model, over a fixed time window aligned to the UTC calendar (hour, day, week from Monday, or month). (migration 071; `source` column added migration 072)
 
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
@@ -1698,7 +1673,7 @@ In-flight reservations that hold capacity before a request completes, later reco
 
 ### `usage_cap_events`
 
-Audit log of cap decisions (allow/deny) and their reasons. (migration 071)
+Audit log of blocked calls and of calls skipped because the provider is exempt, with their reasons. Allowed calls are not logged here. (migration 071)
 
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
@@ -1706,7 +1681,7 @@ Audit log of cap decisions (allow/deny) and their reasons. (migration 071)
 | `tenant_id` | UUID FK → tenants | NOT NULL ON DELETE CASCADE | Owning tenant |
 | `policy_id` | UUID FK → usage_cap_policies | NULL ON DELETE SET NULL | Policy that produced the decision |
 | `reservation_key` | TEXT | | Related reservation, if any |
-| `decision` | TEXT | NOT NULL | Decision outcome |
+| `decision` | TEXT | NOT NULL | `block` or `skip` |
 | `reason` | TEXT | | Human-readable reason |
 | `estimated_tokens` / `estimated_cost_micros` | BIGINT | NOT NULL DEFAULT 0 | Pre-flight estimates |
 | `actual_tokens` / `actual_cost_micros` | BIGINT | NOT NULL DEFAULT 0 | Final actuals |

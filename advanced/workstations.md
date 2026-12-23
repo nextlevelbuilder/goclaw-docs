@@ -1,24 +1,25 @@
 # Workstations
 
-> Run agent commands on remote machines through SSH or Docker, with a per-workstation allowlist and a full audit trail.
+> Run agent commands on remote machines through SSH, with a per-workstation allowlist and a full audit trail.
 
 ## Overview
 
 A **workstation** is a remote execution target registered in GoClaw. When an agent calls the built-in `workstation_exec` tool, the gateway opens a session against the linked workstation, runs the command, streams stdout/stderr back as event-bus chunks, and writes one row to the activity log.
 
-Workstations are tenant-scoped and Standard-edition only. Two backend types are shipped:
+Workstations are tenant-scoped and Standard-edition only. One backend type is shipped:
 
 | Backend | `backendType` | Transport | Notes |
 |---------|---------------|-----------|-------|
 | SSH | `ssh` | OpenSSH client + pooled sessions | Inline PEM private key or password. TOFU host-key fingerprinting |
-| Docker | `docker` | Docker engine API | Image + container name; useful for ephemeral sandbox targets |
+
+The API also accepts `backendType: "docker"`, but no Docker backend is available: the row is created, and every command on it fails with `backend not registered: docker`.
 
 The connection pool is shared per workstation row, so repeated `workstation_exec` calls reuse a warm SSH client instead of paying the TCP+TLS handshake every time.
 
 ## Lifecycle
 
 1. **Create** the workstation — POST `/v1/workstations` with `workstationKey`, `name`, `backendType`, and `metadata`.
-2. **Test** the connection — `POST /v1/workstations/{id}/test`. The SSH backend dials, runs `echo ok`, and tears down within 5 seconds.
+2. **Test** the connection — have the linked agent run `echo ok` through `workstation_exec` once steps 3 and 4 are done. The `/test` endpoint is not implemented yet and returns `501`.
 3. **Seed the allowlist** — happens automatically on create. See [Permission model](#permission-model).
 4. **Link an agent** — over WebSocket: `workstations.linkAgent` with `{agentId, workstationId, isDefault}`.
 5. **Use it** — the agent calls the `workstation_exec` tool. Every call passes through the permission checker and is recorded in `workstation_activity`.
@@ -36,7 +37,7 @@ All HTTP endpoints require a tenant-admin gateway token (`Authorization: Bearer 
 | `GET` | `/v1/workstations/{id}` | Fetch one (sanitized view) |
 | `PUT` | `/v1/workstations/{id}` | Partial update |
 | `DELETE` | `/v1/workstations/{id}` | Hard delete (tenant-scoped) |
-| `POST` | `/v1/workstations/{id}/test` | Health-check the backend |
+| `POST` | `/v1/workstations/{id}/test` | Not implemented yet; returns `501` |
 | `GET` | `/v1/workstations/{id}/permissions` | List allowlist patterns |
 | `POST` | `/v1/workstations/{id}/permissions` | Add a pattern (default enabled) |
 | `DELETE` | `/v1/workstations/{id}/permissions/{permId}` | Remove a pattern |
@@ -98,6 +99,8 @@ Response (201 Created) returns a **sanitized view** — the private key and pass
 | `connectTimeoutSec` | no | Overrides the 10s TCP dial timeout |
 
 ### Docker metadata
+
+These fields are validated when a `docker` row is created, but commands cannot run on it yet (see [Overview](#overview)).
 
 | Field | Required | Notes |
 |-------|----------|-------|
@@ -220,6 +223,7 @@ curl ".../v1/workstations/<id>/activity?limit=200" \
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | `501 not implemented` from `/test` | Test connection is a stub; full implementation pending | Validate connectivity with a tiny `echo` exec instead |
+| `backend not registered: docker` | Only the `ssh` backend is available | Recreate the workstation with `backendType: "ssh"` |
 | `invalid slug: workstationKey` | Key contains uppercase, underscores, or `>100` chars | Use kebab-case ASCII, e.g. `build-vm-west` |
 | `invalid metadata shape: ssh: privateKey or password is required` | Empty creds in SSH metadata | Supply either an inline PEM or a password |
 | `binary 'curl' not allowed` deny rows | Allowlist doesn't include the binary | Add a pattern via `POST /v1/workstations/{id}/permissions` |
