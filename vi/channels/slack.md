@@ -58,28 +58,27 @@ Không cần Request URL — Socket Mode xử lý event qua WebSocket.
 
 **Bật Slack trong GoClaw:**
 
+Tạo một channel instance trong dashboard (**Channels → Add Channel**) hoặc bằng `POST /v1/channels/instances` (xem [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "slack": {
-      "enabled": true,
-      "bot_token": "xoxb-YOUR-BOT-TOKEN",
-      "app_token": "xapp-YOUR-APP-LEVEL-TOKEN",
-      "dm_policy": "pairing",
-      "group_policy": "open",
-      "require_mention": true
-    }
+  "name": "my-slack-bot",
+  "channel_type": "slack",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "bot_token": "xoxb-YOUR-BOT-TOKEN",
+    "app_token": "xapp-YOUR-APP-LEVEL-TOKEN"
+  },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "require_mention": true
   }
 }
 ```
 
-Hoặc qua biến môi trường:
-
-```bash
-GOCLAW_SLACK_BOT_TOKEN=xoxb-...
-GOCLAW_SLACK_APP_TOKEN=xapp-...
-# Tự động bật Slack khi cả hai được thiết lập
-```
+Các khối channel trong `config.json` và biến môi trường chứa token của channel không khởi động channel nào.
 
 **Mời Bot vào Channel:**
 - Public: `/invite @GoClaw Bot` trong channel
@@ -88,28 +87,27 @@ GOCLAW_SLACK_APP_TOKEN=xapp-...
 
 ## Cấu hình
 
-Tất cả config key nằm trong `channels.slack`:
+Các token nằm trong `credentials` của instance; các key còn lại nằm trong `config`. `enabled` là trường của chính instance:
 
 | Key | Kiểu | Mặc định | Mô tả |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Bật/tắt channel |
+| `enabled` | bool | true | Bật/tắt channel |
 | `bot_token` | string | bắt buộc | Bot User OAuth Token (`xoxb-...`) |
 | `app_token` | string | bắt buộc | App-Level Token cho Socket Mode (`xapp-...`) |
-| `user_token` | string | -- | User OAuth Token cho định danh tùy chỉnh (`xoxp-...`) |
+| `user_token` | string | -- | User OAuth Token (`xoxp-...`). Được chấp nhận nhưng hiện không có tác dụng |
 | `allow_from` | list | -- | Danh sách trắng user ID hoặc channel ID |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `pairing`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `require_mention` | bool | true | Yêu cầu @bot mention trong channel |
-| `history_limit` | int | 50 | Tin nhắn chờ tối đa mỗi channel cho context (0=tắt) |
+| `history_limit` | int | 200 | Tin nhắn chờ tối đa mỗi channel cho context (0 = mặc định, số âm = tắt). Form trong dashboard điền sẵn 50. |
 | `dm_stream` | bool | false | Bật streaming cho DM |
 | `group_stream` | bool | false | Bật streaming cho group |
-| `native_stream` | bool | false | Dùng Slack ChatStreamer API nếu có |
+| `native_stream` | bool | false | Được chấp nhận nhưng hiện không có tác dụng |
 | `reaction_level` | string | `"off"` | `off`, `minimal`, `full` |
 | `block_reply` | bool | -- | Ghi đè block_reply của gateway (nil=kế thừa) |
 | `chat_behavior` | object | -- | Ghi đè [human-like delivery](/channels-overview#human-like-delivery) của gateway cho channel này (nil = kế thừa) |
 | `debounce_delay` | int | 300 | Mili giây trước khi gửi các tin nhắn nhanh (0=tắt) |
 | `thread_ttl` | int | 24 | Giờ trước khi thread participation hết hạn (0=tắt) |
-| `media_max_bytes` | int | 20MB | Kích thước file tải tối đa |
 
 ## Loại Token
 
@@ -117,7 +115,7 @@ Tất cả config key nằm trong `channels.slack`:
 |-------|--------|----------|---------|
 | Bot Token | `xoxb-` | Có | API chính: tin nhắn, reaction, file, thông tin user |
 | App-Level Token | `xapp-` | Có | Kết nối WebSocket Socket Mode |
-| User Token | `xoxp-` | Không | Định danh bot tùy chỉnh (tên/icon) |
+| User Token | `xoxp-` | Không | Hiện không được sử dụng |
 
 Tiền tố token được kiểm tra khi khởi động — token sai sẽ báo lỗi rõ ràng.
 
@@ -136,7 +134,7 @@ Trong channel, bot chỉ phản hồi khi được @mention (mặc định `requ
 ```mermaid
 flowchart TD
     MSG["User đăng trong channel"] --> MENTION{"Bot được @mention<br/>hoặc trong thread đã tham gia?"}
-    MENTION -->|Không| BUFFER["Thêm vào lịch sử chờ<br/>(tối đa 50 tin nhắn)"]
+    MENTION -->|Không| BUFFER["Thêm vào lịch sử chờ<br/>(tối đa 200 tin nhắn)"]
     MENTION -->|Có| PROCESS["Xử lý ngay<br/>Bao gồm lịch sử làm context"]
     BUFFER --> NEXT["Mention tiếp theo:<br/>lịch sử được bao gồm"]
 ```
@@ -175,7 +173,7 @@ Bật cập nhật phản hồi trực tiếp qua `chat.update` (sửa tại ch�
 - **DM** (`dm_stream`): Sửa placeholder "Thinking..." khi chunk đến
 - **Group** (`group_stream`): Tương tự, trong thread
 
-Cập nhật được giới hạn 1 lần/giây để tránh rate limit Slack. Đặt `native_stream: true` để dùng Slack ChatStreamer API khi có.
+Cập nhật được giới hạn 1 lần/giây để tránh rate limit Slack.
 
 ### Reaction
 
@@ -183,7 +181,7 @@ Hiển thị emoji trạng thái trên tin nhắn user. Đặt `reaction_level`:
 
 - `off` — Không reaction (mặc định)
 - `minimal` — Chỉ thinking và done
-- `full` — Tất cả trạng thái: thinking, tool use, done, error, stall
+- `full` — Tất cả trạng thái: thinking, tool use, done, error
 
 | Trạng thái | Emoji |
 |--------|-------|
@@ -191,25 +189,16 @@ Hiển thị emoji trạng thái trên tin nhắn user. Đặt `reaction_level`:
 | Tool use | :hammer_and_wrench: |
 | Done | :white_check_mark: |
 | Error | :x: |
-| Stall | :hourglass_flowing_sand: |
 
 Reaction được debounce 700ms để tránh spam API.
 
 ### Xử lý Media
 
-**Nhận file:** File đính kèm được tải xuống với bảo vệ SSRF (danh sách host cho phép: `*.slack.com`, `*.slack-edge.com`, `*.slack-files.com`). Auth token bị xóa khi redirect. File vượt `media_max_bytes` (mặc định 20MB) bị bỏ qua.
+**Nhận file:** File đính kèm được tải xuống với bảo vệ SSRF (danh sách host cho phép: `*.slack.com`, `*.slack-edge.com`, `*.slack-files.com`). Auth token bị xóa khi redirect. File vượt 20MB bị bỏ qua.
 
 **Gửi file:** File từ agent được upload qua Slack file upload API. Upload thất bại hiển thị lỗi inline. Khi agent gửi một batch (`send_file` với `attachments[]`), Slack dùng cơ chế dự phòng **ordered single-send** — các file được gửi lần lượt theo thứ tự. Xem [Multi-Attachment Delivery](/channels-overview#multi-attachment-delivery-batching).
 
 **Trích xuất tài liệu:** File tài liệu (PDF, text) được trích xuất nội dung và thêm vào tin nhắn để agent xử lý.
-
-### Định danh Bot Tùy chỉnh
-
-Với User Token (`xoxp-`) tùy chọn, bot có thể đăng với tên và icon tùy chỉnh:
-
-1. Trong **OAuth & Permissions** → **User Token Scopes** → thêm `chat:write.customize`
-2. Cài lại app
-3. Thêm `user_token` vào config
 
 ### Group Policy: Pairing
 
@@ -229,7 +218,6 @@ Danh sách `allow_from` hỗ trợ cả user ID và Slack channel ID cho allowli
 | Bot không phản hồi trong channel | Bot chưa được mời vào channel. Chạy `/invite @BotName`. |
 | Bot không phản hồi DM | DM policy là `disabled` hoặc cần pairing. Kiểm tra config `dm_policy`. |
 | Socket Mode không kết nối | App-Level Token (`xapp-`) thiếu hoặc sai. Kiểm tra trang Basic Information. |
-| Bot phản hồi không có tên riêng | User Token chưa cấu hình. Thêm `user_token` với scope `chat:write.customize`. |
 | Tin nhắn bị xử lý hai lần | Dedup Socket Mode có sẵn. Nếu vẫn xảy ra, kiểm tra duplicate app_mention + message event — hành vi bình thường, dedup xử lý. |
 | Tin nhắn nhanh gửi riêng lẻ | Tăng `debounce_delay` (mặc định 300ms). |
 | Thread tự động trả lời dừng | Thread participation hết hạn (`thread_ttl`, mặc định 24h). Mention bot lại. |

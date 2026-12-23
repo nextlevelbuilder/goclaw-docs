@@ -37,7 +37,7 @@ Run migrations manually:
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `create migrator: ...` | Migrations directory not found | Run from the directory containing `migrations/`, or set `GOCLAW_MIGRATIONS_DIR` |
+| `create migrator: ...` | Migrations directory not found | Keep the `migrations/` folder next to the `goclaw` executable, or set `GOCLAW_MIGRATIONS_DIR` or `--migrations-dir` |
 | `migrate up: ...` | SQL error in migration | Check Postgres logs; fix the underlying SQL issue |
 | `dirty: true` in version output | Previous migration failed mid-way | Fix the failed migration manually, then run `./goclaw migrate force <version>` |
 | `no change` | All migrations already applied | Normal — nothing to do |
@@ -80,7 +80,7 @@ GoClaw uses `pgvector` for semantic memory search (1536-dimension HNSW indexes o
 |---------|-------|----------|
 | `extension "vector" does not exist` | pgvector not installed | Install pgvector: `apt install postgresql-15-pgvector` (Debian) or build from source |
 | Migration fails at `CREATE EXTENSION IF NOT EXISTS "vector"` | Insufficient privileges | Connect as superuser or grant `CREATE EXTENSION` privilege |
-| Vector search returns no results | Embeddings not generated | Check that an embedding-capable provider (Anthropic, OpenAI) is registered and the embedding backfill has run |
+| Vector search returns no results | Embeddings not generated | Check that an OpenAI-compatible provider has **Embedding** enabled in its settings and the embedding backfill has run |
 | HNSW index build is slow | Large `memory_chunks` table | Normal for first-time index creation; runs once during migration |
 
 **Install pgvector on common platforms:**
@@ -128,17 +128,17 @@ SET work_mem = '256MB';
 
 ## Embedding Backfill
 
-GoClaw automatically backfills embeddings at startup. When an embedding-capable provider (Anthropic or OpenAI) is configured, GoClaw launches background goroutines that call `BackfillEmbeddings` (memory chunks) and `BackfillSkillEmbeddings` (skills) for any rows with `embedding IS NULL`. This runs once per startup.
+GoClaw automatically backfills embeddings at startup. When an OpenAI-compatible provider has embedding enabled in its settings, GoClaw launches background goroutines that call `BackfillEmbeddings` (memory chunks) and `BackfillSkillEmbeddings` (skills) for any rows with `embedding IS NULL`. This runs once per startup. Anthropic, ACP, Claude CLI, ChatGPT OAuth, and Vertex providers cannot serve embeddings.
 
 Watch for these startup log lines:
 
 ```
-INFO memory embeddings enabled provider=anthropic model=text-embedding-3-small
+INFO memory embeddings enabled provider=openai model=text-embedding-3-small
 INFO memory embeddings backfill complete chunks_updated=42
-INFO skill embeddings backfill complete updated=5
+INFO skill embeddings backfill complete skills_updated=5
 ```
 
-If the log shows `memory embeddings disabled (no API key), chunks stored without vectors`, configure an embedding provider first.
+If the log shows `memory embeddings disabled (no API key), chunks stored without vectors`, enable embedding on a provider first.
 
 If memory documents or skills were inserted before an embedding provider was configured, their `embedding` columns will be NULL and vector search will skip them.
 
@@ -180,10 +180,10 @@ Migrations 037–044 are the v3 batch. If any fails:
 
 | Migration | Common failure | Fix |
 |-----------|---------------|-----|
-| `000037` | `column already exists` on `agents` | Safe — the `ADD COLUMN IF NOT EXISTS` guards are idempotent; re-run `./goclaw migrate up` |
+| `000037` | `relation "episodic_summaries" already exists` | The `ADD COLUMN IF NOT EXISTS` statements are safe to repeat, but the plain `CREATE TABLE` and `CREATE INDEX` statements are not. Restore from backup, or manually drop the leftover objects, then follow the general recovery below |
 | `000038` | `relation "vault_documents" already exists` | Table exists from a partial run; restore from backup or manually drop and re-run |
 | `000040` | `function immutable_array_to_string already exists` | Safe — `CREATE OR REPLACE FUNCTION` is idempotent |
-| `000043` | `constraint "vault_documents_agent_id_scope_path_key" does not exist` | Constraint was already dropped; safe to continue; force version with `./goclaw migrate force 43` then `migrate up` |
+| `000043` | `trigger "trg_vault_docs_team_null_scope" for relation "vault_documents" already exists` | The trigger is left over from an earlier run; drop it, then follow the general recovery below. Do not force version 43, because that skips the migration's columns and indexes |
 | `000044` | Seed INSERT fails | Usually indicates a missing `agent_context_files` table; ensure migration 001 ran correctly |
 
 **General recovery:**
@@ -209,11 +209,10 @@ The SQLite build does not support `pgvector` operations. The following limitatio
 
 If you see warnings like `vault enrich: vector ops disabled (SQLite)` in logs, this is expected and not an error.
 
-To check whether your build uses SQLite:
+To check whether your gateway uses SQLite, look for a startup log line that starts with `storage backend: sqlite`:
 
-```bash
-./goclaw version
-# SQLite builds will show: storage=sqlite
+```
+INFO storage backend: sqlite path=...
 ```
 
 ## Migration #057 — Heartbeat FK Lock Note

@@ -15,33 +15,35 @@ Zalo Official Account (OA) integration. DM-only with pairing-based access contro
 
 **Enable Zalo OA:**
 
+Create a channel instance in the dashboard (**Channels → Add Channel**) or with `POST /v1/channels/instances` (see [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "zalo": {
-      "enabled": true,
-      "token": "YOUR_API_KEY",
-      "dm_policy": "pairing",
-      "allow_from": [],
-      "media_max_mb": 5
-    }
+  "name": "my-zalo-oa",
+  "channel_type": "zalo_oa",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_API_KEY" },
+  "config": {
+    "dm_policy": "pairing",
+    "allow_from": []
   }
 }
 ```
 
+Channel blocks in `config.json` and channel token environment variables do not start a channel.
+
 ## Configuration
 
-All config keys are in `channels.zalo`:
+`token` goes in the instance's `credentials`; the other keys go in its `config`. `enabled` is a field on the instance itself:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Enable/disable channel |
+| `enabled` | bool | true | Enable/disable channel |
 | `token` | string | required | API key from Zalo OA console |
 | `allow_from` | list | -- | User ID allowlist |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `webhook_url` | string | -- | Optional webhook URL (override polling) |
-| `webhook_secret` | string | -- | Optional webhook signature secret |
-| `media_max_mb` | int | 5 | Max image file size (MB) |
+| `media_max_mb` | int | 5 | Accepted but currently has no effect; inbound images are capped at 10 MB |
 | `block_reply` | bool | -- | Override gateway block_reply (nil=inherit) |
 | `chat_behavior` | object | -- | Override gateway [human-like delivery](/channels-overview#human-like-delivery) for this channel (nil = inherit) |
 
@@ -53,50 +55,33 @@ Zalo OA only supports direct messaging. Group functionality is not available. Al
 
 ### Long Polling
 
-Default mode: Bot polls Zalo API every 30 seconds for new messages. Server returns messages and marks them read.
+The bot always long-polls the Zalo API for new messages. No public URL is needed. Server returns messages and marks them read.
 
 - Poll timeout: 30 seconds (default)
 - Error backoff: 5 seconds
 - Text limit: 2,000 characters per message
-- Image limit: 5 MB
-
-### Webhook Mode (Optional)
-
-Instead of polling, configure Zalo to POST events to your gateway:
-
-```json
-{
-  "webhook_url": "https://your-gateway.com/zalo/webhook",
-  "webhook_secret": "your_webhook_secret"
-}
-```
-
-Zalo sends a HMAC signature in header `X-Zalo-Signature`. Implementation verifies this before processing.
+- Inbound image limit: 10 MB
 
 ### Image Support
 
-Bot can receive and send images (JPG, PNG). Max 5 MB by default.
+Bot can receive and send images (JPG, PNG).
 
 **Receive**: Images are downloaded and stored as temporary files during message processing.
 
-**Send**: Images can be sent as media attachment:
+**Send**: Put a `[photo:URL]` marker with a public image URL in the message text. The rest of the text becomes the caption:
 
-```json
-{
-  "channel": "zalo",
-  "content": "Here's your image",
-  "media": [
-    { "url": "/tmp/image.jpg", "type": "image" }
-  ]
-}
 ```
+Here's your image [photo:https://example.com/image.jpg]
+```
+
+File attachments (for example from `send_file`) are not delivered on Zalo OA.
 
 ### Pairing by Default
 
-Default DM policy is `"pairing"`. New users see pairing code instructions with 60-second debounce (no spam). Owner approves via:
+Default DM policy is `"pairing"`. New users see pairing code instructions with 60-second debounce (no spam). Owner approves in the dashboard or via:
 
-```
-/pair CODE
+```bash
+goclaw pairing approve CODE
 ```
 
 ## Troubleshooting
@@ -105,8 +90,7 @@ Default DM policy is `"pairing"`. New users see pairing code instructions with 6
 |-------|----------|
 | "Invalid API key" | Check token from Zalo OA console. Ensure OA is active and Bot API enabled. |
 | No messages received | Verify polling is running (check logs). Ensure OA can accept messages (not suspended). |
-| Image upload fails | Verify image file exists and is under `media_max_mb`. Check file format (JPG/PNG). |
-| Webhook signature mismatch | Ensure `webhook_secret` matches Zalo console. Check timestamp is recent. |
+| Image upload fails | Verify the `[photo:URL]` image is publicly reachable. Check file format (JPG/PNG). |
 | Pairing codes not sent | Check DM policy is `"pairing"`. Verify owner can send messages to OA. |
 
 ## What's Next

@@ -10,15 +10,16 @@ The web dashboard gives you a point-and-click interface for everything you can d
 
 ### With Docker Compose
 
-If you started with the self-service overlay, the dashboard is already running:
+The default image has the dashboard built in, on the same port as the gateway:
 
 ```bash
 docker compose -f docker-compose.yml \
-  -f docker-compose.postgres.yml \
-  -f docker-compose.selfservice.yml up -d --build
+  -f docker-compose.postgres.yml up -d
 ```
 
-Open `http://localhost:3000` in your browser.
+Open `http://localhost:18790` in your browser.
+
+To serve the dashboard through a separate nginx container, add `-f docker-compose.selfservice.yml` and open `http://localhost:3000` instead.
 
 ### Building from Source
 
@@ -53,31 +54,29 @@ Test chat interface — interact with any agent directly from the browser.
 #### Agents
 
 Create, edit, and delete agents. Each agent card shows:
-- Name and model
-- Provider and temperature
-- Tool access permissions
-- Active sessions count
+- Name and status
+- Provider and model
+- Expertise summary
+- Prompt mode, evolving/static badge, and context window
 
 Click an agent to open its detail page with these tabs:
-- **General** — Agent metadata and basic info
-- **Config** — Model, temperature, system prompt, tool permissions; includes a **Model Fallback** section (drag-and-drop ordered list of fallback provider/model candidates triggered when the primary model is unavailable)
+- **Agent** — Identity, provider and model, prompt settings, skills, and capabilities (subagents and tool policy)
 - **Files** — Context files (IDENTITY.md, USER.md, etc.)
 - **Permissions** — Grant or deny specific users the ability to modify agent config types (`file_writer`, `heartbeat`, `cron`, `context_files`), scoped to DM, all groups, or a specific group. Includes a "Check Access" helper to test a user's effective permission before committing a rule. See [Config Permissions System](/deploy-security).
-- **Shares** — Share agents across tenants
-- **Links** — Configure which agents this agent can delegate to (permissions, concurrency limits, handoff rules)
-- **Skills** — Agent-specific skill assignments
 - **Evolution** — Agent evolution history
 - **Hooks** — Quality-gate hooks for this agent
 - **Instances** — Predefined agent instances (only for predefined agents)
 
+The **Advanced** dialog, opened from the agent header, holds reasoning, sandbox, compaction, and a **Model Fallback** section (drag-and-drop ordered list of fallback provider/model candidates triggered when the primary model is unavailable).
+
 #### Agent Teams
 
-Create agent teams for collaborative tasks. The teams list supports card/list view toggle.
+Create agent teams for collaborative tasks. The teams list supports card/list view toggle. The **Agent Links** tab on the same page configures which agents can delegate to each other.
 
 <!-- TODO: Screenshot — Team kanban board with task cards -->
 
-Click a team to see the **kanban board** with drag-and-drop task management:
-- **Board** — Visual task board with columns for each status (pending, in_progress, in_review, completed, failed, cancelled, blocked, stale)
+Click a team to see the **kanban board**:
+- **Board** — Visual task board with columns for each status (pending, blocked, in_progress, completed, failed, cancelled)
 - **Members** — Assign agents to the team, view member enrichment with agent metadata and emoji; agent emoji is displayed in the board toolbar
 - **Tasks** — Task list view with filtering, approval workflow (approve/reject), and blocker escalation
 - **Workspace** — Shared file workspace with lazy-load folder UI and storage depth control
@@ -126,13 +125,9 @@ The skills list supports **bulk operations** via a selection toolbar that appear
 - **Grant to All Agents** — apply selected custom skills to every agent in the tenant (custom skills only)
 - **Delete** — remove selected custom skills permanently
 
-#### Custom Tools
-
-Create and manage custom tools with command templates, environment variables, and deny pattern blocking.
-
 #### Builtin Tools
 
-Browse the 50+ built-in tools that come with GoClaw. Enable/disable individual tools and configure their settings (including Knowledge Graph, media provider chain, and web fetch extractor chain settings).
+Browse the 34 built-in tools that come with GoClaw. Enable/disable individual tools and configure their settings (including Knowledge Graph, media provider chain, and web fetch extractor chain settings).
 
 #### MCP Servers
 
@@ -144,7 +139,7 @@ Add server URLs, view available tools, and test connections.
 
 #### TTS (Text-to-Speech)
 
-Configure Text-to-Speech services. Supported providers: OpenAI, ElevenLabs, Edge, MiniMax.
+Configure Text-to-Speech services. Supported providers: OpenAI, ElevenLabs, Edge, MiniMax, Google Gemini.
 
 #### Cron Jobs
 
@@ -177,7 +172,7 @@ Knowledge Vault — store and manage structured documents (notes, references, gu
 - Document list with pagination (100 per page, Previous/Next navigation with "Showing X-Y of Z" indicator)
 - Team filter dropdown alongside agent selector for multi-team document filtering
 - Interactive knowledge graph visualizing document relationships (degree centrality limited for performance)
-- `vault_link` tool infers document type from file path and supports `link_type` param (`wikilink` or `reference`)
+- Document links come from wikilinks in the text and from background enrichment; agents read the vault with the `vault_search` and `vault_read` tools
 
 #### Storage
 
@@ -313,8 +308,8 @@ Toggle per-event notifications on or off:
 - `new_task` — new task added to the team
 
 Notification mode:
-- **Direct** — all team members receive notifications
-- **Leader** — only the lead agent receives notifications
+- **Direct** — updates go straight to the user's chat channel
+- **Leader** — updates go through the lead agent, which rewords them for the user
 
 ### Task Detail Modal
 
@@ -337,7 +332,7 @@ Footer actions:
 
 | Problem | Solution |
 |---------|----------|
-| Dashboard won't load | Check that the self-service container is running: `docker compose ps` |
+| Dashboard won't load | Check that the `goclaw` container is running with `docker compose ps`, then open port 18790 (port 3000 only with the self-service overlay) |
 | Can't connect to API | Verify `GOCLAW_GATEWAY_TOKEN` is set correctly |
 | Changes not reflecting | Hard refresh the browser (Ctrl+Shift+R) |
 

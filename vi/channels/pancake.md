@@ -37,48 +37,42 @@ Pancake là nền tảng thương mại xã hội cung cấp proxy nhắn tin th
    - **Page Access Token**: Token cấp trang cho tất cả page API
    - **Page ID**: Định danh trang Pancake
 3. Đặt **Webhook Secret** — bắt buộc để nhận webhook; GoClaw từ chối tất cả webhook khi chưa cấu hình
-4. Cấu hình tính năng theo nền tảng (inbox reply, comment reply)
+4. Cấu hình tính năng theo nền tảng (comment reply, private reply)
 
-Chỉ vậy thôi — một channel phục vụ tất cả nền tảng kết nối với trang Pancake đó.
+Một channel phục vụ tất cả nền tảng kết nối với trang Pancake đó. Route webhook được mount khi gateway khởi động. Nếu bạn tạo instance Pancake đầu tiên trong khi gateway đang chạy, hãy khởi động lại gateway để webhook URL tồn tại.
 
-### Cài đặt qua file config
+### Cài đặt qua API
 
-Dành cho channel dựa trên config file (thay vì DB instance):
+Để tạo instance qua API, gửi body sau tới `POST /v1/channels/instances` (xem [Channel Instances](/channel-instances)):
 
 ```json
 {
-  "channels": {
-    "pancake": {
-      "enabled": true,
-      "instances": [
-        {
-          "name": "my-facebook-page",
-          "credentials": {
-            "api_key": "your_pancake_api_key",
-            "page_access_token": "your_page_access_token",
-            "webhook_secret": "optional_hmac_secret"
-          },
-          "config": {
-            "page_id": "your_page_id",
-            "features": {
-              "inbox_reply": true,
-              "comment_reply": true,
-              "private_reply": false,
-              "first_inbox": true,
-              "auto_react": false
-            },
-            "private_reply_message": "Cảm ơn {{commenter_name}} đã bình luận! Chúng tôi sẽ DM bạn ngay.",
-            "comment_reply_options": {
-              "include_post_context": true,
-              "filter": "all"
-            }
-          }
-        }
-      ]
+  "name": "my-facebook-page",
+  "channel_type": "pancake",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "api_key": "your_pancake_api_key",
+    "page_access_token": "your_page_access_token",
+    "webhook_secret": "your_hmac_secret"
+  },
+  "config": {
+    "page_id": "your_page_id",
+    "features": {
+      "comment_reply": true,
+      "private_reply": false,
+      "auto_react": false
+    },
+    "private_reply_message": "Cảm ơn {{commenter_name}} đã bình luận! Chúng tôi sẽ DM bạn ngay.",
+    "comment_reply_options": {
+      "include_post_context": true,
+      "filter": "all"
     }
   }
 }
 ```
+
+Không thể cấu hình channel Pancake trong `config.json`.
 
 ## Cấu hình
 
@@ -89,8 +83,8 @@ Dành cho channel dựa trên config file (thay vì DB instance):
 | `webhook_secret` | string | -- | HMAC-SHA256 webhook secret — **bắt buộc** để nhận webhook; sự kiện bị từ chối nếu không có |
 | `page_id` | string | -- | Định danh trang Pancake (bắt buộc) |
 | `webhook_page_id` | string | -- | Page ID nền tảng gốc trong webhook (nếu khác `page_id`) |
-| `platform` | string | tự phát hiện | Ghi đè nền tảng: facebook/zalo/instagram/tiktok/shopee/whatsapp/line |
-| `features.inbox_reply` | bool | -- | Bật trả lời tin nhắn inbox |
+| `platform` | string | tự phát hiện | Nền tảng dùng khi không phát hiện được: facebook/zalo/instagram/tiktok/shopee/whatsapp/line. Nền tảng được phát hiện luôn được ưu tiên |
+| `features.inbox_reply` | bool | -- | Không có tác dụng; tin nhắn inbox luôn được xử lý |
 | `features.comment_reply` | bool | -- | Bật trả lời bình luận |
 | `features.private_reply` | bool | -- | Gửi một DM một lần cho người bình luận sau khi reply comment (stateless, không cần DB) |
 | `features.auto_react` | bool | -- | Tự động thích bình luận của người dùng trên Facebook (chỉ Facebook) |
@@ -102,7 +96,6 @@ Dành cho channel dựa trên config file (thay vì DB instance):
 | `comment_reply_options.filter` | string | `"all"` | Chế độ lọc bình luận: `"all"` hoặc `"keyword"` |
 | `comment_reply_options.keywords` | list | -- | Bắt buộc khi `filter="keyword"` — chỉ xử lý bình luận chứa các từ khóa này |
 | `private_reply_message` | string | mặc định EN | Template DM gửi cho `features.private_reply`. Hỗ trợ biến `{{commenter_name}}` và `{{post_title}}`. Nếu để trống, dùng thông báo tiếng Anh mặc định. |
-| `first_inbox_message` | string | mặc định | Nội dung DM tùy chỉnh gửi cho tính năng first inbox |
 | `post_context_cache_ttl` | string | `"15m"` | TTL cache nội dung bài đăng lấy cho context bình luận (ví dụ `"30m"`) |
 | `block_reply` | bool | -- | Ghi đè gateway block_reply (nil=kế thừa) |
 | `chat_behavior` | object | -- | Ghi đè [human-like delivery](/channels-overview#human-like-delivery) của gateway cho channel này (nil = kế thừa) |
@@ -164,7 +157,7 @@ Pancake gửi chữ ký trong header `X-Pancake-Signature` với định dạng 
 
 **Bảo vệ chống replay:** Sau khi xác minh chữ ký thành công, GoClaw tính `SHA-256(body)` và lưu vào in-memory dedup map với TTL 24 giờ. Các delivery trùng lặp (cùng raw body) bị bỏ qua ngầm trước khi xử lý tin nhắn.
 
-> **Lưu ý bảo mật:** Bật `features.auto_react` mà không cấu hình `webhook_secret` sẽ khiến GoClaw log cảnh báo khi khởi động (`security.pancake_auto_react_without_hmac`). Bất kỳ ai tiếp cận được endpoint webhook đều có thể kích hoạt comment-like call mà không cần xác thực.
+> **Lưu ý bảo mật:** Bật `features.auto_react` mà không cấu hình `webhook_secret` sẽ khiến GoClaw log cảnh báo khi khởi động (`security.pancake_auto_react_without_hmac`). Các webhook event của trang đó bị từ chối cho đến khi bạn đặt secret, nên không có reaction nào được gửi.
 
 Cấu trúc webhook payload:
 
@@ -289,8 +282,6 @@ Giới hạn phạm vi react bằng `auto_react_options`:
 
 Danh sách deny luôn được ưu tiên hơn danh sách allow. Bỏ qua `auto_react_options` hoàn toàn nghĩa là không có lọc phạm vi (react tất cả bình luận hợp lệ).
 
-**First inbox** (`features.first_inbox: true`): sau khi reply bình luận, gửi một DM chào mời một lần cho người bình luận qua first-inbox flow. Chỉ gửi một lần mỗi người dùng mỗi lần khởi động lại. Tùy chỉnh nội dung DM bằng `first_inbox_message`.
-
 ### Private Reply (Stateless DM)
 
 `features.private_reply: true` gửi một DM riêng tư đến người bình luận ngay sau khi reply comment công khai — không cần bảng DB hay trạng thái in-memory.
@@ -305,14 +296,6 @@ Danh sách deny luôn được ưu tiên hơn danh sách allow. Bỏ qua `auto_r
 | `{{post_title}}` | Nội dung bài đăng liên quan (lấy từ post cache) |
 
 Biến được thay thế literal — giá trị bị pre-sanitize (xóa `{{` và `}}`) để ngăn template injection. Nếu `private_reply_message` để trống, dùng thông báo tiếng Anh mặc định: `"Thanks for your comment! We'll DM you shortly."`
-
-**Private reply khác first inbox như thế nào:**
-
-| | `private_reply` | `first_inbox` |
-|-|----------------|--------------|
-| Trigger | Mỗi lần reply comment | Lần đầu tiên mỗi user (per restart) |
-| Idempotency | FB API + webhook dedup (stateless) | In-memory set per restart |
-| Config key | `private_reply_message` | `first_inbox_message` |
 
 ### Tình trạng kênh
 
@@ -337,7 +320,7 @@ Lỗi ở tầng ứng dụng (HTTP 200 với `success: false` trong JSON body) 
 | Không nhận được tin nhắn | Kiểm tra webhook URL đã được cấu hình: `https://your-goclaw-host/channels/pancake/webhook`. |
 | Webhook signature không khớp / sự kiện không được xử lý | Xác minh `webhook_secret` đã được đặt và khớp với secret trong Pancake dashboard. Sự kiện bị bỏ qua ngầm khi `webhook_secret` để trống. |
 | "no channel instance for page_id" | `page_id` trong webhook không khớp với channel nào đã đăng ký. Kiểm tra config. |
-| Nền tảng hiển thị là unknown | `platform` được tự phát hiện. Đảm bảo trang đã kết nối trong Pancake. Có thể ghi đè thủ công. |
+| Nền tảng hiển thị là unknown | `platform` được tự phát hiện. Đảm bảo trang đã kết nối trong Pancake. Đặt `platform` làm giá trị dự phòng khi không phát hiện được. |
 | Upload media thất bại | Đường dẫn media phải tuyệt đối. Kiểm tra file tồn tại và có thể đọc. |
 | Tin nhắn bị trùng lặp | Đây là bình thường — dedup xử lý. Nếu vẫn tiếp diễn, kiểm tra xem Pancake webhook config có bị đăng ký đôi không. |
 

@@ -26,7 +26,7 @@
 - **Provider / 模型：** 选择你的 provider 和模型
 - **描述：** "Deep research specialist. Searches the web, reads pages, synthesizes findings into concise reports with sources. Factual, thorough, cites everything."
 
-点击**保存**。`description` 字段触发**召唤**——gateway 使用 LLM 自动生成 SOUL.md 和 IDENTITY.md。Agent 状态显示 `summoning`，然后转为 `active`。
+点击**保存**。描述会触发**召唤**——gateway 使用 LLM 自动生成 SOUL.md 和 IDENTITY.md。Agent 状态显示 `summoning`，然后转为 `active`。
 
 **程序员 agent：**
 
@@ -53,9 +53,7 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Deep research specialist. Searches the web, reads pages, synthesizes findings into concise reports with sources. Factual, thorough, cites everything."
-    }
+    "agent_description": "Deep research specialist. Searches the web, reads pages, synthesizes findings into concise reports with sources. Factual, thorough, cites everything."
   }'
 
 # 程序员
@@ -69,9 +67,7 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Senior software engineer. Writes clean, production-ready code. Explains implementation decisions. Prefers simple solutions. Tests edge cases."
-    }
+    "agent_description": "Senior software engineer. Writes clean, production-ready code. Explains implementation decisions. Prefers simple solutions. Tests edge cases."
   }'
 ```
 
@@ -86,12 +82,12 @@ curl http://localhost:18790/v1/agents/researcher \
 
 ## 第 2 步：创建 lead agent
 
-Lead 是一个 **open** agent——每个用户都有自己的上下文，使其感觉像是拥有团队支持的个人助理。
+Lead 也是一个 **predefined** agent。所有用户共享其个性，而每个用户都有自己的 `USER.md` 和对话历史，使其感觉像是拥有团队支持的个人助理。
 
 在仪表盘中，进入 **Agents → Create Agent**：
 - **Key：** `lead`
 - **显示名称：** Assistant
-- **类型：** Open
+- **类型：** Predefined
 - **Provider / 模型：** 选择你的 provider 和模型
 
 点击**保存**。
@@ -107,7 +103,7 @@ curl -X POST http://localhost:18790/v1/agents \
   -d '{
     "agent_key": "lead",
     "display_name": "Assistant",
-    "agent_type": "open",
+    "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929"
   }'
@@ -123,7 +119,7 @@ curl -X POST http://localhost:18790/v1/agents \
 - **Lead：** 选择 `lead`
 - **Members：** 添加 `researcher` 和 `coder`
 
-点击**保存**。创建团队会自动建立从 lead 到每个成员的委托链接。Lead agent 的上下文中现在包含一个 `TEAM.md` 文件，列出可用专家及委托方式。
+点击**保存**。Lead agent 的提示词中现在包含一个自动生成的 `TEAM.md`，其中列出各专家，并告诉 lead 如何使用 `team_tasks` 工具给他们分配工作。
 
 <details>
 <summary><strong>通过 API</strong></summary>
@@ -157,28 +153,25 @@ curl -X POST http://localhost:18790/v1/agents \
 
 点击**保存**。Channel 立即激活——无需重启 gateway。
 
-> **重要：** 只将 lead agent 绑定到 channel。专家不应有自己的 channel 绑定——他们只通过委托接收工作。
+> **重要：** 只将 lead agent 绑定到 channel。专家不应有自己的 channel 绑定——他们只从 lead 接收工作。
 
 <details>
-<summary><strong>通过 config.json</strong></summary>
+<summary><strong>通过 API</strong></summary>
 
-或者，在 `config.json` 中添加绑定并重启 gateway：
-
-```json
-{
-  "bindings": [
-    {
-      "agentId": "lead",
-      "match": {
-        "channel": "telegram"
-      }
-    }
-  ]
-}
-```
+`agent_id` 是 lead agent 的 UUID，可从 `GET /v1/agents/lead` 获取：
 
 ```bash
-./goclaw
+curl -X POST http://localhost:18790/v1/channels/instances \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "team-telegram",
+    "channel_type": "telegram",
+    "agent_id": "LEAD_AGENT_UUID",
+    "credentials": { "token": "YOUR_BOT_TOKEN" },
+    "config": { "dm_policy": "pairing" }
+  }'
 ```
 
 </details>
@@ -190,16 +183,16 @@ curl -X POST http://localhost:18790/v1/agents \
 > "What are the key differences between Rust's async model and Go's goroutines? Then write me a simple HTTP server in each."
 
 Lead 将：
-1. 将调研问题委托给 `researcher`
-2. 将代码请求委托给 `coder`
-3. 并行运行两者（最多 `maxConcurrent` 限制，每个链接默认 3）
+1. 为 `researcher` 创建包含调研问题的团队任务
+2. 为 `coder` 创建包含代码请求的团队任务
+3. 让两位专家并行工作
 4. 汇总并回复两份结果
 
 ## 第 6 步：通过任务看板监控
 
 在仪表盘中打开 **Teams → Assistant Team → Task Board**。看板实时显示委托任务：
 
-- **列：** 待处理、进行中、已完成——任务随专家工作自动移动
+- **列：** pending、blocked、in_progress、completed、failed、cancelled——任务随专家工作自动移动
 - **实时更新：** 看板通过增量更新刷新，无需手动重载
 - **任务详情：** 点击任意任务查看分配的 agent、状态和输出
 - **批量操作：** 通过复选框选择多个任务进行批量删除或状态变更
@@ -217,7 +210,7 @@ Lead 将：
 
 通过团队设置配置——在仪表盘中进入 **Teams → 你的团队 → Settings**，将**工作区范围**设置为 `shared` 或 `isolated`。
 
-**限制：** 每个文件最大 10 MB，每个范围最多 100 个文件。
+**限制：** 每个文件最大 50 MB，每个范围最多 100 个文件。
 
 ## 进度通知
 
@@ -228,7 +221,7 @@ Lead 将：
 | **Direct** | 进度更新直接发送到聊天 channel——用户实时看到状态 |
 | **Leader** | 进度更新注入到 lead agent 的会话中——由 lead 决定向用户展示什么 |
 
-在团队设置中启用：开启**进度通知**，然后选择**升级模式**。
+在团队设置的 **Notifications** 下配置：开启所需的事件，然后选择 **Delivery mode**。
 
 ## 委托工作原理
 
@@ -242,14 +235,14 @@ flowchart TD
     LEAD -->|"汇总回复"| USER
 ```
 
-Lead 通过 `delegate` 工具进行委托。专家作为子会话运行并返回输出。Lead 看到所有结果并组成最终回复。
+Lead 使用 `team_tasks` 工具分配工作。专家在各自的会话中运行并返回输出。Lead 看到所有结果并组成最终回复。
 
 ## 常见问题
 
 | 问题 | 解决方案 |
 |---------|----------|
 | "cannot delegate to open agents" | 专家必须是 `agent_type: "predefined"`。使用正确类型重新创建。 |
-| Lead 不委托 | Lead 需要了解其团队。检查 `TEAM.md` 是否出现在 lead 的上下文文件中（仪表盘 → Agent → Files 标签）。如果缺失，重启 gateway。 |
+| Lead 不委托 | Lead 需要了解其团队。检查该 agent 是否为团队的 lead，以及各专家是否列为成员（仪表盘 → Agent Teams → 你的团队）。`TEAM.md` 是生成到提示词中的，因此不会出现在 Files 标签中。 |
 | 专家召唤卡住 | 检查 gateway 日志中的 LLM 错误。召唤使用配置的 provider——确保有有效的 API key。 |
 | 用户直接看到专家响应 | 只有 lead 应绑定到 channel。检查仪表盘 → Channels，确认专家没有 channel 绑定。 |
 | 任务未出现在看板上 | 确认你查看的是正确的团队。委托任务自动出现——如果缺失，检查团队是否正确创建了所有成员。 |

@@ -17,33 +17,35 @@ Tích hợp Zalo Official Account (OA). Chỉ hỗ trợ DM với kiểm soát t
 
 **Bật Zalo OA:**
 
+Tạo một channel instance trong dashboard (**Channels → Add Channel**) hoặc bằng `POST /v1/channels/instances` (xem [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "zalo": {
-      "enabled": true,
-      "token": "YOUR_API_KEY",
-      "dm_policy": "pairing",
-      "allow_from": [],
-      "media_max_mb": 5
-    }
+  "name": "my-zalo-oa",
+  "channel_type": "zalo_oa",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_API_KEY" },
+  "config": {
+    "dm_policy": "pairing",
+    "allow_from": []
   }
 }
 ```
 
+Các khối channel trong `config.json` và biến môi trường chứa token của channel không khởi động channel nào.
+
 ## Cấu hình
 
-Tất cả config key nằm trong `channels.zalo`:
+`token` nằm trong `credentials` của instance; các key còn lại nằm trong `config`. `enabled` là trường của chính instance:
 
 | Key | Kiểu | Mặc định | Mô tả |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Bật/tắt channel |
+| `enabled` | bool | true | Bật/tắt channel |
 | `token` | string | bắt buộc | API key từ Zalo OA console |
 | `allow_from` | list | -- | Danh sách trắng user ID |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `webhook_url` | string | -- | URL webhook tuỳ chọn (ghi đè polling) |
-| `webhook_secret` | string | -- | Secret ký webhook tuỳ chọn |
-| `media_max_mb` | int | 5 | Kích thước file hình ảnh tối đa (MB) |
+| `media_max_mb` | int | 5 | Được chấp nhận nhưng hiện không có tác dụng; hình ảnh nhận vào bị giới hạn ở 10 MB |
 | `block_reply` | bool | -- | Ghi đè block_reply của gateway (nil=kế thừa) |
 | `chat_behavior` | object | -- | Ghi đè [human-like delivery](/channels-overview#human-like-delivery) của gateway cho channel này (nil = kế thừa) |
 
@@ -55,50 +57,33 @@ Zalo OA chỉ hỗ trợ nhắn tin trực tiếp. Chức năng nhóm không có
 
 ### Long Polling
 
-Chế độ mặc định: Bot poll Zalo API mỗi 30 giây để lấy tin nhắn mới. Server trả về tin nhắn và đánh dấu chúng đã đọc.
+Bot luôn long-poll Zalo API để lấy tin nhắn mới. Không cần public URL. Server trả về tin nhắn và đánh dấu chúng đã đọc.
 
 - Timeout poll: 30 giây (mặc định)
 - Backoff khi lỗi: 5 giây
 - Giới hạn văn bản: 2,000 ký tự mỗi tin nhắn
-- Giới hạn hình ảnh: 5 MB
-
-### Chế độ Webhook (Tuỳ chọn)
-
-Thay vì polling, cấu hình Zalo để POST event đến gateway của bạn:
-
-```json
-{
-  "webhook_url": "https://your-gateway.com/zalo/webhook",
-  "webhook_secret": "your_webhook_secret"
-}
-```
-
-Zalo gửi chữ ký HMAC trong header `X-Zalo-Signature`. Implementation xác minh chữ ký này trước khi xử lý.
+- Giới hạn hình ảnh nhận vào: 10 MB
 
 ### Hỗ trợ hình ảnh
 
-Bot có thể nhận và gửi hình ảnh (JPG, PNG). Tối đa 5 MB mặc định.
+Bot có thể nhận và gửi hình ảnh (JPG, PNG).
 
 **Nhận**: Hình ảnh được tải xuống và lưu dưới dạng file tạm thời trong quá trình xử lý tin nhắn.
 
-**Gửi**: Hình ảnh có thể được gửi dưới dạng media attachment:
+**Gửi**: Đặt marker `[photo:URL]` với URL hình ảnh công khai trong nội dung tin nhắn. Phần văn bản còn lại trở thành caption:
 
-```json
-{
-  "channel": "zalo",
-  "content": "Here's your image",
-  "media": [
-    { "url": "/tmp/image.jpg", "type": "image" }
-  ]
-}
 ```
+Here's your image [photo:https://example.com/image.jpg]
+```
+
+File đính kèm (ví dụ từ `send_file`) không được gửi trên Zalo OA.
 
 ### Pairing mặc định
 
-Chính sách DM mặc định là `"pairing"`. User mới thấy hướng dẫn mã pairing với debounce 60 giây (không spam). Chủ sở hữu phê duyệt qua:
+Chính sách DM mặc định là `"pairing"`. User mới thấy hướng dẫn mã pairing với debounce 60 giây (không spam). Chủ sở hữu phê duyệt trong dashboard hoặc qua:
 
-```
-/pair CODE
+```bash
+goclaw pairing approve CODE
 ```
 
 ## Xử lý sự cố
@@ -107,8 +92,7 @@ Chính sách DM mặc định là `"pairing"`. User mới thấy hướng dẫn 
 |-------|----------|
 | "Invalid API key" | Kiểm tra token từ Zalo OA console. Đảm bảo OA đang hoạt động và Bot API đã được bật. |
 | Không nhận được tin nhắn | Xác minh polling đang chạy (kiểm tra log). Đảm bảo OA có thể nhận tin nhắn (không bị tạm ngưng). |
-| Upload hình ảnh thất bại | Xác minh file hình ảnh tồn tại và dưới `media_max_mb`. Kiểm tra định dạng file (JPG/PNG). |
-| Chữ ký webhook không khớp | Đảm bảo `webhook_secret` khớp với Zalo console. Kiểm tra timestamp có còn gần đây không. |
+| Upload hình ảnh thất bại | Xác minh hình ảnh trong `[photo:URL]` có thể truy cập công khai. Kiểm tra định dạng file (JPG/PNG). |
 | Mã pairing không được gửi | Kiểm tra chính sách DM là `"pairing"`. Xác minh chủ sở hữu có thể gửi tin nhắn đến OA. |
 
 ## Tiếp theo

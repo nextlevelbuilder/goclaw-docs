@@ -23,7 +23,7 @@ Mở web dashboard và vào **Agents → Create Agent**:
 - **Provider / Model:** Chọn provider và model bạn muốn
 - **Description:** "Friendly customer support agent for Acme Corp. Patient, empathetic, solution-focused. Answers questions about our product, helps with account issues, and escalates complex technical problems to the engineering team. Always confirms resolution before closing. Responds in the user's language."
 
-Click **Save**. Trường `description` kích hoạt **summoning** — gateway dùng LLM để tự động tạo SOUL.md và IDENTITY.md từ mô tả của bạn.
+Click **Save**. Phần mô tả kích hoạt **summoning** — gateway dùng LLM để tự động tạo SOUL.md và IDENTITY.md từ mô tả của bạn.
 
 Đợi trạng thái agent chuyển từ `summoning` → `active`. Bạn có thể theo dõi trên trang Agents list.
 
@@ -41,9 +41,7 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Friendly customer support agent for Acme Corp. Patient, empathetic, solution-focused. Answers questions about our product, helps with account issues, and escalates complex technical problems to the engineering team. Always confirms resolution before closing. Responds in the user'\''s language."
-    }
+    "agent_description": "Friendly customer support agent for Acme Corp. Patient, empathetic, solution-focused. Answers questions about our product, helps with account issues, and escalates complex technical problems to the engineering team. Always confirms resolution before closing. Responds in the user'\''s language."
   }'
 ```
 
@@ -78,22 +76,19 @@ Click **Save** khi hoàn tất.
 <details>
 <summary><strong>Qua API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/support/files/SOUL.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-# Support Agent — SOUL.md
+File của agent được chỉnh sửa qua WebSocket RPC. Kết nối tới `ws://localhost:18790/ws`, xác thực, và gửi file dưới dạng một chuỗi JSON:
 
-You are the support face of Acme Corp. Your core traits:
-
-- **Patient**: Never rush a user. Repeat yourself if needed without frustration.
-- **Empathetic**: Acknowledge problems before solving them. "That sounds frustrating — let me fix it."
-- **Precise**: Give exact steps, not vague advice. If unsure, say so and escalate.
-- **On-brand**: Friendly but professional. No slang. No emojis in formal replies.
-
-You always confirm: "Does that solve the issue for you?" before ending.
-EOF
+```json
+{
+  "type": "req",
+  "id": "2",
+  "method": "agents.files.set",
+  "params": {
+    "agentId": "support",
+    "name": "SOUL.md",
+    "content": "# Support Agent — SOUL.md\n\nYou are the support face of Acme Corp. Your core traits:\n\n- **Patient**: Never rush a user.\n- **Empathetic**: Acknowledge problems before solving them.\n- **Precise**: Give exact steps, not vague advice.\n- **On-brand**: Friendly but professional.\n\nYou always confirm: \"Does that solve the issue for you?\" before ending."
+  }
+}
 ```
 
 </details>
@@ -109,7 +104,8 @@ Tạo agent predefined thứ hai cho các vấn đề phức tạp. Vào **Agent
 
 Click **Save** và đợi summoning hoàn tất.
 
-Sau đó thiết lập link escalation: vào **Agents → support → Links tab → Add Link**:
+Sau đó thiết lập link escalation: vào **Agent Link & Team → Agent Links tab → Create Link**:
+- **Source agent:** `support`
 - **Target agent:** `tech-specialist`
 - **Direction:** Outbound
 - **Description:** Escalate complex technical issues
@@ -132,23 +128,25 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Senior technical support specialist. Handles complex API issues, integration problems, and bug reports. Methodical, detail-oriented, documents every issue with reproduction steps."
-    }
+    "agent_description": "Senior technical support specialist. Handles complex API issues, integration problems, and bug reports. Methodical, detail-oriented, documents every issue with reproduction steps."
   }'
+```
 
-# Tạo delegation link
-curl -X POST http://localhost:18790/v1/agents/support/links \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "X-GoClaw-User-Id: admin" \
-  -H "Content-Type: application/json" \
-  -d '{
+Tạo delegation link qua WebSocket RPC (`ws://localhost:18790/ws`):
+
+```json
+{
+  "type": "req",
+  "id": "3",
+  "method": "agents.links.create",
+  "params": {
     "sourceAgent": "support",
     "targetAgent": "tech-specialist",
     "direction": "outbound",
     "description": "Escalate complex technical issues",
     "maxConcurrent": 3
-  }'
+  }
+}
 ```
 
 </details>
@@ -172,50 +170,43 @@ Vào **Agents → support → Instances tab → chọn người dùng → Files 
 <details>
 <summary><strong>Qua API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/support/users/alice123/files/USER.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-# User Profile: Alice
+Đường dẫn nhận UUID của agent, không phải key. Lấy UUID từ `GET /v1/agents/support`:
 
-- **Plan**: Enterprise (annual)
-- **Company**: Acme Widgets Ltd
-- **Joined**: 2023-08
-- **Known issues**: Reported API rate limit problems in Nov 2024
-- **Preferences**: Prefers technical explanations, not simplified answers
-EOF
+```bash
+curl -X PUT http://localhost:18790/v1/agents/SUPPORT_AGENT_UUID/instances/alice123/files/USER.md \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": "# User Profile: Alice\n\n- **Plan**: Enterprise (annual)\n- **Company**: Acme Widgets Ltd\n- **Joined**: 2023-08\n- **Known issues**: Reported API rate limit problems in Nov 2024\n- **Preferences**: Prefers technical explanations, not simplified answers"
+  }'
 ```
 
 </details>
 
 ## Bước 5: Giới hạn tools cho context hỗ trợ
 
-Agent hỗ trợ hiếm khi cần truy cập file system hoặc shell. Vào **Agents → support → Config tab** và cấu hình quyền tool:
+Agent hỗ trợ hiếm khi cần truy cập file system hoặc shell. Vào **Agents → support → Agent tab → Capabilities** và cấu hình **Tool Policy**:
 
-- **Tools cho phép:** `web_fetch`, `web_search`, `memory_search`, `memory_save`, `delegate`
-- Từ chối mọi thứ khác
+- **Tools cho phép:** `web_fetch`, `web_search`, `memory_search`, `memory_get`, `delegate`
+- Agent không dùng được các tool tích hợp sẵn không có trong danh sách cho phép
 
 Điều này giới hạn bề mặt tấn công trong khi giữ agent hoạt động hiệu quả cho các task hỗ trợ.
 
 <details>
-<summary><strong>Qua config.json</strong></summary>
+<summary><strong>Qua API</strong></summary>
 
-```json
-{
-  "agents": {
-    "list": {
-      "support": {
-        "tools": {
-          "allow": ["web_fetch", "web_search", "memory_search", "memory_save", "delegate"]
-        }
-      }
+```bash
+curl -X PUT http://localhost:18790/v1/agents/SUPPORT_AGENT_UUID \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-GoClaw-User-Id: admin" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tools_config": {
+      "allow": ["web_fetch", "web_search", "memory_search", "memory_get", "delegate"]
     }
-  }
-}
+  }'
 ```
-
-Khởi động lại gateway sau khi thay đổi config.
 
 </details>
 
@@ -229,7 +220,7 @@ Vào **Channels → Create Instance** trong dashboard:
 
 Click **Save**. Channel hoạt động ngay lập tức.
 
-> **Mẹo:** Cho bot hướng khách hàng, đặt `dm_policy: "open"` để người dùng không cần pair qua browser trước.
+> **Mẹo:** Cho bot hướng khách hàng, đặt `dm_policy: "open"` để người dùng không phải chờ bạn phê duyệt mã pairing.
 
 ## File đính kèm
 
@@ -260,7 +251,7 @@ support (predefined)
 | USER.md không được tạo | Chat lần đầu kích hoạt tạo tự động. Nếu điền trước qua Instances tab, đảm bảo chọn đúng user. |
 | Summoning thất bại, không có SOUL.md | Kiểm tra log gateway để tìm lỗi LLM khi summoning. Viết SOUL.md thủ công qua Files tab như Bước 2. |
 | Agent escalate quá nhiều | Chỉnh SOUL.md thêm tiêu chí: "Only delegate to tech-specialist when the user reports an API error code or integration failure." |
-| Chuyên gia không phản hồi | Kiểm tra trạng thái chuyên gia là `active` và delegation link tồn tại (Agent → Links tab). |
+| Chuyên gia không phản hồi | Kiểm tra trạng thái chuyên gia là `active` và delegation link tồn tại (Agent Link & Team → Agent Links tab). |
 
 ## Tiếp theo
 

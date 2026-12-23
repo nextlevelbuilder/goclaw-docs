@@ -20,19 +20,27 @@ Recipe này hướng dẫn bạn từ đầu đến một trợ lý cá nhân ho
 ./goclaw onboard
 ```
 
-Wizard tương tác bao gồm mọi thứ trong một lần:
+Lệnh này hỏi thông tin kết nối PostgreSQL của bạn, sau đó tạo gateway token và encryption key rồi chạy migration.
 
-1. **Provider** — chọn LLM provider của bạn (OpenRouter được khuyến nghị để truy cập nhiều model)
-2. **Gateway port** — mặc định `18790`
-3. **Channel** — chọn `Telegram`, dán bot token của bạn
-4. **Features** — chọn `Memory` (vector search) và `Browser` (truy cập web)
-5. **Database** — dán Postgres DSN của bạn
-
-Wizard lưu file `config.json` (không có bí mật) và file `.env.local` (chỉ chứa bí mật). Khởi động gateway:
+Lệnh lưu file `config.json` (không có bí mật) và file `.env.local` (chỉ chứa bí mật). Khởi động gateway:
 
 ```bash
 source .env.local && ./goclaw
 ```
+
+Khi gateway đang chạy, mở terminal thứ hai và chạy setup wizard:
+
+```bash
+source .env.local && ./goclaw setup
+```
+
+Wizard gồm ba bước:
+
+1. **Provider** — chọn LLM provider của bạn và dán API key (OpenRouter được khuyến nghị để truy cập nhiều model)
+2. **Agent** — đặt tên cho agent và chọn provider cùng model
+3. **Channel** — chọn `Telegram`, dán bot token của bạn, và gắn channel với agent
+
+Bạn có thể thực hiện các bước tương tự trong dashboard tại `http://localhost:18790`.
 
 ## Bước 2: Hiểu config mặc định
 
@@ -43,22 +51,8 @@ Sau khi onboard, `config.json` trông đại khái như thế này:
   "agents": {
     "defaults": {
       "workspace": "~/.goclaw/workspace",
-      "provider": "openrouter",
-      "model": "anthropic/claude-sonnet-4-5-20250929",
-      "max_tokens": 8192,
-      "max_tool_iterations": 20,
-      "memory": {
-        "enabled": true,
-        "embedding_provider": ""
-      }
-    }
-  },
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "",
-      "dm_policy": "pairing",
-      "reaction_level": "minimal"
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-5-20250929"
     }
   },
   "gateway": {
@@ -74,17 +68,23 @@ Sau khi onboard, `config.json` trông đại khái như thế này:
 }
 ```
 
-`dm_policy: "pairing"` nghĩa là người dùng mới phải ghép nối qua mã trên browser trước khi bot phản hồi. Điều này bảo vệ bot của bạn khỏi người lạ.
+Provider, agent và channel được lưu trong database, không phải trong file này. Channel Telegram của bạn mặc định dùng `dm_policy: "pairing"`: người dùng mới phải được phê duyệt trước khi bot phản hồi. Điều này bảo vệ bot của bạn khỏi người lạ.
 
 ## Bước 3: Ghép nối tài khoản Telegram
 
-Mở web dashboard tại `http://localhost:18790`. Vào trang pairing và làm theo hướng dẫn — bạn sẽ gửi mã đến Telegram bot, và dashboard xác nhận kết nối. Sau khi ghép nối, bot sẽ phản hồi tin nhắn của bạn.
+Gửi bất kỳ tin nhắn nào cho bot trên Telegram. Bot trả lời bằng một mã pairing. Phê duyệt mã trên trang **Nodes** của web dashboard (`http://localhost:18790`), hoặc trong terminal:
+
+```bash
+./goclaw pairing approve ABCD1234
+```
+
+Sau khi được phê duyệt, bot sẽ phản hồi tin nhắn của bạn.
 
 Hoặc dùng `./goclaw agent chat` để chat trực tiếp trên terminal mà không cần ghép nối.
 
 ## Bước 4: Tùy chỉnh tính cách (SOUL.md)
 
-Ở lần chat đầu tiên, agent tạo file `SOUL.md` trong context người dùng của bạn. Chỉnh sửa trong dashboard:
+Agent của bạn có file `SOUL.md` định nghĩa tính cách của nó. Chỉnh sửa trong dashboard:
 
 Vào **Agents → agent của bạn → Files tab → SOUL.md** và chỉnh sửa trực tiếp. Ví dụ:
 
@@ -99,16 +99,19 @@ Click **Save** khi hoàn tất.
 <details>
 <summary><strong>Qua API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/default/files/SOUL.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "X-GoClaw-User-Id: your-user-id" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-You are a sharp, direct research partner. You prefer short answers over long explanations
-unless the user explicitly asks to dig deeper. You have a dry sense of humor.
-You never hedge with "I think" or "I believe" — just state your answer.
-EOF
+File của agent được chỉnh sửa qua WebSocket RPC. Kết nối tới `ws://localhost:18790/ws`, xác thực, và gửi (`agentId` là key của agent):
+
+```json
+{
+  "type": "req",
+  "id": "2",
+  "method": "agents.files.set",
+  "params": {
+    "agentId": "assistant",
+    "name": "SOUL.md",
+    "content": "You are a sharp, direct research partner. You prefer short answers over long explanations unless the user explicitly asks to dig deeper. You have a dry sense of humor. You never hedge with \"I think\" or \"I believe\" — just state your answer."
+  }
+}
 ```
 
 </details>
@@ -117,7 +120,7 @@ Xem [Editing Personality](/editing-personality) để biết tài liệu tham kh
 
 ## Bước 5: Bật bộ nhớ
 
-Bộ nhớ đã bật nếu bạn chọn nó trong wizard. Agent dùng SQLite + pgvector cho tìm kiếm kết hợp. Ghi chú được lưu bằng `memory_save` và tìm kiếm bằng `memory_search` tự động.
+Bộ nhớ được bật mặc định cho agent mới. GoClaw lưu bộ nhớ trong PostgreSQL và dùng pgvector cho tìm kiếm kết hợp. Agent ghi chú vào các file bộ nhớ bằng `write_file` và `edit`, và tìm lại bằng `memory_search`. Để dùng vector search, bật **Embedding** trong cài đặt của một provider tương thích OpenAI.
 
 Để xác minh bộ nhớ đang hoạt động, nhắn bot: "Nhớ rằng tôi thích Python hơn JavaScript." Sau đó ở session sau: "Tôi thích ngôn ngữ lập trình nào?" — agent sẽ nhớ lại từ bộ nhớ.
 
@@ -134,10 +137,10 @@ Một vài điều chỉnh thêm bạn có thể cấu hình trong dashboard t�
 
 | Vấn đề | Giải pháp |
 |---------|----------|
-| Bot không phản hồi trên Telegram | Kiểm tra `dm_policy`. Với `"pairing"`, bạn phải hoàn tất ghép nối trên browser trước. Đặt `"open"` để bỏ qua ghép nối. |
-| Bộ nhớ không hoạt động | Xác nhận `memory.enabled: true` trong config và embedding provider có API key. Kiểm tra log gateway để tìm lỗi embedding. |
-| Lỗi "No provider configured" | Đảm bảo biến môi trường API key đã được đặt. Chạy `source .env.local` trước `./goclaw`. |
-| Bot phản hồi với tất cả mọi người | Đặt `dm_policy: "allowlist"` và `allow_from: ["your_username"]` trong `channels.telegram`. |
+| Bot không phản hồi trên Telegram | Kiểm tra `dm_policy`. Với `"pairing"`, chủ sở hữu phải phê duyệt mã mà bot gửi cho bạn. Đặt `"open"` để bỏ qua ghép nối. |
+| Bộ nhớ không hoạt động | Xác nhận bộ nhớ đã được bật cho agent và có provider đã bật embedding. Kiểm tra log gateway để tìm lỗi embedding. |
+| Lỗi "No provider configured" | Thêm provider trong dashboard hoặc bằng `./goclaw setup`, và kiểm tra agent của bạn đang dùng provider đó. |
+| Bot phản hồi với tất cả mọi người | Đặt `dm_policy: "allowlist"` và `allow_from: ["YOUR_NUMERIC_USER_ID"]` trong config của channel Telegram. Username không khớp. |
 
 ## Tiếp theo
 

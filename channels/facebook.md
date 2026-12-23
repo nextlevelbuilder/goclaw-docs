@@ -21,35 +21,35 @@ In your Facebook App Dashboard → **Webhooks** → **Page**:
 2. Set a verify token (any string you choose — use this as `verify_token` in GoClaw config)
 3. Subscribe to these events: `messages`, `messaging_postbacks`, `feed`
 
+> Verification succeeds only after the channel instance from step 3 is running. The webhook route is mounted when the gateway starts. If you create your first Facebook instance while the gateway is running, restart the gateway so that its webhook URL exists.
+
 ### 3. Enable Facebook Channel
+
+Create a channel instance in the dashboard (**Channels → Add Channel**) or with `POST /v1/channels/instances` (see [Channel Instances](/channel-instances)):
 
 ```json
 {
-  "channels": {
-    "facebook": {
-      "enabled": true,
-      "instances": [
-        {
-          "name": "my-fanpage",
-          "credentials": {
-            "page_access_token": "YOUR_PAGE_ACCESS_TOKEN",
-            "app_secret": "YOUR_APP_SECRET",
-            "verify_token": "YOUR_VERIFY_TOKEN"
-          },
-          "config": {
-            "page_id": "YOUR_PAGE_ID",
-            "features": {
-              "messenger_auto_reply": true,
-              "comment_reply": false,
-              "first_inbox": false
-            }
-          }
-        }
-      ]
+  "name": "my-fanpage",
+  "channel_type": "facebook",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "page_access_token": "YOUR_PAGE_ACCESS_TOKEN",
+    "app_secret": "YOUR_APP_SECRET",
+    "verify_token": "YOUR_VERIFY_TOKEN"
+  },
+  "config": {
+    "page_id": "YOUR_PAGE_ID",
+    "features": {
+      "messenger_auto_reply": true,
+      "comment_reply": false,
+      "first_inbox": false
     }
   }
 }
 ```
+
+Facebook channels cannot be configured in `config.json`.
 
 ## Configuration
 
@@ -71,7 +71,6 @@ In your Facebook App Dashboard → **Webhooks** → **Page**:
 | `features.first_inbox` | bool | false | Send a one-time DM after first comment reply |
 | `comment_reply_options.include_post_context` | bool | false | Fetch post content to enrich comment context |
 | `comment_reply_options.max_thread_depth` | int | 10 | Max depth for fetching parent comment threads |
-| `messenger_options.session_timeout` | string | -- | Override session timeout for Messenger conversations (e.g. `"30m"`) |
 | `post_context_cache_ttl` | string | -- | Cache TTL for post content fetches (e.g. `"10m"`) |
 | `first_inbox_message` | string | -- | Custom DM text sent after first comment reply (defaults to Vietnamese if empty) |
 | `allow_from` | list | -- | Sender ID allowlist |
@@ -184,7 +183,7 @@ All outbound calls go through `graph.facebook.com/v25.0` with automatic retry:
 
 ### Media Support
 
-**Inbound** (Messenger): Attachment URLs are included in the message metadata. Types: `image`, `video`, `audio`, `file`.
+**Inbound** (Messenger): Text only. Attachments are ignored, and attachment-only messages are skipped.
 
 **Outbound**: Text replies only. Media delivery from the agent is not currently supported for the native Facebook channel. Use [Pancake](/channel-pancake) for full media support across Facebook and other platforms.
 

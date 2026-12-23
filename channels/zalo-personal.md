@@ -11,43 +11,36 @@ A security warning is logged on startup: `security.unofficial_api`.
 ## Setup
 
 **Prerequisites:**
-- Personal Zalo account with credentials
-- Credentials stored as JSON file
-
-**Create Credentials JSON:**
-
-```json
-{
-  "phone": "84987654321",
-  "password": "your_password_here",
-  "device_id": "your_device_id"
-}
-```
+- Personal Zalo account
+- The Zalo app on your phone, to scan the login QR code
 
 **Enable Zalo Personal:**
 
+1. In the dashboard, go to **Channels → Add Channel** and choose Zalo Personal
+2. Choose an agent and create the instance
+3. Scan the QR code with the Zalo app
+
+GoClaw saves the login session as the instance's credentials (`imei`, `cookie`, `userAgent`, and an optional `language`) and starts the channel. You never enter your phone number or password.
+
+Example instance `config`:
+
 ```json
 {
-  "channels": {
-    "zalo_personal": {
-      "enabled": true,
-      "credentials_path": "/home/goclaw/.goclaw/zalo-creds.json",
-      "dm_policy": "allowlist",
-      "group_policy": "allowlist",
-      "allow_from": ["friend_zalo_id", "group_chat_id"]
-    }
-  }
+  "dm_policy": "allowlist",
+  "group_policy": "allowlist",
+  "allow_from": ["friend_zalo_id", "group_chat_id"]
 }
 ```
 
+A `channels.zalo_personal` block in `config.json` does not start a channel.
+
 ## Configuration
 
-All config keys are in `channels.zalo_personal`:
+These keys go in the channel instance's `config`. `enabled` is a field on the instance itself:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Enable/disable channel |
-| `credentials_path` | string | -- | Path to credentials JSON file |
+| `enabled` | bool | true | Enable/disable channel |
 | `allow_from` | list | -- | User/group ID allowlist |
 | `dm_policy` | string | `"allowlist"` | `pairing`, `allowlist`, `open`, `disabled` (restrictive default) |
 | `group_policy` | string | `"allowlist"` | `open`, `allowlist`, `disabled` (restrictive default) |
@@ -67,7 +60,7 @@ All config keys are in `channels.zalo_personal`:
 | Group support | No | Yes |
 | Default DM policy | `pairing` | `allowlist` (restrictive) |
 | Default group policy | N/A | `allowlist` (restrictive) |
-| Auth method | API key | Credentials (phone + password) |
+| Auth method | API key | QR code login |
 | Risk level | None | High (account may be banned) |
 | Recommended for | Official bots | Development/testing only |
 
@@ -93,7 +86,7 @@ Explicitly allow users/groups via `allow_from`:
 
 ### Authentication
 
-Requires credentials file with phone, password, and device ID. On first connection, account may require QR scan or additional verification from Zalo.
+Log in by scanning a QR code with the Zalo app. GoClaw stores the resulting session and reuses it on restart.
 
 **QR re-authentication**: When re-authenticating via QR scan (e.g., after session expiry), GoClaw safely cancels the previous session before starting a new QR flow. This race-safe cancel prevents duplicate sessions from running simultaneously and avoids conflicting login attempts.
 
@@ -105,8 +98,8 @@ Media sending includes post-write verification — files are confirmed written t
 
 On connection failure:
 - Max 10 restart attempts
-- Exponential backoff: 1s → 60s max
-- Special handling for error code 3000: 60s initial delay (usually rate limiting)
+- Exponential backoff: 2s → 60s max
+- Special handling for error code 3000: 60s initial delay (duplicate session — the account is connected elsewhere)
 - Typing controller per thread (local key)
 
 ## Troubleshooting
@@ -114,9 +107,9 @@ On connection failure:
 | Issue | Solution |
 |-------|----------|
 | "Account locked" | Your account was restricted by Zalo. This happens frequently with bot integrations. Use Zalo OA instead. |
-| "Invalid credentials" | Verify phone, password, and device ID in credentials file. Re-authenticate if Zalo requires verification. |
+| "Invalid credentials" | The saved session has expired or was revoked. Log in again with the QR code from the dashboard. |
 | No messages received | Check `allow_from` includes the sender. Verify DM/group policy is not `disabled`. |
-| Bot keeps disconnecting | Zalo may be rate limiting. Check logs for error code 3000. Wait 60+ seconds before reconnecting. |
+| Bot keeps disconnecting | Check logs for code 3000 (duplicate session). Close other sessions that use the same account, such as Zalo Web or another GoClaw instance. |
 | "Unofficial API" warning | This is expected. Acknowledge the risk and use only for development/testing. |
 
 ## What's Next

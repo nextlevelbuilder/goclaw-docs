@@ -1,6 +1,6 @@
 # Discord Channel
 
-Discord bot integration via the Discord Gateway API. Supports DMs, servers, threads, and streaming responses via message editing.
+Discord bot integration via the Discord Gateway API. Supports DMs, servers, and threads.
 
 ## Setup
 
@@ -19,33 +19,38 @@ Discord bot integration via the Discord Gateway API. Supports DMs, servers, thre
 
 **Enable Discord:**
 
+Create a channel instance in the dashboard (**Channels → Add Channel**), with `goclaw channels add`, or with `POST /v1/channels/instances` (see [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "discord": {
-      "enabled": true,
-      "token": "YOUR_BOT_TOKEN",
-      "dm_policy": "open",
-      "group_policy": "open",
-      "allow_from": ["alice_id", "bob_id"]
-    }
+  "name": "my-discord-bot",
+  "channel_type": "discord",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_BOT_TOKEN" },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "allow_from": ["alice_id", "bob_id"]
   }
 }
 ```
 
+Channel blocks in `config.json` and channel token environment variables do not start a channel.
+
 ## Configuration
 
-All config keys are in `channels.discord`:
+`token` goes in the instance's `credentials`; the other keys go in its `config`. `enabled` is a field on the instance itself:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Enable/disable channel |
+| `enabled` | bool | true | Enable/disable channel |
 | `token` | string | required | Bot token from Discord Developer Portal |
 | `allow_from` | list | -- | User ID allowlist |
-| `dm_policy` | string | `"open"` | `open`, `allowlist`, `pairing`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `allowlist`, `disabled` |
+| `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `require_mention` | bool | true | Require @bot mention in servers (channels) |
-| `history_limit` | int | 50 | Pending messages per channel (0=disabled) |
+| `history_limit` | int | 200 | Pending messages per channel (0 = default, negative = disabled). The dashboard form pre-fills 50. |
 | `block_reply` | bool | -- | Override gateway block_reply (nil=inherit) |
 | `chat_behavior` | object | -- | Override gateway [human-like delivery](/channels-overview#human-like-delivery) for this channel (nil = inherit) |
 
@@ -66,8 +71,8 @@ Bot sends "Thinking..." placeholder immediately, then edits it with the actual r
 ```mermaid
 flowchart TD
     SEND["Send 'Thinking...'<br/>placeholder"]
-    SEND --> PROCESS["Agent processes<br/>& streaming chunks"]
-    PROCESS --> EDIT["Edit message<br/>with response"]
+    SEND --> PROCESS["Agent processes<br/>the message"]
+    PROCESS --> EDIT["Edit message<br/>with final response"]
     EDIT --> DONE["Response complete"]
 ```
 
@@ -156,7 +161,7 @@ Per-guild/channel overrides are not yet supported in the Discord channel impleme
 
 - [Overview](/channels-overview) — Channel concepts and policies
 - [Telegram](/channel-telegram) — Telegram bot setup
-- [Larksuite](/channel-feishu) — Larksuite integration with streaming cards
+- [Larksuite](/channel-feishu) — Larksuite integration with message cards
 - [Browser Pairing](/channel-browser-pairing) — Pairing flow
 
 <!-- goclaw-source: fabe86b3 | updated: 2026-06-28 -->

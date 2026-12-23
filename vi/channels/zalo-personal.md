@@ -13,43 +13,36 @@ Cảnh báo bảo mật được ghi log khi khởi động: `security.unofficia
 ## Thiết lập
 
 **Yêu cầu:**
-- Tài khoản Zalo cá nhân với thông tin đăng nhập
-- Thông tin đăng nhập được lưu dưới dạng file JSON
-
-**Tạo file JSON thông tin đăng nhập:**
-
-```json
-{
-  "phone": "84987654321",
-  "password": "your_password_here",
-  "device_id": "your_device_id"
-}
-```
+- Tài khoản Zalo cá nhân
+- Ứng dụng Zalo trên điện thoại, để quét mã QR đăng nhập
 
 **Bật Zalo Personal:**
 
+1. Trong dashboard, vào **Channels → Add Channel** và chọn Zalo Personal
+2. Chọn agent và tạo instance
+3. Quét mã QR bằng ứng dụng Zalo
+
+GoClaw lưu phiên đăng nhập làm credentials của instance (`imei`, `cookie`, `userAgent`, và `language` tùy chọn) rồi khởi động channel. Bạn không bao giờ phải nhập số điện thoại hay mật khẩu.
+
+Ví dụ `config` của instance:
+
 ```json
 {
-  "channels": {
-    "zalo_personal": {
-      "enabled": true,
-      "credentials_path": "/home/goclaw/.goclaw/zalo-creds.json",
-      "dm_policy": "allowlist",
-      "group_policy": "allowlist",
-      "allow_from": ["friend_zalo_id", "group_chat_id"]
-    }
-  }
+  "dm_policy": "allowlist",
+  "group_policy": "allowlist",
+  "allow_from": ["friend_zalo_id", "group_chat_id"]
 }
 ```
 
+Khối `channels.zalo_personal` trong `config.json` không khởi động channel.
+
 ## Cấu hình
 
-Tất cả config key nằm trong `channels.zalo_personal`:
+Các key này nằm trong `config` của channel instance. `enabled` là trường của chính instance:
 
 | Key | Kiểu | Mặc định | Mô tả |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Bật/tắt channel |
-| `credentials_path` | string | -- | Đường dẫn đến file JSON thông tin đăng nhập |
+| `enabled` | bool | true | Bật/tắt channel |
 | `allow_from` | list | -- | Danh sách trắng user/group ID |
 | `dm_policy` | string | `"allowlist"` | `pairing`, `allowlist`, `open`, `disabled` (mặc định hạn chế) |
 | `group_policy` | string | `"allowlist"` | `open`, `allowlist`, `disabled` (mặc định hạn chế) |
@@ -69,7 +62,7 @@ Tất cả config key nằm trong `channels.zalo_personal`:
 | Hỗ trợ nhóm | Không | Có |
 | Chính sách DM mặc định | `pairing` | `allowlist` (hạn chế) |
 | Chính sách nhóm mặc định | N/A | `allowlist` (hạn chế) |
-| Phương thức xác thực | API key | Thông tin đăng nhập (số điện thoại + mật khẩu) |
+| Phương thức xác thực | API key | Đăng nhập bằng mã QR |
 | Mức độ rủi ro | Không có | Cao (tài khoản có thể bị cấm) |
 | Khuyến nghị cho | Bot chính thức | Chỉ phát triển/kiểm thử |
 
@@ -95,7 +88,7 @@ Cho phép user/nhóm cụ thể qua `allow_from`:
 
 ### Xác thực
 
-Yêu cầu file thông tin đăng nhập có số điện thoại, mật khẩu, và device ID. Ở lần kết nối đầu tiên, tài khoản có thể yêu cầu quét QR hoặc xác minh thêm từ Zalo.
+Đăng nhập bằng cách quét mã QR với ứng dụng Zalo. GoClaw lưu phiên đăng nhập nhận được và dùng lại khi khởi động lại.
 
 **Xác thực lại bằng QR**: Khi xác thực lại qua quét QR (ví dụ sau khi session hết hạn), GoClaw huỷ an toàn session trước đó trước khi bắt đầu luồng QR mới. Cơ chế huỷ race-safe này ngăn nhiều session chạy đồng thời và tránh xung đột trong quá trình đăng nhập.
 
@@ -107,8 +100,8 @@ Việc gửi media bao gồm xác minh sau khi ghi — các file được xác n
 
 Khi kết nối thất bại:
 - Tối đa 10 lần thử khởi động lại
-- Exponential backoff: 1s → tối đa 60s
-- Xử lý đặc biệt cho mã lỗi 3000: trì hoãn ban đầu 60s (thường là rate limiting)
+- Exponential backoff: 2s → tối đa 60s
+- Xử lý đặc biệt cho mã lỗi 3000: trì hoãn ban đầu 60s (phiên trùng lặp — tài khoản đang được kết nối ở nơi khác)
 - Typing controller theo thread (local key)
 
 ## Xử lý sự cố
@@ -116,9 +109,9 @@ Khi kết nối thất bại:
 | Vấn đề | Giải pháp |
 |-------|----------|
 | "Account locked" | Tài khoản bị Zalo hạn chế. Điều này xảy ra thường xuyên với tích hợp bot. Dùng Zalo OA thay thế. |
-| "Invalid credentials" | Xác minh số điện thoại, mật khẩu và device ID trong file thông tin đăng nhập. Xác thực lại nếu Zalo yêu cầu. |
+| "Invalid credentials" | Phiên đã lưu đã hết hạn hoặc bị thu hồi. Đăng nhập lại bằng mã QR từ dashboard. |
 | Không nhận được tin nhắn | Kiểm tra `allow_from` có bao gồm người gửi. Xác minh chính sách DM/nhóm không phải `disabled`. |
-| Bot liên tục ngắt kết nối | Zalo có thể đang rate limiting. Kiểm tra log về mã lỗi 3000. Chờ 60+ giây trước khi kết nối lại. |
+| Bot liên tục ngắt kết nối | Kiểm tra log về mã 3000 (phiên trùng lặp). Đóng các phiên khác dùng cùng tài khoản, chẳng hạn Zalo Web hoặc một GoClaw instance khác. |
 | Cảnh báo "Unofficial API" | Điều này bình thường. Hãy nhận thức rủi ro và chỉ dùng cho phát triển/kiểm thử. |
 
 ## Tiếp theo

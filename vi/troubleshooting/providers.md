@@ -100,13 +100,12 @@ Provider `claude-cli` shell ra binary `claude` thay vì gọi API trực tiếp.
 
 ## Codex Provider
 
-Provider `codex` (OpenAI Codex CLI) cũng shell ra binary local.
+Provider Codex (mặc định là `openai-codex`) gọi ChatGPT Responses API qua HTTP bằng OAuth token do GoClaw lưu trữ và làm mới. Provider này không dùng Codex CLI hay OpenAI API key. Xem [Codex / ChatGPT](/provider-codex).
 
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |--------|-------------|------------|
-| Binary không tìm thấy | `codex` không có trong PATH | Cài Codex CLI hoặc đặt đường dẫn trong provider config |
-| Auth failure | CLI chưa xác thực | Chạy `codex auth` hoặc đặt `OPENAI_API_KEY` trong environment |
-| Stream read error | Binary crash giữa stream | Kiểm tra tương thích phiên bản binary; cập nhật Codex CLI |
+| Auth failure | Tài khoản ChatGPT chưa được kết nối, hoặc token đã bị thu hồi | Đăng nhập lại từ trang **Providers** của dashboard; kiểm tra trạng thái bằng `./goclaw auth status` |
+| `stream read error` | Kết nối tới API bị ngắt giữa stream | Kiểm tra mạng và proxy; xem [Lỗi Codex stream](#lỗi-codex--chatgpt-responses-stream) để biết những gì được retry |
 
 ## ACP Provider
 
@@ -129,8 +128,7 @@ Cấu hình trong `config.json` dưới `providers.acp`:
 |--------|-------------|------------|
 | `acp: binary not found, skipping` | Đường dẫn binary không tồn tại hoặc không executable | Kiểm tra binary đã cài và trường `binary` là đường dẫn đúng hoặc tên trong `$PATH` |
 | `acp: spawn failed` | Subprocess không khởi động được | Kiểm tra binary có thể chạy; chạy thủ công để xem lỗi khởi động |
-| `acp: prompt failed` | Lỗi giao tiếp JSON-RPC qua stdin/stdout | Kiểm tra log subprocess; đảm bảo phiên bản binary hỗ trợ ACP protocol |
-| `acp: session_key required in options` | Không có session key trong request | ACP yêu cầu session key — đảm bảo agent config truyền `session_key` trong options |
+| `acp: chat error` | Lỗi giao tiếp JSON-RPC qua stdin/stdout | Kiểm tra log subprocess; đảm bảo phiên bản binary hỗ trợ ACP protocol |
 | `acp: no user message in request` | Nội dung request rỗng | Đảm bảo chat request có user message |
 | Provider không có trong dashboard | Trường `binary` chưa đặt trong config | Đặt `providers.acp.binary` trong `config.json` và restart |
 
@@ -146,7 +144,7 @@ GoClaw v3 giới thiệu `SSEScanner` thống nhất (`providers/sse_reader.go`)
 
 | Vấn đề | Nguyên nhân | Giải pháp |
 |--------|-------------|-----------|
-| Streaming bị cắt giữa chừng | Frame SSE upstream bị tách qua buffer scanner | Hiếm gặp — scanner dùng buffer 512 KB; nếu tái hiện, kiểm tra payload kết quả tool quá lớn |
+| Streaming bị cắt giữa chừng | Frame SSE upstream bị tách qua buffer scanner | Hiếm gặp — scanner chấp nhận dòng dài tối đa 1 MB; nếu tái hiện, kiểm tra payload kết quả tool quá lớn |
 | Streaming hoạt động với OpenAI nhưng không phải Anthropic | Proxy tùy chỉnh xóa các dòng `event:` | Đảm bảo proxy truyền nguyên dòng SSE thô; GoClaw dùng cùng parser cho tất cả provider |
 
 Credential provider thêm lúc runtime (dashboard) được lưu trong `llm_providers` với mã hóa AES-256-GCM và được resolve tại thời điểm request. Override per-agent trong agent config được ưu tiên hơn cài đặt provider toàn cục.

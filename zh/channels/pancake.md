@@ -37,48 +37,42 @@ Pancake 是一个社交电商平台，提供跨多个社交网络的统一消息
    - **Page Access Token**：所有 page API 的主页级 token
    - **Page ID**：Pancake 主页标识符
 3. 设置 **Webhook Secret** — 接收 webhook 的必要条件；未配置时 GoClaw 将拒绝所有 webhook 事件
-4. 配置平台特定功能（inbox reply、comment reply）
+4. 配置平台特定功能（comment reply、private reply）
 
-就这些——一个 channel 服务连接到该 Pancake 主页的所有平台。
+一个 channel 服务连接到该 Pancake 主页的所有平台。Webhook 路由在 gateway 启动时挂载。如果在 gateway 运行期间创建第一个 Pancake 实例，请重启 gateway，使其 webhook URL 生效。
 
-### 通过配置文件设置
+### 通过 API 设置
 
-适用于基于配置文件的 channel（而非 DB 实例）：
+如需通过 API 创建实例，请将以下请求体发送到 `POST /v1/channels/instances`（参见 [Channel 实例](/channel-instances)）：
 
 ```json
 {
-  "channels": {
-    "pancake": {
-      "enabled": true,
-      "instances": [
-        {
-          "name": "my-facebook-page",
-          "credentials": {
-            "api_key": "your_pancake_api_key",
-            "page_access_token": "your_page_access_token",
-            "webhook_secret": "optional_hmac_secret"
-          },
-          "config": {
-            "page_id": "your_page_id",
-            "features": {
-              "inbox_reply": true,
-              "comment_reply": true,
-              "private_reply": false,
-              "first_inbox": true,
-              "auto_react": false
-            },
-            "private_reply_message": "感谢 {{commenter_name}} 的评论！我们会马上私信您。",
-            "comment_reply_options": {
-              "include_post_context": true,
-              "filter": "all"
-            }
-          }
-        }
-      ]
+  "name": "my-facebook-page",
+  "channel_type": "pancake",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "api_key": "your_pancake_api_key",
+    "page_access_token": "your_page_access_token",
+    "webhook_secret": "your_hmac_secret"
+  },
+  "config": {
+    "page_id": "your_page_id",
+    "features": {
+      "comment_reply": true,
+      "private_reply": false,
+      "auto_react": false
+    },
+    "private_reply_message": "感谢 {{commenter_name}} 的评论！我们会马上私信您。",
+    "comment_reply_options": {
+      "include_post_context": true,
+      "filter": "all"
     }
   }
 }
 ```
+
+Pancake channel 无法在 `config.json` 中配置。
 
 ## 配置
 
@@ -89,8 +83,8 @@ Pancake 是一个社交电商平台，提供跨多个社交网络的统一消息
 | `webhook_secret` | string | -- | HMAC-SHA256 webhook secret — 接收 webhook **必填**；未配置时事件将被拒绝 |
 | `page_id` | string | -- | Pancake 主页标识符（必填） |
 | `webhook_page_id` | string | -- | webhook 中的原生平台主页 ID（若与 `page_id` 不同） |
-| `platform` | string | 自动检测 | 平台覆盖：facebook/zalo/instagram/tiktok/shopee/whatsapp/line |
-| `features.inbox_reply` | bool | -- | 启用收件箱消息回复 |
+| `platform` | string | 自动检测 | 检测无结果时使用的平台：facebook/zalo/instagram/tiktok/shopee/whatsapp/line。检测到的平台始终优先 |
+| `features.inbox_reply` | bool | -- | 不起作用；收件箱消息始终会被处理 |
 | `features.comment_reply` | bool | -- | 启用评论回复 |
 | `features.private_reply` | bool | -- | 回复评论后向评论者发送一次性私信（无状态，不依赖 DB） |
 | `features.auto_react` | bool | -- | 自动为用户评论点赞（仅限 Facebook） |
@@ -102,7 +96,6 @@ Pancake 是一个社交电商平台，提供跨多个社交网络的统一消息
 | `comment_reply_options.filter` | string | `"all"` | 评论过滤模式：`"all"` 或 `"keyword"` |
 | `comment_reply_options.keywords` | list | -- | `filter="keyword"` 时必填——仅处理包含这些关键词的评论 |
 | `private_reply_message` | string | 默认英文 | `features.private_reply` 发送的 DM 模板，支持 `{{commenter_name}}` 和 `{{post_title}}` 变量。为空时使用内置英文文本。 |
-| `first_inbox_message` | string | 内置文本 | first inbox 功能发送的自定义私信内容 |
 | `post_context_cache_ttl` | string | `"15m"` | 评论 context 抓取的帖子内容缓存 TTL（如 `"30m"`） |
 | `block_reply` | bool | -- | 覆盖 gateway block_reply（nil=继承） |
 | `chat_behavior` | object | -- | 为此 channel 覆盖 gateway 的[拟人化投递](/channels-overview#human-like-delivery)（nil = 继承） |
@@ -164,7 +157,7 @@ Pancake 在 `X-Pancake-Signature` 请求头中发送签名，格式为 `sha256=<
 
 **防重放保护：** 签名验证通过后，GoClaw 计算 `SHA-256(body)` 并将其存入内存去重 map，TTL 为 24 小时。相同原始 body 的重复投递在消息处理之前被静默丢弃。
 
-> **安全提示：** 在未配置 `webhook_secret` 的情况下启用 `features.auto_react`，GoClaw 启动时会记录警告（`security.pancake_auto_react_without_hmac`）。任何能访问 webhook 端点的人都可以在无需认证的情况下触发评论点赞操作。
+> **安全提示：** 在未配置 `webhook_secret` 的情况下启用 `features.auto_react`，GoClaw 启动时会记录警告（`security.pancake_auto_react_without_hmac`）。在设置该 secret 之前，该主页的 webhook 事件会被拒绝，因此不会发送任何点赞。
 
 Webhook payload 结构：
 
@@ -289,8 +282,6 @@ Pancake 支持两种会话类型：
 
 Deny 列表始终优先于 allow 列表。完全省略 `auto_react_options` 表示无范围过滤（对所有有效评论点赞）。
 
-**First inbox**（`features.first_inbox: true`）：回复评论后，通过 first-inbox 流向评论者发送一条邀请私信。每位用户每次服务重启后仅发送一次。可通过 `first_inbox_message` 自定义私信内容。
-
 ### Private Reply（无状态私信）
 
 `features.private_reply: true` 在回复公开评论后立即向评论者发送一条私信——无需 DB 表或内存状态。
@@ -305,14 +296,6 @@ Deny 列表始终优先于 allow 列表。完全省略 `auto_react_options` 表�
 | `{{post_title}}` | 相关帖子内容（来自帖子缓存） |
 
 变量按字面替换——值在替换前已预脱敏（去除 `{{` 和 `}}`）以防模板注入。若 `private_reply_message` 为空，使用默认英文提示：`"Thanks for your comment! We'll DM you shortly."`
-
-**Private reply 与 first inbox 的区别：**
-
-| | `private_reply` | `first_inbox` |
-|-|----------------|--------------|
-| 触发时机 | 每次回复评论时 | 每位用户首次（每次重启） |
-| 幂等性 | FB API + webhook 去重（无状态） | 内存 set（每次重启重置） |
-| 配置项 | `private_reply_message` | `first_inbox_message` |
 
 ### Channel 健康状态
 
@@ -337,7 +320,7 @@ API 错误映射到 channel 健康状态：
 | 未收到消息 | 检查 Pancake webhook URL 是否已配置：`https://your-goclaw-host/channels/pancake/webhook`。 |
 | Webhook 签名不匹配 / 事件未被处理 | 验证 `webhook_secret` 是否已设置，且与 Pancake dashboard 中的 secret 一致。`webhook_secret` 为空时事件会被静默丢弃。 |
 | "no channel instance for page_id" | webhook 中的 `page_id` 与任何已注册 channel 不匹配。检查配置。 |
-| 平台显示为 unknown | `platform` 为自动检测。确保主页已在 Pancake 中连接。可手动覆盖。 |
+| 平台显示为 unknown | `platform` 为自动检测。确保主页已在 Pancake 中连接。可设置 `platform` 作为检测无结果时的后备值。 |
 | 媒体上传失败 | 媒体路径必须为绝对路径。检查文件是否存在且可读。 |
 | 消息出现重复 | 这是正常现象——去重会处理。如果持续出现，检查 Pancake webhook config 是否被重复注册。 |
 

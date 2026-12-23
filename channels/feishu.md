@@ -1,6 +1,6 @@
 # Feishu Channel
 
-[Feishu](https://www.feishu.cn/) (飞书) messaging integration for China users — supporting DMs, groups, streaming cards, and real-time updates via WebSocket or webhook.
+[Feishu](https://www.feishu.cn/) (飞书) messaging integration for China users — supporting DMs, groups, and message cards via WebSocket or webhook.
 
 ## Setup
 
@@ -15,56 +15,59 @@
 
 **Enable Feishu:**
 
+Create a channel instance in the dashboard (**Channels → Add Channel**) or with `POST /v1/channels/instances` (see [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "feishu": {
-      "enabled": true,
-      "app_id": "YOUR_APP_ID",
-      "app_secret": "YOUR_APP_SECRET",
-      "connection_mode": "websocket",
-      "domain": "feishu",
-      "dm_policy": "pairing",
-      "group_policy": "open"
-    }
+  "name": "my-feishu-bot",
+  "channel_type": "feishu",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "app_id": "YOUR_APP_ID",
+    "app_secret": "YOUR_APP_SECRET"
+  },
+  "config": {
+    "connection_mode": "websocket",
+    "domain": "feishu",
+    "dm_policy": "pairing",
+    "group_policy": "pairing"
   }
 }
 ```
 
+Channel blocks in `config.json` and channel token environment variables do not start a channel.
+
 ## Configuration
 
-All config keys are in `channels.feishu`:
+`app_id`, `app_secret`, `encrypt_key`, and `verification_token` go in the instance's `credentials`; the other keys go in its `config`. `enabled` is a field on the instance itself:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Enable/disable channel |
+| `enabled` | bool | true | Enable/disable channel |
 | `app_id` | string | required | App ID from Feishu Developer Console |
 | `app_secret` | string | required | App Secret from Feishu Developer Console |
 | `encrypt_key` | string | -- | Optional message encryption key |
 | `verification_token` | string | -- | Optional webhook verification token |
-| `domain` | string | `"feishu"` | `"feishu"` for China, `"lark"` for Larksuite |
+| `domain` | string | `"lark"` | `"feishu"` for China (must be set explicitly), `"lark"` for Larksuite |
 | `connection_mode` | string | `"websocket"` | `"websocket"` or `"webhook"` |
-| `webhook_port` | int | 3000 | Port for webhook server (0=mount on gateway mux) |
+| `webhook_port` | int | 0 | Port for a separate webhook server (0 = share the gateway port) |
 | `webhook_path` | string | `"/feishu/events"` | Webhook endpoint path |
 | `allow_from` | list | -- | User ID allowlist (DMs) |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `group_allow_from` | list | -- | Group ID allowlist |
 | `require_mention` | bool | true | Require bot mention in groups |
 | `topic_session_mode` | string | `"disabled"` | `"disabled"` or `"enabled"` for thread isolation |
 | `text_chunk_limit` | int | 4000 | Max text characters per message |
 | `media_max_mb` | int | 30 | Max media file size (MB) |
 | `render_mode` | string | `"auto"` | `"auto"` (detect), `"card"`, `"raw"` |
-| `streaming` | bool | true | Enable streaming card updates |
-| `reaction_level` | string | `"off"` | `off`, `minimal` (⏳ only), `full` |
-| `history_limit` | int | -- | Max messages to load from history |
-| `block_reply` | bool | -- | Block reply-to-message context |
+| `streaming` | bool | true | Accepted but currently has no effect |
+| `reaction_level` | string | -- | `off` disables reactions. `full` or unset shows a Typing reaction while the agent works. `minimal` shows nothing. The dashboard form pre-fills `off` |
+| `history_limit` | int | 200 | Max pending group messages for context (0 = default, negative = disabled) |
+| `block_reply` | bool | -- | Override gateway block_reply (nil=inherit) |
 | `chat_behavior` | object | -- | Override gateway [human-like delivery](/channels-overview#human-like-delivery) for this channel (nil = inherit) |
-| `stt_proxy_url` | string | -- | Speech-to-text proxy URL |
-| `stt_api_key` | string | -- | Speech-to-text API key |
-| `stt_tenant_id` | string | -- | Speech-to-text tenant ID |
-| `stt_timeout_seconds` | int | -- | Speech-to-text request timeout |
-| `voice_agent_id` | string | -- | Agent ID for voice message handling |
+| `voice_agent_id` | string | -- | Key of the agent that handles voice messages |
 
 ## Transport Modes
 
@@ -82,7 +85,7 @@ Persistent connection with auto-reconnect. Recommended for low latency.
 
 Feishu sends events via HTTP POST. Choose:
 
-1. **Mount on gateway mux** (`webhook_port: 0`): Handler shares main gateway port
+1. **Mount on gateway mux** (`webhook_port: 0`, default): Handler shares main gateway port
 2. **Separate server** (`webhook_port: 3000`): Dedicated webhook listener
 
 ```json
@@ -97,23 +100,17 @@ Then configure the webhook URL in Feishu Developer Console:
 - Gateway mux: `https://your-gateway.com/feishu/events`
 - Separate server: `https://your-webhook-host:3000/feishu/events`
 
+In gateway mux mode, the route is mounted when the gateway starts. If you create a webhook-mode instance while the gateway is running, restart the gateway so that the URL exists.
+
 ## Features
 
 ### Streaming Cards
 
-Real-time updates delivered as interactive card messages with animation:
+Replies are not streamed. GoClaw sends each reply once it is complete, and `render_mode` decides the format:
 
-```mermaid
-flowchart TD
-    START["Agent starts responding"] --> CREATE["Create streaming card"]
-    CREATE --> SEND["Send card message<br/>(streaming_mode: true)"]
-    SEND --> UPDATE["Update card text<br/>with accumulated chunks<br/>(throttled: 100ms min)"]
-    UPDATE -->|"More chunks"| UPDATE
-    UPDATE -->|"Done"| CLOSE["Close stream<br/>(streaming_mode: false)"]
-    CLOSE --> FINAL["User sees full response"]
-```
-
-Updates throttled to prevent rate limiting. Display uses 50ms animation frequency (2-character steps).
+- `auto` (default) — An interactive card when the reply has a code block or a table, otherwise a text message
+- `card` — Always an interactive card
+- `raw` — Always a text message
 
 ### Media Handling
 
@@ -196,31 +193,11 @@ Use cases: checking who is in a group, identifying members before mentioning the
 
 > This tool is only available on Feishu/Lark channels. It will not appear in the tool list for other channel types.
 
-### Per-Topic Tool Allow List
-
-Forum topics support their own tool whitelist. Configure under the agent's tool settings or channel metadata:
-
-| Value | Behavior |
-|-------|----------|
-| `nil` (omit) | Inherit parent group's tool allow list |
-| `[]` (empty) | No tools allowed in this topic |
-| `["web_search", "group:fs"]` | Only these tools allowed |
-
-The `group:fs` prefix selects all tools in the `fs` (Feishu) tool group. This follows the same `group:xxx` syntax used in Telegram topic config.
-
 ### Speech-to-Text
 
-Voice messages can be transcribed by configuring an STT service:
+Voice messages are transcribed with ElevenLabs when an ElevenLabs API key is configured (`tts.elevenlabs.api_key` or `GOCLAW_TTS_ELEVENLABS_API_KEY`). Transcription has a 10-second limit per message.
 
-```json
-{
-  "stt_proxy_url": "https://your-stt-service.com",
-  "stt_api_key": "YOUR_STT_KEY",
-  "stt_timeout_seconds": 30
-}
-```
-
-Set `voice_agent_id` to route transcribed voice messages to a specific agent.
+Set `voice_agent_id` in the instance `config` to route voice messages to a specific agent.
 
 ## Troubleshooting
 
@@ -229,7 +206,7 @@ Set `voice_agent_id` to route transcribed voice messages to a specific agent.
 | "Invalid app credentials" | Check app_id and app_secret. Ensure app is published. |
 | Webhook not receiving events | Verify webhook URL is publicly accessible. Check Feishu Developer Console event subscriptions. |
 | WebSocket keeps disconnecting | Check network. Verify app has `im:message` permission. |
-| Streaming cards not updating | Ensure `streaming: true`. Check `render_mode` (auto/card). Messages shorter than limit render as plain text. |
+| Reply not shown as a card | Check `render_mode`. With `auto`, only replies with code blocks or tables use a card. |
 | Media upload fails | Verify file type matches. Check file size under `media_max_mb`. |
 | Mention not parsed | Ensure bot is mentioned. Check mention list in webhook payload. |
 | Wrong domain | China users must set `domain: "feishu"`. International users use `domain: "lark"`. |

@@ -23,35 +23,35 @@ Facebook 主页集成，支持 Messenger 收件箱自动回复、评论自动回
 2. 设置 verify token（任意字符串——在 GoClaw 配置中用作 `verify_token`）
 3. 订阅以下事件：`messages`、`messaging_postbacks`、`feed`
 
+> 只有在步骤 3 的 channel 实例运行之后，验证才会成功。Webhook 路由在 gateway 启动时挂载。如果在 gateway 运行期间创建第一个 Facebook 实例，请重启 gateway，使其 webhook URL 生效。
+
 ### 3. 启用 Facebook Channel
+
+在 dashboard（**Channels → Add Channel**）中创建 channel 实例，或使用 `POST /v1/channels/instances`（参见 [Channel 实例](/channel-instances)）：
 
 ```json
 {
-  "channels": {
-    "facebook": {
-      "enabled": true,
-      "instances": [
-        {
-          "name": "my-fanpage",
-          "credentials": {
-            "page_access_token": "YOUR_PAGE_ACCESS_TOKEN",
-            "app_secret": "YOUR_APP_SECRET",
-            "verify_token": "YOUR_VERIFY_TOKEN"
-          },
-          "config": {
-            "page_id": "YOUR_PAGE_ID",
-            "features": {
-              "messenger_auto_reply": true,
-              "comment_reply": false,
-              "first_inbox": false
-            }
-          }
-        }
-      ]
+  "name": "my-fanpage",
+  "channel_type": "facebook",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "page_access_token": "YOUR_PAGE_ACCESS_TOKEN",
+    "app_secret": "YOUR_APP_SECRET",
+    "verify_token": "YOUR_VERIFY_TOKEN"
+  },
+  "config": {
+    "page_id": "YOUR_PAGE_ID",
+    "features": {
+      "messenger_auto_reply": true,
+      "comment_reply": false,
+      "first_inbox": false
     }
   }
 }
 ```
+
+Facebook channel 无法在 `config.json` 中配置。
 
 ## 配置
 
@@ -73,7 +73,6 @@ Facebook 主页集成，支持 Messenger 收件箱自动回复、评论自动回
 | `features.first_inbox` | bool | false | 在首次回复评论后发送一次性私信 |
 | `comment_reply_options.include_post_context` | bool | false | 获取帖子内容以丰富评论上下文 |
 | `comment_reply_options.max_thread_depth` | int | 10 | 获取父评论线程的最大深度 |
-| `messenger_options.session_timeout` | string | -- | 覆盖 Messenger 会话超时（如 `"30m"`） |
 | `post_context_cache_ttl` | string | -- | 帖子内容获取的缓存 TTL（如 `"10m"`） |
 | `first_inbox_message` | string | -- | 首次回复评论后发送的自定义私信内容（为空则默认越南语） |
 | `allow_from` | list | -- | 发送者 ID 白名单 |
@@ -186,7 +185,7 @@ Facebook 可能多次投递同一 webhook 事件。GoClaw 按事件 key 去重�
 
 ### 媒体支持
 
-**入站**（Messenger）：附件 URL 包含在消息元数据中。类型：`image`、`video`、`audio`、`file`。
+**入站**（Messenger）：仅支持文本。附件会被忽略，仅含附件的消息会被跳过。
 
 **出站**：仅支持文本回复。原生 Facebook channel 当前不支持 agent 发送媒体。使用 [Pancake](/channel-pancake) 获取 Facebook 及其他平台的完整媒体支持。
 

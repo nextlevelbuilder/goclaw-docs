@@ -56,28 +56,27 @@ No Request URL needed — Socket Mode handles events over WebSocket.
 
 **Enable Slack in GoClaw:**
 
+Create a channel instance in the dashboard (**Channels → Add Channel**) or with `POST /v1/channels/instances` (see [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "slack": {
-      "enabled": true,
-      "bot_token": "xoxb-YOUR-BOT-TOKEN",
-      "app_token": "xapp-YOUR-APP-LEVEL-TOKEN",
-      "dm_policy": "pairing",
-      "group_policy": "open",
-      "require_mention": true
-    }
+  "name": "my-slack-bot",
+  "channel_type": "slack",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "bot_token": "xoxb-YOUR-BOT-TOKEN",
+    "app_token": "xapp-YOUR-APP-LEVEL-TOKEN"
+  },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "require_mention": true
   }
 }
 ```
 
-Or via environment variables:
-
-```bash
-GOCLAW_SLACK_BOT_TOKEN=xoxb-...
-GOCLAW_SLACK_APP_TOKEN=xapp-...
-# Auto-enables Slack when both are set
-```
+Channel blocks in `config.json` and channel token environment variables do not start a channel.
 
 **Invite Bot to Channels:**
 - Public: `/invite @GoClaw Bot` in the channel
@@ -86,28 +85,27 @@ GOCLAW_SLACK_APP_TOKEN=xapp-...
 
 ## Configuration
 
-All config keys are in `channels.slack`:
+The tokens go in the instance's `credentials`; the other keys go in its `config`. `enabled` is a field on the instance itself:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Enable/disable channel |
+| `enabled` | bool | true | Enable/disable channel |
 | `bot_token` | string | required | Bot User OAuth Token (`xoxb-...`) |
 | `app_token` | string | required | App-Level Token for Socket Mode (`xapp-...`) |
-| `user_token` | string | -- | User OAuth Token for custom identity (`xoxp-...`) |
+| `user_token` | string | -- | User OAuth Token (`xoxp-...`). Accepted but currently has no effect |
 | `allow_from` | list | -- | User ID or channel ID allowlist |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `pairing`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `require_mention` | bool | true | Require @bot mention in channels |
-| `history_limit` | int | 50 | Pending messages per channel for context (0=disabled) |
+| `history_limit` | int | 200 | Pending messages per channel for context (0 = default, negative = disabled). The dashboard form pre-fills 50. |
 | `dm_stream` | bool | false | Enable streaming for DMs |
 | `group_stream` | bool | false | Enable streaming for groups |
-| `native_stream` | bool | false | Use Slack ChatStreamer API if available |
+| `native_stream` | bool | false | Accepted but currently has no effect |
 | `reaction_level` | string | `"off"` | `off`, `minimal`, `full` |
 | `block_reply` | bool | -- | Override gateway block_reply (nil=inherit) |
 | `chat_behavior` | object | -- | Override gateway [human-like delivery](/channels-overview#human-like-delivery) for this channel (nil = inherit) |
 | `debounce_delay` | int | 300 | Milliseconds before dispatching rapid messages (0=disabled) |
 | `thread_ttl` | int | 24 | Hours before thread participation expires (0=disabled) |
-| `media_max_bytes` | int | 20MB | Max file download size in bytes |
 
 ## Token Types
 
@@ -115,7 +113,7 @@ All config keys are in `channels.slack`:
 |-------|--------|----------|---------|
 | Bot Token | `xoxb-` | Yes | Core API: messages, reactions, files, user info |
 | App-Level Token | `xapp-` | Yes | Socket Mode WebSocket connection |
-| User Token | `xoxp-` | No | Custom bot identity (username/icon override) |
+| User Token | `xoxp-` | No | Not used at present |
 
 Token prefix is validated on startup — misconfigured tokens fail fast with a clear error.
 
@@ -134,7 +132,7 @@ In channels, the bot responds only when @mentioned (default `require_mention: tr
 ```mermaid
 flowchart TD
     MSG["User posts in channel"] --> MENTION{"Bot @mentioned<br/>or in participated thread?"}
-    MENTION -->|No| BUFFER["Add to pending history<br/>(max 50 messages)"]
+    MENTION -->|No| BUFFER["Add to pending history<br/>(max 200 messages)"]
     MENTION -->|Yes| PROCESS["Process now<br/>Include history as context"]
     BUFFER --> NEXT["Next mention:<br/>history included"]
 ```
@@ -173,7 +171,7 @@ Enable live response updates via `chat.update` (edit-in-place):
 - **DMs** (`dm_stream`): Edits the "Thinking..." placeholder as chunks arrive
 - **Groups** (`group_stream`): Same behavior, within threads
 
-Updates are throttled to 1 edit per second to avoid Slack rate limits. Set `native_stream: true` to use Slack's ChatStreamer API when available.
+Updates are throttled to 1 edit per second to avoid Slack rate limits.
 
 ### Reactions
 
@@ -181,7 +179,7 @@ Show emoji status on user messages. Set `reaction_level`:
 
 - `off` — No reactions (default)
 - `minimal` — Only thinking and done
-- `full` — All statuses: thinking, tool use, done, error, stall
+- `full` — All statuses: thinking, tool use, done, error
 
 | Status | Emoji |
 |--------|-------|
@@ -189,25 +187,16 @@ Show emoji status on user messages. Set `reaction_level`:
 | Tool use | :hammer_and_wrench: |
 | Done | :white_check_mark: |
 | Error | :x: |
-| Stall | :hourglass_flowing_sand: |
 
 Reactions are debounced at 700ms to prevent API spam.
 
 ### Media Handling
 
-**Receiving files:** Files attached to messages are downloaded with SSRF protection (hostname allowlist: `*.slack.com`, `*.slack-edge.com`, `*.slack-files.com`). Auth tokens are stripped on redirect. Files exceeding `media_max_bytes` (default 20MB) are skipped.
+**Receiving files:** Files attached to messages are downloaded with SSRF protection (hostname allowlist: `*.slack.com`, `*.slack-edge.com`, `*.slack-files.com`). Auth tokens are stripped on redirect. Files exceeding 20MB are skipped.
 
 **Sending files:** Agent-generated files are uploaded via Slack's file upload API. Failed uploads show an inline error message. When the agent sends a batch (`send_file` with `attachments[]`), Slack uses an **ordered single-send** fallback — files are delivered one after another in order. See [Multi-Attachment Delivery](/channels-overview#multi-attachment-delivery-batching).
 
 **Document extraction:** Document files (PDFs, text files) have their content extracted and appended to the message for the agent to process.
-
-### Custom Bot Identity
-
-With an optional User Token (`xoxp-`), the bot can post with a custom username and icon:
-
-1. In **OAuth & Permissions** → **User Token Scopes** → add `chat:write.customize`
-2. Re-install the app
-3. Add `user_token` to config
 
 ### Group Policy: Pairing
 
@@ -227,7 +216,6 @@ The `allow_from` list supports both user IDs and Slack channel IDs for group-lev
 | Bot doesn't respond in channel | Bot not invited to channel. Run `/invite @BotName`. |
 | Bot doesn't respond in DM | DM policy is `disabled` or pairing required. Check `dm_policy` config. |
 | Socket Mode won't connect | App-Level Token (`xapp-`) missing or incorrect. Check Basic Information page. |
-| Bot responds without custom name | User Token not configured. Add `user_token` with `chat:write.customize` scope. |
 | Messages processed twice | Socket Mode reconnect dedup is built-in. If persists, check for duplicate app_mention + message events — normal behavior, dedup handles it. |
 | Rapid messages sent separately | Increase `debounce_delay` (default 300ms). |
 | Thread auto-reply stopped | Thread participation expired (`thread_ttl`, default 24h). Mention bot again. |

@@ -1,6 +1,6 @@
 # Larksuite Channel
 
-[Larksuite](https://www.larksuite.com/) messaging integration supporting DMs, groups, streaming cards, and real-time updates via WebSocket or webhook.
+[Larksuite](https://www.larksuite.com/) messaging integration supporting DMs, groups, and message cards via WebSocket or webhook.
 
 ## Setup
 
@@ -17,48 +17,55 @@
 
 **Enable Larksuite:**
 
+Create a channel instance in the dashboard (**Channels → Add Channel**) or with `POST /v1/channels/instances` (see [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "feishu": {
-      "enabled": true,
-      "app_id": "YOUR_APP_ID",
-      "app_secret": "YOUR_APP_SECRET",
-      "connection_mode": "websocket",
-      "domain": "lark",
-      "dm_policy": "pairing",
-      "group_policy": "open"
-    }
+  "name": "my-lark-bot",
+  "channel_type": "feishu",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "app_id": "YOUR_APP_ID",
+    "app_secret": "YOUR_APP_SECRET"
+  },
+  "config": {
+    "connection_mode": "websocket",
+    "domain": "lark",
+    "dm_policy": "pairing",
+    "group_policy": "pairing"
   }
 }
 ```
 
+Channel blocks in `config.json` and channel token environment variables do not start a channel.
+
 ## Configuration
 
-All config keys are in `channels.feishu`:
+`app_id`, `app_secret`, `encrypt_key`, and `verification_token` go in the instance's `credentials`; the other keys go in its `config`. `enabled` is a field on the instance itself:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Enable/disable channel |
+| `enabled` | bool | true | Enable/disable channel |
 | `app_id` | string | required | App ID from Larksuite Developer Console |
 | `app_secret` | string | required | App Secret from Larksuite Developer Console |
 | `encrypt_key` | string | -- | Optional message encryption key |
 | `verification_token` | string | -- | Optional webhook verification token |
 | `domain` | string | `"lark"` | `"lark"` (Larksuite) or custom domain |
 | `connection_mode` | string | `"websocket"` | `"websocket"` or `"webhook"` |
-| `webhook_port` | int | 3000 | Port for webhook server (0=mount on gateway mux) |
+| `webhook_port` | int | 0 | Port for a separate webhook server (0 = share the gateway port) |
 | `webhook_path` | string | `"/feishu/events"` | Webhook endpoint path |
 | `allow_from` | list | -- | User ID allowlist (DMs) |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `group_allow_from` | list | -- | Group ID allowlist |
 | `require_mention` | bool | true | Require bot mention in groups |
 | `topic_session_mode` | string | `"disabled"` | `"disabled"` or `"enabled"` for thread isolation |
 | `text_chunk_limit` | int | 4000 | Max text characters per message |
 | `media_max_mb` | int | 30 | Max media file size (MB) |
 | `render_mode` | string | `"auto"` | `"auto"` (detect), `"card"`, `"raw"` |
-| `streaming` | bool | true | Enable streaming card updates |
-| `reaction_level` | string | `"off"` | `off`, `minimal` (⏳ only), `full` |
+| `streaming` | bool | true | Accepted but currently has no effect |
+| `reaction_level` | string | -- | `off` disables reactions. `full` or unset shows a Typing reaction while the agent works. `minimal` shows nothing. The dashboard form pre-fills `off` |
 
 ## Transport Modes
 
@@ -76,7 +83,7 @@ Persistent connection with auto-reconnect. Recommended for low latency.
 
 Larksuite sends events via HTTP POST. Choose:
 
-1. **Mount on gateway mux** (`webhook_port: 0`): Handler shares main gateway port
+1. **Mount on gateway mux** (`webhook_port: 0`, default): Handler shares main gateway port
 2. **Separate server** (`webhook_port: 3000`): Dedicated webhook listener
 
 ```json
@@ -90,6 +97,8 @@ Larksuite sends events via HTTP POST. Choose:
 Then configure the webhook URL in Larksuite Developer Console:
 - Gateway mux: `https://your-gateway.com/feishu/events`
 - Separate server: `https://your-webhook-host:3000/feishu/events`
+
+In gateway mux mode, the route is mounted when the gateway starts. If you create a webhook-mode instance while the gateway is running, restart the gateway so that the URL exists.
 
 ## Required API Scopes
 
@@ -123,19 +132,11 @@ When a user replies to a message in a DM, GoClaw includes the original message a
 
 ### Streaming Cards
 
-Real-time updates delivered as interactive card messages with animation:
+Replies are not streamed. GoClaw sends each reply once it is complete, and `render_mode` decides the format:
 
-```mermaid
-flowchart TD
-    START["Agent starts responding"] --> CREATE["Create streaming card"]
-    CREATE --> SEND["Send card message<br/>(streaming_mode: true)"]
-    SEND --> UPDATE["Update card text<br/>with accumulated chunks<br/>(throttled: 100ms min)"]
-    UPDATE -->|"More chunks"| UPDATE
-    UPDATE -->|"Done"| CLOSE["Close stream<br/>(streaming_mode: false)"]
-    CLOSE --> FINAL["User sees full response"]
-```
-
-Updates throttled to prevent rate limiting. Display uses 50ms animation frequency (2-character steps).
+- `auto` (default) — An interactive card when the reply has a code block or a table, otherwise a text message
+- `card` — Always an interactive card
+- `raw` — Always a text message
 
 ### Media Handling
 
@@ -218,18 +219,6 @@ Use cases: checking who is in a group, identifying members before mentioning the
 
 > This tool is only available on Feishu/Lark channels. It will not appear in the tool list for other channel types.
 
-### Per-Topic Tool Allow List
-
-Forum topics support their own tool whitelist. Configure under the agent's tool settings or channel metadata:
-
-| Value | Behavior |
-|-------|----------|
-| `nil` (omit) | Inherit parent group's tool allow list |
-| `[]` (empty) | No tools allowed in this topic |
-| `["web_search", "group:fs"]` | Only these tools allowed |
-
-The `group:fs` prefix selects all tools in the `fs` (Feishu/Lark) tool group. This follows the same `group:xxx` syntax used in Telegram topic config.
-
 ## Troubleshooting
 
 | Issue | Solution |
@@ -237,7 +226,7 @@ The `group:fs` prefix selects all tools in the `fs` (Feishu/Lark) tool group. Th
 | "Invalid app credentials" | Check app_id and app_secret. Ensure app is published. |
 | Webhook not receiving events | Verify webhook URL is publicly accessible. Check Larksuite Developer Console event subscriptions. |
 | WebSocket keeps disconnecting | Check network. Verify app has `im:message` permission. |
-| Streaming cards not updating | Ensure `streaming: true`. Check `render_mode` (auto/card). Messages shorter than limit render as plain text. |
+| Reply not shown as a card | Check `render_mode`. With `auto`, only replies with code blocks or tables use a card. |
 | Media upload fails | Verify file type matches. Check file size under `media_max_mb`. |
 | Mention not parsed | Ensure bot is mentioned. Check mention list in webhook payload. |
 

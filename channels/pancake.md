@@ -35,48 +35,42 @@ Pancake is a social commerce platform that provides a unified messaging proxy ac
    - **Page Access Token**: Page-level token for all page APIs
    - **Page ID**: The Pancake page identifier
 3. Set a **Webhook Secret** — required for webhook delivery; GoClaw rejects all webhook events when this is not configured
-4. Configure platform-specific features (inbox reply, comment reply)
+4. Configure platform-specific features (comment reply, private reply)
 
-That's it — one channel serves all platforms connected to that Pancake page.
+One channel serves all platforms connected to that Pancake page. The webhook route is mounted when the gateway starts. If you create your first Pancake instance while the gateway is running, restart the gateway so that its webhook URL exists.
 
-### Config File Setup
+### API Setup
 
-For config-file-based channels (instead of DB instances):
+To create the instance over the API instead, send this body to `POST /v1/channels/instances` (see [Channel Instances](/channel-instances)):
 
 ```json
 {
-  "channels": {
-    "pancake": {
-      "enabled": true,
-      "instances": [
-        {
-          "name": "my-facebook-page",
-          "credentials": {
-            "api_key": "your_pancake_api_key",
-            "page_access_token": "your_page_access_token",
-            "webhook_secret": "optional_hmac_secret"
-          },
-          "config": {
-            "page_id": "your_page_id",
-            "features": {
-              "inbox_reply": true,
-              "comment_reply": true,
-              "private_reply": false,
-              "first_inbox": true,
-              "auto_react": false
-            },
-            "private_reply_message": "Thanks {{commenter_name}} for your comment! We'll DM you shortly.",
-            "comment_reply_options": {
-              "include_post_context": true,
-              "filter": "all"
-            }
-          }
-        }
-      ]
+  "name": "my-facebook-page",
+  "channel_type": "pancake",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "api_key": "your_pancake_api_key",
+    "page_access_token": "your_page_access_token",
+    "webhook_secret": "your_hmac_secret"
+  },
+  "config": {
+    "page_id": "your_page_id",
+    "features": {
+      "comment_reply": true,
+      "private_reply": false,
+      "auto_react": false
+    },
+    "private_reply_message": "Thanks {{commenter_name}} for your comment! We'll DM you shortly.",
+    "comment_reply_options": {
+      "include_post_context": true,
+      "filter": "all"
     }
   }
 }
 ```
+
+Pancake channels cannot be configured in `config.json`.
 
 ## Configuration
 
@@ -87,8 +81,8 @@ For config-file-based channels (instead of DB instances):
 | `webhook_secret` | string | -- | HMAC-SHA256 webhook secret — **required** for webhook delivery; events are rejected without it |
 | `page_id` | string | -- | Pancake page identifier (required) |
 | `webhook_page_id` | string | -- | Native platform page ID sent in webhooks (if different from `page_id`) |
-| `platform` | string | auto-detected | Platform override: facebook/zalo/instagram/tiktok/shopee/whatsapp/line |
-| `features.inbox_reply` | bool | -- | Enable inbox message replies |
+| `platform` | string | auto-detected | Platform to use when detection returns none: facebook/zalo/instagram/tiktok/shopee/whatsapp/line. The detected platform always wins |
+| `features.inbox_reply` | bool | -- | Has no effect; inbox messages are always processed |
 | `features.comment_reply` | bool | -- | Enable comment replies |
 | `features.private_reply` | bool | -- | Send a one-time DM to a commenter after each comment reply (stateless, no DB required) |
 | `features.auto_react` | bool | -- | Auto-like user comments on Facebook (Facebook only) |
@@ -100,7 +94,6 @@ For config-file-based channels (instead of DB instances):
 | `comment_reply_options.filter` | string | `"all"` | Comment filter mode: `"all"` or `"keyword"` |
 | `comment_reply_options.keywords` | list | -- | Required when `filter="keyword"` — only process comments containing these keywords |
 | `private_reply_message` | string | built-in EN | Template DM for `features.private_reply`. Supports `{{commenter_name}}` and `{{post_title}}` variables. Falls back to a built-in English message if empty. |
-| `first_inbox_message` | string | built-in | Custom DM text sent for first-inbox feature |
 | `post_context_cache_ttl` | string | `"15m"` | Cache TTL for post content fetched for comment context (e.g. `"30m"`) |
 | `block_reply` | bool | -- | Override gateway block_reply (nil=inherit) |
 | `chat_behavior` | object | -- | Override gateway [human-like delivery](/channels-overview#human-like-delivery) for this channel (nil = inherit) |
@@ -162,7 +155,7 @@ Pancake sends the signature in the `X-Pancake-Signature` request header with for
 
 **Replay protection:** After signature verification passes, GoClaw computes `SHA-256(body)` and stores it in an in-memory dedup map with a 24-hour TTL. Duplicate deliveries (same raw body) are silently dropped before any message processing occurs.
 
-> **Security note:** Enabling `features.auto_react` without a `webhook_secret` configured causes GoClaw to log a warning at startup (`security.pancake_auto_react_without_hmac`). Any actor who can reach the webhook endpoint could then trigger comment-like calls without authentication.
+> **Security note:** Enabling `features.auto_react` without a `webhook_secret` configured causes GoClaw to log a warning at startup (`security.pancake_auto_react_without_hmac`). Webhook events for that page are rejected until you set the secret, so no reactions are sent.
 
 Webhook payload structure:
 
@@ -287,8 +280,6 @@ Scope the reactions further with `auto_react_options`:
 
 Deny lists always take precedence over allow lists. Omitting `auto_react_options` entirely means no scope filter (react to all valid comments).
 
-**First inbox** (`features.first_inbox: true`): after replying to a comment, sends a one-time welcome DM to the commenter via the first-inbox flow. Only sent once per sender per session restart. Customize the DM text with `first_inbox_message`.
-
 ### Private Reply (Stateless DM)
 
 `features.private_reply: true` sends a private DM to the commenter immediately after a public comment reply — no DB table or in-memory state required.
@@ -303,14 +294,6 @@ Deny lists always take precedence over allow lists. Omitting `auto_react_options
 | `{{post_title}}` | Associated post content (fetched from post cache) |
 
 Variables are substituted literally — values are pre-sanitized (stripping `{{` and `}}`) to prevent template injection. If `private_reply_message` is empty, the built-in default is used: `"Thanks for your comment! We'll DM you shortly."`
-
-**How private_reply differs from first_inbox:**
-
-| | `private_reply` | `first_inbox` |
-|-|----------------|--------------|
-| Trigger | Every comment reply | First time per user (per restart) |
-| Idempotency | FB API + webhook dedup (stateless) | In-memory set per restart |
-| Config key | `private_reply_message` | `first_inbox_message` |
 
 ### Channel Health
 
@@ -335,7 +318,7 @@ Application-level failures (HTTP 200 with `success: false` in JSON body) are als
 | No messages received | Check Pancake webhook URL is configured: `https://your-goclaw-host/channels/pancake/webhook`. |
 | Webhook signature mismatch / events not processed | Verify `webhook_secret` is set and matches the secret configured in the Pancake dashboard. Events are silently dropped when `webhook_secret` is empty. |
 | "no channel instance for page_id" | The `page_id` in the webhook doesn't match any registered channel. Check config. |
-| Platform shows as unknown | `platform` is auto-detected. Ensure the page is connected in Pancake. Can override manually. |
+| Platform shows as unknown | `platform` is auto-detected. Ensure the page is connected in Pancake. Set `platform` as a fallback when detection returns none. |
 | Media upload fails | Media paths must be absolute. Check file exists and is readable. |
 | Messages appear duplicated | This is normal — dedup handles it. If persistent, check Pancake webhook config isn't double-registered. |
 

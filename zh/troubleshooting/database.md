@@ -39,7 +39,7 @@ SELECT count(*) FROM pg_stat_activity WHERE datname = 'goclaw';
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| `create migrator: ...` | 迁移目录未找到 | 从包含 `migrations/` 的目录运行，或设置 `GOCLAW_MIGRATIONS_DIR` |
+| `create migrator: ...` | 迁移目录未找到 | 将 `migrations/` 文件夹放在 `goclaw` 可执行文件旁边，或设置 `GOCLAW_MIGRATIONS_DIR` 或 `--migrations-dir` |
 | `migrate up: ...` | 迁移中的 SQL 错误 | 检查 Postgres 日志；修复底层 SQL 问题 |
 | 版本输出中 `dirty: true` | 之前的迁移中途失败 | 手动修复失败的迁移，然后运行 `./goclaw migrate force <version>` |
 | `no change` | 所有迁移已应用 | 正常——无需操作 |
@@ -82,7 +82,7 @@ GoClaw 使用 `pgvector` 进行语义记忆搜索（`memory_chunks`、`skills` �
 |---------|-------|----------|
 | `extension "vector" does not exist` | pgvector 未安装 | 安装 pgvector：`apt install postgresql-15-pgvector`（Debian）或从源码构建 |
 | 迁移在 `CREATE EXTENSION IF NOT EXISTS "vector"` 处失败 | 权限不足 | 以超级用户连接或授予 `CREATE EXTENSION` 权限 |
-| 向量搜索无结果 | Embedding 未生成 | 检查是否注册了支持 embedding 的 provider（Anthropic、OpenAI），以及 embedding 回填是否已运行 |
+| 向量搜索无结果 | Embedding 未生成 | 检查是否有 OpenAI 兼容 provider 在其设置中启用了 **Embedding**，以及 embedding 回填是否已运行 |
 | HNSW 索引构建缓慢 | `memory_chunks` 表较大 | 首次索引创建的正常现象；迁移期间运行一次 |
 
 **在常见平台上安装 pgvector：**
@@ -130,17 +130,17 @@ SET work_mem = '256MB';
 
 ## Embedding 回填
 
-GoClaw 在启动时自动回填 embedding。当配置了支持 embedding 的 provider（Anthropic 或 OpenAI）时，GoClaw 启动后台 goroutine，对 `embedding IS NULL` 的行调用 `BackfillEmbeddings`（memory chunks）和 `BackfillSkillEmbeddings`（skills）。每次启动运行一次。
+GoClaw 在启动时自动回填 embedding。当有 OpenAI 兼容 provider 在其设置中启用了 embedding 时，GoClaw 启动后台 goroutine，对 `embedding IS NULL` 的行调用 `BackfillEmbeddings`（memory chunks）和 `BackfillSkillEmbeddings`（skills）。每次启动运行一次。Anthropic、ACP、Claude CLI、ChatGPT OAuth 和 Vertex provider 无法提供 embedding。
 
 关注以下启动日志行：
 
 ```
-INFO memory embeddings enabled provider=anthropic model=text-embedding-3-small
+INFO memory embeddings enabled provider=openai model=text-embedding-3-small
 INFO memory embeddings backfill complete chunks_updated=42
-INFO skill embeddings backfill complete updated=5
+INFO skill embeddings backfill complete skills_updated=5
 ```
 
-如果日志显示 `memory embeddings disabled (no API key), chunks stored without vectors`，请先配置 embedding provider。
+如果日志显示 `memory embeddings disabled (no API key), chunks stored without vectors`，请先在某个 provider 上启用 embedding。
 
 如果在配置 embedding provider 之前插入了记忆文档或技能，其 `embedding` 列将为 NULL，向量搜索将跳过它们。
 
@@ -182,10 +182,10 @@ Migration 037–044 是 v3 批次迁移。如有失败：
 
 | Migration | 常见错误 | 解决方案 |
 |-----------|---------|---------|
-| `000037` | `column already exists`（agents 表） | 安全——`ADD COLUMN IF NOT EXISTS` 是幂等的；重新运行 `./goclaw migrate up` |
+| `000037` | `relation "episodic_summaries" already exists` | `ADD COLUMN IF NOT EXISTS` 语句可安全重复执行，但普通的 `CREATE TABLE` 和 `CREATE INDEX` 语句不行。请从备份恢复，或手动删除残留对象，然后按照下方的通用恢复步骤操作 |
 | `000038` | `relation "vault_documents" already exists` | 表在部分运行中已存在；从备份恢复或手动删除后重新运行 |
 | `000040` | `function immutable_array_to_string already exists` | 安全——`CREATE OR REPLACE FUNCTION` 是幂等的 |
-| `000043` | `constraint "vault_documents_agent_id_scope_path_key" does not exist` | 约束已被删除；可安全继续；使用 `./goclaw migrate force 43` 再 `migrate up` |
+| `000043` | `trigger "trg_vault_docs_team_null_scope" for relation "vault_documents" already exists` | 该触发器是之前运行残留的；将其删除，然后按照下方的通用恢复步骤操作。不要强制设置版本 43，否则会跳过该迁移的列和索引 |
 | `000044` | Seed INSERT 失败 | 通常是缺少 `agent_context_files` 表；确保 migration 001 已正确运行 |
 
 **通用恢复：**
@@ -211,11 +211,10 @@ SQLite 构建不支持 `pgvector` 操作，存在以下限制：
 
 日志中出现 `vault enrich: vector ops disabled (SQLite)` 警告是正常的，不是错误。
 
-检查构建是否使用 SQLite：
+要检查 gateway 是否使用 SQLite，请查找以 `storage backend: sqlite` 开头的启动日志行：
 
-```bash
-./goclaw version
-# SQLite 构建将显示：storage=sqlite
+```
+INFO storage backend: sqlite path=...
 ```
 
 ## Migration #057 — Heartbeat FK 锁说明

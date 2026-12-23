@@ -12,14 +12,14 @@ GoClaw is an open-source AI agent gateway written in Go. It lets you run AI agen
 |----------|-------------|
 | **Multi-Tenant v3** | Per-user isolation for context, sessions, memory, and traces; per-edition rate limits |
 | **8-Stage Agent Pipeline** | context → history → prompt → think → act → observe → memory → summarize (v3, always-on) |
-| **22 Provider Types** | OpenAI, Anthropic, Google, Groq, DeepSeek, Mistral, xAI, and more (15 LLM APIs + local models + ACP CLI agents + media) |
-| **ACP Provider** | Agentic Claude Protocol — runs Claude Code, Codex, Gemini CLI as agents via JSON-RPC 2.0 stdio subprocess |
+| **26 Provider Types** | OpenAI, Anthropic, Google, Groq, DeepSeek, Mistral, xAI, and more (LLM APIs + local models + CLI and ACP agents) |
+| **ACP Provider** | Agent Client Protocol — runs Claude Code, Codex, Gemini CLI as agents via JSON-RPC 2.0 stdio subprocess |
 | **Hooks System** | 7 lifecycle events (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SubagentStart/Stop) — sync/async, SSRF-hardened HTTP handlers, audit logging |
-| **Audio / TTS Manager** | Unified audio manager with 4 TTS providers: ElevenLabs (streaming), OpenAI, Edge TTS, MiniMax; voice LRU cache (1 000 tenants, 1 h TTL) |
+| **Audio / TTS Manager** | Unified audio manager with 5 TTS providers: ElevenLabs (streaming), OpenAI, Edge TTS, MiniMax, Google Gemini; voice LRU cache (1 000 tenants, 1 h TTL) |
 | **Messaging Channels** | Telegram, Discord, WhatsApp (native), Zalo, Zalo Personal, Larksuite, Slack, WebSocket |
-| **32 Built-in Tools** | File system, web search, browser, code execution, memory, and more |
+| **34 Built-in Tools** | File system, web search, browser, code execution, memory, and more |
 | **64+ WebSocket RPC Methods** | Real-time control — chat, agent management, traces, and more via `/ws` |
-| **Agent Orchestration** | Delegation (sync/async), teams, handoff, evaluate loops, WaitAll via `BatchQueue[T]` |
+| **Agent Orchestration** | Subagents (`spawn`), delegation (sync/async), agent teams with a shared task board, WaitAll via `BatchQueue[T]` |
 | **3-Tier Memory** | L0/L1/L2 with consolidation workers (episodic, semantic, dreaming, dedup) |
 | **Knowledge Vault** | Wikilink document mesh, LLM auto-summary + semantic auto-linking, hybrid BM25 + vector search |
 | **Knowledge Graph** | LLM-powered entity/relationship extraction with graph traversal |
@@ -58,10 +58,10 @@ graph LR
 ```
 
 1. A user sends a message through a **channel** (Telegram, WebSocket, etc.)
-2. The **gateway** routes it to the right agent based on channel bindings
+2. The **gateway** routes it to the right agent that the channel is bound to
 3. The **8-stage pipeline** runs: it assembles context, pulls history, builds the prompt, thinks (LLM call), acts (tool calls), observes results, updates memory, and summarizes
 4. Tools can **search the web, run code, query memory, knowledge graph, or knowledge vault**
-5. The agent can **delegate** tasks to subagents (with `BatchQueue[T]` for parallel waits), **hand off** conversations, or run **evaluate loops** for quality-gated output
+5. The agent can **delegate** tasks to subagents (with `BatchQueue[T]` for parallel waits) or to linked agents, or assign **team tasks**
 6. Background **consolidation workers** promote episodic facts into semantic memory; the **vault enrich worker** auto-summarizes and semantically links new documents
 7. The response flows back through the channel to the user
 

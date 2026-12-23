@@ -11,36 +11,20 @@ Tích hợp WhatsApp trực tiếp. GoClaw kết nối trực tiếp đến giao
 3. Quét QR bằng WhatsApp (Bạn > Thiết bị liên kết > Liên kết thiết bị)
 4. Cấu hình chính sách DM/nhóm theo nhu cầu
 
-Vậy là xong — không cần triển khai bridge, không cần container phụ.
-
-### Cấu hình qua file config
-
-Cho channel cấu hình qua file (thay vì DB instance):
-
-```json
-{
-  "channels": {
-    "whatsapp": {
-      "enabled": true,
-      "dm_policy": "pairing",
-      "group_policy": "pairing"
-    }
-  }
-}
-```
+Vậy là xong — không cần triển khai bridge, không cần container phụ. Khối `channels.whatsapp` trong `config.json` không khởi động channel.
 
 ## Cấu hình
 
-Tất cả config key nằm trong `channels.whatsapp` (file config) hoặc config JSON của instance (DB):
+Các key này nằm trong `config` của channel instance. `enabled` là trường của chính instance:
 
 | Key | Kiểu | Mặc định | Mô tả |
 |-----|------|---------|-------|
-| `enabled` | bool | `false` | Bật/tắt channel |
+| `enabled` | bool | `true` | Bật/tắt channel |
 | `allow_from` | list | -- | Danh sách trắng user/group ID |
 | `dm_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
-| `group_policy` | string | `"pairing"` (DB) / `"open"` (config) | `pairing`, `open`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `require_mention` | bool | `false` | Chỉ trả lời trong nhóm khi bot được @mention |
-| `history_limit` | int | `200` | Số tin nhắn nhóm tối đa cho ngữ cảnh (0=tắt) |
+| `history_limit` | int | `200` | Số tin nhắn nhóm tối đa cho ngữ cảnh (0 = mặc định, số âm = tắt) |
 | `block_reply` | bool | -- | Ghi đè block_reply của gateway (nil=kế thừa) |
 | `chat_behavior` | object | -- | Ghi đè [human-like delivery](/channels-overview#human-like-delivery) của gateway cho channel này (nil = kế thừa) |
 
@@ -87,7 +71,7 @@ Các chính sách có sẵn:
 | Chính sách | Hành vi |
 |-----------|---------|
 | `open` | Chấp nhận tất cả tin nhắn |
-| `pairing` | Yêu cầu phê duyệt mã pairing (mặc định cho DB instance) |
+| `pairing` | Yêu cầu phê duyệt mã pairing (mặc định) |
 | `allowlist` | Chỉ user trong `allow_from` |
 | `disabled` | Từ chối tất cả tin nhắn |
 
@@ -116,7 +100,7 @@ Output LLM được chuyển đổi từ Markdown sang định dạng native c�
 | `**bold**` | `*bold*` | **bold** |
 | `_italic_` | `_italic_` | _italic_ |
 | `~~strikethrough~~` | `~strikethrough~` | ~~strikethrough~~ |
-| `` `inline code` `` | `` `inline code` `` | `code` |
+| `` `inline code` `` | ` ```inline code``` ` | `code` |
 | `# Header` | `*Header*` | **Header** |
 | `[text](url)` | `text url` | text url |
 | `- list item` | `• list item` | • list item |

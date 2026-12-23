@@ -58,28 +58,27 @@
 
 **在 GoClaw 中启用 Slack：**
 
+在 dashboard（**Channels → Add Channel**）中创建 channel 实例，或使用 `POST /v1/channels/instances`（参见 [Channel 实例](/channel-instances)）：
+
 ```json
 {
-  "channels": {
-    "slack": {
-      "enabled": true,
-      "bot_token": "xoxb-YOUR-BOT-TOKEN",
-      "app_token": "xapp-YOUR-APP-LEVEL-TOKEN",
-      "dm_policy": "pairing",
-      "group_policy": "open",
-      "require_mention": true
-    }
+  "name": "my-slack-bot",
+  "channel_type": "slack",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": {
+    "bot_token": "xoxb-YOUR-BOT-TOKEN",
+    "app_token": "xapp-YOUR-APP-LEVEL-TOKEN"
+  },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "require_mention": true
   }
 }
 ```
 
-或通过环境变量：
-
-```bash
-GOCLAW_SLACK_BOT_TOKEN=xoxb-...
-GOCLAW_SLACK_APP_TOKEN=xapp-...
-# 两者都设置时自动启用 Slack
-```
+`config.json` 中的 channel 配置块和 channel token 环境变量不会启动任何 channel。
 
 **邀请 Bot 到 Channel：**
 - 公开：在 channel 中运行 `/invite @GoClaw Bot`
@@ -88,28 +87,27 @@ GOCLAW_SLACK_APP_TOKEN=xapp-...
 
 ## 配置
 
-所有配置项位于 `channels.slack`：
+各 token 放在实例的 `credentials` 中；其他配置项放在其 `config` 中。`enabled` 是实例本身的字段：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | 启用/禁用 channel |
+| `enabled` | bool | true | 启用/禁用 channel |
 | `bot_token` | string | 必填 | Bot User OAuth Token（`xoxb-...`） |
 | `app_token` | string | 必填 | Socket Mode 的 App-Level Token（`xapp-...`） |
-| `user_token` | string | -- | 自定义身份的 User OAuth Token（`xoxp-...`） |
+| `user_token` | string | -- | User OAuth Token（`xoxp-...`）。可设置，但目前不起作用 |
 | `allow_from` | list | -- | 用户 ID 或 channel ID 白名单 |
 | `dm_policy` | string | `"pairing"` | `pairing`、`allowlist`、`open`、`disabled` |
-| `group_policy` | string | `"open"` | `open`、`pairing`、`allowlist`、`disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`、`open`、`allowlist`、`disabled` |
 | `require_mention` | bool | true | channel 中是否需要 @bot 提及 |
-| `history_limit` | int | 50 | 每个 channel 的待处理消息数（0=禁用） |
+| `history_limit` | int | 200 | 每个 channel 用作上下文的待处理消息数（0 = 默认值，负数 = 禁用）。Dashboard 表单预填 50。 |
 | `dm_stream` | bool | false | 为 DM 启用流式输出 |
 | `group_stream` | bool | false | 为群组启用流式输出 |
-| `native_stream` | bool | false | 若可用则使用 Slack ChatStreamer API |
+| `native_stream` | bool | false | 可设置，但目前不起作用 |
 | `reaction_level` | string | `"off"` | `off`、`minimal`、`full` |
 | `block_reply` | bool | -- | 覆盖 gateway block_reply（nil=继承） |
 | `chat_behavior` | object | -- | 为此 channel 覆盖 gateway 的[拟人化投递](/channels-overview#human-like-delivery)（nil = 继承） |
 | `debounce_delay` | int | 300 | 快速消息分发前的等待毫秒数（0=禁用） |
 | `thread_ttl` | int | 24 | 线程参与过期前的小时数（0=禁用） |
-| `media_max_bytes` | int | 20MB | 最大文件下载大小（字节） |
 
 ## Token 类型
 
@@ -117,7 +115,7 @@ GOCLAW_SLACK_APP_TOKEN=xapp-...
 |-------|--------|----------|---------|
 | Bot Token | `xoxb-` | 是 | 核心 API：消息、回应、文件、用户信息 |
 | App-Level Token | `xapp-` | 是 | Socket Mode WebSocket 连接 |
-| User Token | `xoxp-` | 否 | 自定义 bot 身份（用户名/图标覆盖） |
+| User Token | `xoxp-` | 否 | 目前未使用 |
 
 启动时验证 token 前缀——配置错误的 token 会以清晰的错误信息快速失败。
 
@@ -136,7 +134,7 @@ GOCLAW_SLACK_APP_TOKEN=xapp-...
 ```mermaid
 flowchart TD
     MSG["用户在 channel 中发消息"] --> MENTION{"Bot 被 @提及<br/>或在已参与线程中?"}
-    MENTION -->|否| BUFFER["加入待处理历史<br/>（最多 50 条）"]
+    MENTION -->|否| BUFFER["加入待处理历史<br/>（最多 200 条）"]
     MENTION -->|是| PROCESS["立即处理<br/>包含历史作为上下文"]
     BUFFER --> NEXT["下次提及时：<br/>包含历史"]
 ```
@@ -175,7 +173,7 @@ _italic_  → _italic_
 - **DM**（`dm_stream`）：随分块到达编辑"Thinking..."占位符
 - **群组**（`group_stream`）：相同行为，在线程内
 
-更新节流为每秒 1 次编辑，避免 Slack 频率限制。设置 `native_stream: true` 可在可用时使用 Slack 的 ChatStreamer API。
+更新节流为每秒 1 次编辑，避免 Slack 频率限制。
 
 ### 表情回应
 
@@ -183,7 +181,7 @@ _italic_  → _italic_
 
 - `off` — 无回应（默认）
 - `minimal` — 仅思考中和完成
-- `full` — 所有状态：思考中、工具使用、完成、错误、停滞
+- `full` — 所有状态：思考中、工具使用、完成、错误
 
 | 状态 | Emoji |
 |--------|-------|
@@ -191,25 +189,16 @@ _italic_  → _italic_
 | 工具使用 | :hammer_and_wrench: |
 | 完成 | :white_check_mark: |
 | 错误 | :x: |
-| 停滞 | :hourglass_flowing_sand: |
 
 回应在 700ms 处防抖，防止 API 刷屏。
 
 ### 媒体处理
 
-**接收文件：** 消息附件的文件通过 SSRF 保护下载（hostname 白名单：`*.slack.com`、`*.slack-edge.com`、`*.slack-files.com`）。重定向时剥离认证 token。超过 `media_max_bytes`（默认 20MB）的文件被跳过。
+**接收文件：** 消息附件的文件通过 SSRF 保护下载（hostname 白名单：`*.slack.com`、`*.slack-edge.com`、`*.slack-files.com`）。重定向时剥离认证 token。超过 20MB 的文件被跳过。
 
 **发送文件：** Agent 生成的文件通过 Slack 文件上传 API 上传。上传失败显示内联错误消息。当 agent 发送一批文件（带 `attachments[]` 的 `send_file`）时，Slack 使用**有序单发**回退方式——文件按顺序逐个投递。参见[多附件投递](/channels-overview#multi-attachment-delivery-batching)。
 
 **文档提取：** 文档文件（PDF、文本文件）的内容被提取并附加到消息中供 agent 处理。
-
-### 自定义 Bot 身份
-
-使用可选的 User Token（`xoxp-`），bot 可以以自定义用户名和图标发布：
-
-1. 在 **OAuth & Permissions** → **User Token Scopes** → 添加 `chat:write.customize`
-2. 重新安装应用
-3. 在配置中添加 `user_token`
 
 ### 群组策略：配对
 
@@ -229,7 +218,6 @@ Slack 支持群组级别的配对。当 `group_policy: "pairing"` 时：
 | Bot 在 channel 中不响应 | Bot 未被邀请到 channel。运行 `/invite @BotName`。 |
 | Bot 在 DM 中不响应 | DM 策略为 `disabled` 或需要配对。检查 `dm_policy` 配置。 |
 | Socket Mode 无法连接 | App-Level Token（`xapp-`）缺失或不正确。检查 Basic Information 页面。 |
-| Bot 响应时没有自定义名称 | User Token 未配置。添加带 `chat:write.customize` scope 的 `user_token`。 |
 | 消息被处理两次 | Socket Mode 重连去重是内置的。如果持续出现，检查是否有重复的 app_mention + message 事件——正常行为，去重会处理。 |
 | 快速消息被分开发送 | 增大 `debounce_delay`（默认 300ms）。 |
 | 线程自动回复停止 | 线程参与已过期（`thread_ttl`，默认 24 小时）。再次提及 bot。 |

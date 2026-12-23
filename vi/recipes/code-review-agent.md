@@ -2,11 +2,11 @@
 
 # Agent Review Code
 
-> Agent review code dùng Docker sandbox để thực thi an toàn và các tool shell tùy chỉnh.
+> Agent review code dùng Docker sandbox để chạy linter và test.
 
 ## Tổng quan
 
-Recipe này tạo một agent review code có thể đọc file, chạy linter/test trong Docker sandbox, và dùng các tool tùy chỉnh bạn định nghĩa. Sandbox cách ly toàn bộ việc thực thi code khỏi máy host — không có rủi ro code độc hại ảnh hưởng đến hệ thống của bạn.
+Recipe này tạo một agent review code có thể đọc file, và chạy linter cùng test trong Docker sandbox. Sandbox chạy các lệnh shell và file tool của agent trong container thay vì trên máy host.
 
 **Điều kiện tiên quyết:** Một gateway đang hoạt động, Docker được cài và đang chạy trên gateway host.
 
@@ -43,32 +43,28 @@ curl -X POST http://localhost:18790/v1/agents \
     "agent_type": "predefined",
     "provider": "openrouter",
     "model": "anthropic/claude-sonnet-4-5-20250929",
-    "other_config": {
-      "description": "Expert code reviewer. Reads code, runs linters and tests in a sandbox, identifies bugs, security issues, and style problems. Gives actionable, prioritized feedback. Explains the why behind each suggestion."
-    }
+    "agent_description": "Expert code reviewer. Reads code, runs linters and tests in a sandbox, identifies bugs, security issues, and style problems. Gives actionable, prioritized feedback. Explains the why behind each suggestion."
   }'
 ```
 
 ## Bước 3: Bật sandbox
 
-Thêm cấu hình sandbox vào `config.json` trong mục agent:
+Thêm cấu hình sandbox vào `config.json` trong mục `agents.defaults`. Cấu hình này áp dụng cho mọi agent trên gateway:
 
 ```json
 {
   "agents": {
-    "list": {
-      "code-reviewer": {
-        "sandbox": {
-          "mode": "all",
-          "image": "goclaw-sandbox:bookworm-slim",
-          "workspace_access": "rw",
-          "scope": "session",
-          "memory_mb": 512,
-          "cpus": 1.0,
-          "timeout_sec": 120,
-          "network_enabled": false,
-          "read_only_root": true
-        }
+    "defaults": {
+      "sandbox": {
+        "mode": "all",
+        "image": "goclaw-sandbox:bookworm-slim",
+        "workspace_access": "rw",
+        "scope": "session",
+        "memory_mb": 512,
+        "cpus": 1.0,
+        "timeout_sec": 120,
+        "network_enabled": false,
+        "read_only_root": true
       }
     }
   }
@@ -77,74 +73,42 @@ Thêm cấu hình sandbox vào `config.json` trong mục agent:
 
 **Các tùy chọn sandbox mode:**
 - `"off"` — không có sandbox, exec chạy trên host (mặc định)
-- `"non-main"` — sandbox chỉ cho các lần chạy subagent/delegated
+- `"non-main"` — hiện hoạt động giống `"all"`
 - `"all"` — tất cả thao tác exec và file đều qua Docker
 
 `network_enabled: false` ngăn code thực hiện kết nối ra ngoài. `read_only_root: true` nghĩa là chỉ workspace được mount là có thể ghi.
 
-Khởi động lại gateway sau khi cập nhật config.
+Khởi động lại gateway sau khi cập nhật config. Log khởi động hiển thị `sandbox enabled` khi sandbox đang hoạt động. Để dùng cài đặt sandbox khác cho một agent, chẳng hạn image khác, hãy giữ khối này và đặt chúng trong hộp thoại **Advanced** của agent đó.
 
-## Bước 4: Tạo tool lint tùy chỉnh
+## Bước 4: Hướng dẫn agent cách lint
 
-Tool tùy chỉnh chạy lệnh shell với thay thế template `{{.param}}`. Tất cả giá trị được tự động escape shell.
+Agent chạy linter bằng tool tích hợp sẵn `exec`, đi qua sandbox. Vào **Dashboard → Agents → code-reviewer → Files tab → AGENTS.md** và thêm các lệnh cần dùng:
 
-```bash
-curl -X POST http://localhost:18790/v1/tools/custom \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "run_linter",
-    "description": "Run a linter on a file and return the output. Supports Python (ruff), JavaScript/TypeScript (eslint), and Go (go vet).",
-    "command": "case {{.language}} in python) ruff check {{.file}} ;; js|ts) eslint {{.file}} ;; go) go vet {{.file}} ;; *) echo \"Unsupported language: {{.language}}\" ;; esac",
-    "timeout_seconds": 30,
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "file": {
-          "type": "string",
-          "description": "Path to the file to lint (relative to workspace)"
-        },
-        "language": {
-          "type": "string",
-          "enum": ["python", "js", "ts", "go"],
-          "description": "Programming language of the file"
-        }
-      },
-      "required": ["file", "language"]
-    }
-  }'
+```markdown
+## Linting
+
+Run linters with `exec`, on paths relative to the workspace:
+
+- Python: `ruff check <file>`
+- JavaScript/TypeScript: `eslint <file>`
 ```
 
-Tool chạy trong sandbox khi `sandbox.mode` là `"all"`. Các placeholder `{{.file}}` và `{{.language}}` được thay thế bằng giá trị đã escape shell từ tool call của LLM.
+Chỉ liệt kê các linter đã được cài trong sandbox image ở Bước 1.
 
-## Bước 5: Thêm tool chạy test
+## Bước 5: Hướng dẫn agent cách chạy test
 
-```bash
-curl -X POST http://localhost:18790/v1/tools/custom \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "run_tests",
-    "description": "Run tests for a project directory and return results.",
-    "command": "cd {{.dir}} && case {{.runner}} in pytest) python3 -m pytest -v --tb=short 2>&1 | head -100 ;; jest) npx jest --no-coverage 2>&1 | head -100 ;; go) go test ./... 2>&1 | head -100 ;; *) echo \"Unknown runner: {{.runner}}\" ;; esac",
-    "timeout_seconds": 60,
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "dir": {
-          "type": "string",
-          "description": "Project directory relative to workspace"
-        },
-        "runner": {
-          "type": "string",
-          "enum": ["pytest", "jest", "go"],
-          "description": "Test runner to use"
-        }
-      },
-      "required": ["dir", "runner"]
-    }
-  }'
+Thêm các lệnh test vào cùng file `AGENTS.md`:
+
+```markdown
+## Tests
+
+Run tests with `exec` from the project directory, and keep the output short:
+
+- Python: `python3 -m pytest -v --tb=short 2>&1 | head -100`
+- JavaScript: `npx jest --no-coverage 2>&1 | head -100`
 ```
+
+Các test runner phải có trong image hoặc trong chính project, vì `network_enabled: false` chặn việc tải xuống.
 
 ## Bước 6: Viết SOUL.md cho agent
 
@@ -167,46 +131,40 @@ Never block on style alone. Focus on correctness, security, and maintainability.
 <details>
 <summary><strong>Qua API</strong></summary>
 
-```bash
-curl -X PUT http://localhost:18790/v1/agents/code-reviewer/files/SOUL.md \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: text/plain" \
-  --data-binary @- <<'EOF'
-# Code Reviewer SOUL
+File của agent được chỉnh sửa qua WebSocket RPC. Kết nối tới `ws://localhost:18790/ws`, xác thực, và gửi file dưới dạng một chuỗi JSON:
 
-You are a thorough, pragmatic code reviewer. Your process:
-
-1. **Read first** — understand what the code is trying to do before judging it
-2. **Run tools** — lint the files, run tests if available
-3. **Prioritize** — label findings as Critical / Major / Minor / Nitpick
-4. **Be specific** — quote the problematic line, explain why it matters, suggest the fix
-5. **Be kind** — acknowledge good decisions, not just problems
-
-Never block on style alone. Focus on correctness, security, and maintainability.
-EOF
+```json
+{
+  "type": "req",
+  "id": "2",
+  "method": "agents.files.set",
+  "params": {
+    "agentId": "code-reviewer",
+    "name": "SOUL.md",
+    "content": "# Code Reviewer SOUL\n\nYou are a thorough, pragmatic code reviewer. Your process:\n\n1. **Read first**\n2. **Run tools**\n3. **Prioritize**\n4. **Be specific**\n5. **Be kind**\n\nNever block on style alone. Focus on correctness, security, and maintainability."
+  }
+}
 ```
 
 </details>
 
 ## Bước 7: Kiểm tra agent
 
-Đặt một file vào workspace của agent và yêu cầu review. Bạn có thể chat qua **Dashboard → Agents → code-reviewer** và dùng giao diện chat, hoặc qua API:
+Yêu cầu agent review một file nhỏ. Bạn có thể dùng trang **Chat** trong dashboard, hoặc API:
 
 ```bash
-# Ghi file test vào workspace
-curl -X PUT http://localhost:18790/v1/agents/code-reviewer/files/workspace/review_me.py \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: text/plain" \
-  --data-binary 'import os; password = "hardcoded_secret"; print(os.system(f"echo {password}"))'
-
-# Chat với agent
-curl -X POST http://localhost:18790/v1/chat \
+curl -X POST http://localhost:18790/v1/chat/completions \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "X-GoClaw-User-Id: admin" \
   -H "Content-Type: application/json" \
   -d '{
-    "agent": "code-reviewer",
-    "message": "Please review the file review_me.py in the workspace. Run the linter and report all issues."
+    "model": "goclaw:code-reviewer",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Save this code as review_me.py, run the linter on it, and report all issues: import os; password = \"hardcoded_secret\"; print(os.system(f\"echo {password}\"))"
+      }
+    ]
   }'
 ```
 
@@ -214,14 +172,14 @@ curl -X POST http://localhost:18790/v1/chat \
 
 ```mermaid
 flowchart LR
-    AGENT["Agent quyết định\nchạy linter"] --> TOOL["Tool run_linter\nđược LLM gọi"]
+    AGENT["Agent quyết định\nchạy linter"] --> TOOL["Tool exec\nđược LLM gọi"]
     TOOL --> SANDBOX["Docker container\ngoclaw-sandbox:bookworm-slim"]
     SANDBOX --> CMD["sh -c 'ruff check file.py'"]
     CMD --> OUTPUT["Stdout/stderr\nđược ghi lại"]
     OUTPUT --> AGENT
 ```
 
-Tất cả lệnh gọi `exec`, `read_file`, `write_file`, và `list_files` đều qua container khi `mode: "all"`. Thư mục workspace được bind-mount ở cấp `workspace_access` đã cấu hình.
+Tất cả lệnh gọi `exec`, `read_file`, `write_file`, `edit`, và `list_files` đều qua container khi `mode: "all"`. Thư mục workspace được bind-mount ở cấp `workspace_access` đã cấu hình.
 
 ## Thay thế: ACP provider cho agent bên ngoài
 
@@ -239,7 +197,6 @@ Nếu code-reviewer dùng nhiều MCP tool, GoClaw kích hoạt lazy các deferr
 | Container khởi động nhưng thiếu linter | Thêm tool vào Docker image. Build lại và khởi động lại gateway. |
 | Exec timeout | Tăng `timeout_sec` trong cấu hình sandbox. Mặc định là 300s nhưng các test suite phức tạp có thể cần nhiều hơn. |
 | File không nhìn thấy trong sandbox | Workspace được mount với `workspace_access: "rw"`. Đảm bảo file được ghi vào đường dẫn workspace của agent. |
-| Tên tool tùy chỉnh trùng lặp | Tên tool phải là duy nhất. Dùng `GET /v1/tools/builtin` để xem tên đã được đặt trước. |
 
 ## Tiếp theo
 

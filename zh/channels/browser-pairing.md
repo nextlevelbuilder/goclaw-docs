@@ -14,20 +14,22 @@ sequenceDiagram
     participant G as Gateway
     participant O as 管理员（CLI/Dashboard）
 
-    C->>G: 请求配对码
-    G->>C: 生成码：ABCD1234<br/>（有效期 60 分钟）
-    G->>O: 通知：来自 client_id 的<br/>新配对请求
+    C->>G: connect（无 token）
+    G->>C: pending_pairing：码 ABCD1234<br/>和 sender_id（有效期 60 分钟）
+    G->>O: 请求出现在<br/>待处理配对列表中
 
     Note over C: 用户将码展示给管理员
 
     O->>G: 审批码：device.pair.approve<br/>code=ABCD1234
     G->>G: 加入 paired_devices<br/>标记请求已解决
 
-    C->>G: 使用码连接：ABCD1234
+    C->>G: 轮询 browser.pairing.status
+    G->>C: approved
+    C->>G: 使用 sender_id 进行 connect
     G->>G: 对比 paired_devices 验证
-    G->>C: 确认，已认证！<br/>颁发 session token
+    G->>C: 确认，已认证！
 
-    C->>G: WebSocket：chat.send<br/>带配对 token
+    C->>G: WebSocket：chat.send
     G->>C: 响应 + 事件
 ```
 
@@ -49,24 +51,37 @@ sequenceDiagram
 
 ### 步骤 1：请求码（客户端）
 
-```bash
-curl -X POST http://localhost:8080/v1/device/pair/request \
-  -H "Content-Type: application/json" \
-  -d '{
-    "client_id": "browser_myclient_1",
-    "device_name": "My Web App"
-  }'
+打开到 `ws://localhost:18790/ws` 的 WebSocket 连接，发送不带 `token` 的 `connect`：
+
+```json
+{
+  "type": "req",
+  "id": "1",
+  "method": "connect",
+  "params": {
+    "user_id": "web_user_1"
+  }
+}
 ```
 
 **响应：**
 
 ```json
 {
-  "code": "ABCD1234",
-  "expires_at": 1709865000,
-  "url": "http://localhost:8080/pair?code=ABCD1234"
+  "type": "res",
+  "id": "1",
+  "ok": true,
+  "payload": {
+    "protocol": 3,
+    "status": "pending_pairing",
+    "pairing_code": "ABCD1234",
+    "sender_id": "YOUR_SENDER_ID",
+    "server": { "name": "goclaw", "version": "..." }
+  }
 }
 ```
+
+请存储 `sender_id` 并妥善保密：审批通过后，客户端使用它进行认证。
 
 向用户展示码：
 
@@ -83,7 +98,7 @@ curl -X POST http://localhost:8080/v1/device/pair/request \
 管理员运行 CLI 命令或使用 dashboard 审批：
 
 ```bash
-goclaw device.pair.approve --code ABCD1234
+goclaw pairing approve ABCD1234
 ```
 
 或通过 WebSocket（仅限 admin）：
@@ -107,24 +122,41 @@ goclaw device.pair.approve --code ABCD1234
   "id": "100",
   "ok": true,
   "payload": {
-    "client_id": "browser_myclient_1",
-    "device_name": "My Web App",
-    "paired_at": 1709864400
+    "paired": {
+      "sender_id": "YOUR_SENDER_ID",
+      "channel": "browser",
+      "chat_id": "",
+      "paired_at": 1709864400000,
+      "paired_by": "operator"
+    }
   }
 }
 ```
 
 ### 步骤 3：连接（客户端）
 
-客户端使用码进行认证：
+等待期间，客户端在同一连接上轮询审批状态：
 
 ```json
 {
   "type": "req",
-  "id": "1",
+  "id": "2",
+  "method": "browser.pairing.status",
+  "params": {
+    "sender_id": "YOUR_SENDER_ID"
+  }
+}
+```
+
+payload 中的 `status` 为 `pending`、`approved` 或 `expired`。变为 `approved` 后，客户端使用其 `sender_id` 连接：
+
+```json
+{
+  "type": "req",
+  "id": "3",
   "method": "connect",
   "params": {
-    "pairing_code": "ABCD1234",
+    "sender_id": "YOUR_SENDER_ID",
     "user_id": "web_user_1"
   }
 }
@@ -135,22 +167,21 @@ goclaw device.pair.approve --code ABCD1234
 ```json
 {
   "type": "res",
-  "id": "1",
+  "id": "3",
   "ok": true,
   "payload": {
     "protocol": 3,
     "role": "operator",
-    "user_id": "web_user_1",
-    "session_token": "session_xyz..."
+    "user_id": "web_user_1"
   }
 }
 ```
 
-客户端存储 `session_token` 供后续连接使用。
+响应中还包含此处未列出的其他字段。
 
 ### 步骤 4：使用 Session（客户端）
 
-重连时使用存储的 token：
+重连时再次发送已存储的 `sender_id`：
 
 ```json
 {
@@ -158,7 +189,7 @@ goclaw device.pair.approve --code ABCD1234
   "id": "1",
   "method": "connect",
   "params": {
-    "session_token": "session_xyz...",
+    "sender_id": "YOUR_SENDER_ID",
     "user_id": "web_user_1"
   }
 }
@@ -170,7 +201,7 @@ goclaw device.pair.approve --code ABCD1234
 - **有效期**：码在 60 分钟后过期
 - **限制待处理数**：每个账号最多 3 个待处理请求（防止滥用）
 - **管理员审批**：只有 gateway 管理员可以审批码（需要 admin 角色）
-- **Session token**：审批后颁发；与设备和用户绑定
+- **设备身份**：审批通过后，客户端使用其 `sender_id` 进行认证
 - **防抖**：配对审批通知按发送者防抖（60 秒）
 
 ## 各 Channel 的 Pairing 行为差异
@@ -188,36 +219,19 @@ class PairingClient {
   constructor(gatewayUrl) {
     this.url = gatewayUrl;
     this.ws = null;
-    this.sessionToken = localStorage.getItem('goclaw_token');
-  }
-
-  async requestPairingCode() {
-    const res = await fetch(`${this.url}/v1/device/pair/request`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        client_id: 'browser_' + Date.now(),
-        device_name: navigator.userAgent
-      })
-    });
-    const data = await res.json();
-    return data.code;
+    this.senderId = localStorage.getItem('goclaw_sender_id') || '';
+    this.userId = 'web_user_1';
   }
 
   connect() {
     this.ws = new WebSocket(this.url.replace('http', 'ws') + '/ws');
-    this.ws.onopen = () => {
-      if (this.sessionToken) {
-        // 使用 token 恢复
-        this.send('connect', {
-          session_token: this.sessionToken,
-          user_id: 'user_' + Date.now()
-        });
-      } else {
-        console.log('No session token. Request pairing code first.');
-      }
-    };
+    this.ws.onopen = () => this.authenticate();
     this.ws.onmessage = (e) => this.handleMessage(JSON.parse(e.data));
+  }
+
+  authenticate() {
+    // sender_id 为空时会请求新的配对码
+    this.send('connect', { sender_id: this.senderId, user_id: this.userId });
   }
 
   send(method, params) {
@@ -230,10 +244,24 @@ class PairingClient {
   }
 
   handleMessage(frame) {
-    if (frame.type === 'res' && frame.payload?.session_token) {
-      localStorage.setItem('goclaw_token', frame.payload.session_token);
+    if (frame.type !== 'res' || !frame.ok) return;
+    const { status, pairing_code, sender_id } = frame.payload ?? {};
+
+    if (status === 'pending_pairing') {
+      this.senderId = sender_id;
+      localStorage.setItem('goclaw_sender_id', sender_id);
+      console.log(`Ask the owner to approve code ${pairing_code}`);
+      this.pollStatus();
+    } else if (status === 'pending') {
+      this.pollStatus();
+    } else if (status === 'approved') {
+      this.authenticate();
     }
-    // 处理响应...
+    // 处理其他响应...
+  }
+
+  pollStatus() {
+    setTimeout(() => this.send('browser.pairing.status', { sender_id: this.senderId }), 5000);
   }
 }
 ```
@@ -246,7 +274,7 @@ class PairingClient {
 | "Code not found" | 码从未存在或已使用。请求新码。 |
 | "Max pending exceeded" | 待处理请求过多。等待或让管理员撤销旧码。 |
 | "Unauthorized" | 管理员尚未审批该码。联系管理员确认。 |
-| Session token 无效 | Token 可能已过期或被撤销。请求新配对码。 |
+| 已存储的 `sender_id` 不再被接受 | 配对可能已过期或被撤销。`connect` 会返回新的配对码；请让所有者审批。 |
 
 ## 下一步
 

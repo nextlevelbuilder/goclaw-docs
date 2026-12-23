@@ -39,6 +39,7 @@ Kiểm soát ai có thể gửi tin nhắn qua DM hoặc cài đặt nhóm.
 
 | Chính sách | Hành vi | Use Case |
 |--------|----------|----------|
+| `pairing` | Yêu cầu phê duyệt cho mỗi nhóm mới (mặc định trên Telegram, Discord, Slack, Feishu/Lark và WhatsApp) | Truy cập an toàn, có kiểm soát |
 | `open` | Chấp nhận tất cả tin nhắn nhóm | Nhóm công khai |
 | `allowlist` | Chỉ chấp nhận nhóm trong danh sách trắng | Nhóm hạn chế |
 | `disabled` | Không nhận tin nhắn nhóm | Chỉ dùng DM |
@@ -80,11 +81,13 @@ Session key xác định cuộc trò chuyện và luồng duy nhất trên các 
 
 ### Media từ tin nhắn được reply
 
-GoClaw trích xuất file đính kèm media từ tin nhắn đang được reply trên tất cả các channel có hỗ trợ reply. Khi user reply vào tin nhắn chứa hình ảnh hoặc file, các file đó được tự động đưa vào context tin nhắn đến của agent — không cần thêm bước nào.
+Trên Telegram, Discord, Slack và Feishu/Lark, GoClaw trích xuất file đính kèm media từ tin nhắn đang được reply. Khi user reply vào tin nhắn chứa hình ảnh hoặc file, các file đó được tự động đưa vào context tin nhắn đến của agent — không cần thêm bước nào. WhatsApp chỉ đưa vào phần văn bản của tin nhắn được trích dẫn.
 
 ### Giới hạn kích thước Media gửi ra
 
-Trường config `media_max_bytes` áp đặt giới hạn kích thước upload media ra ngoài do agent gửi, theo từng channel. File vượt giới hạn sẽ bị bỏ qua và ghi log. Mỗi channel có giá trị mặc định riêng (ví dụ: 20 MB cho Telegram, 30 MB cho Feishu/Lark). Cấu hình theo từng channel nếu cần.
+Trên Telegram, GoClaw từ chối file gửi ra lớn hơn 50 MB với lỗi "outbound media too large". Khi dùng `api_server` tùy chỉnh, giới hạn là 200 MB, hoặc `media_max_mb` nếu giá trị đó cao hơn.
+
+Trường config `media_max_mb` là một giới hạn riêng cho việc tải media **đến**. Mặc định là 20 MB cho Telegram (200 MB khi dùng `api_server` tùy chỉnh) và 30 MB cho Feishu/Lark. Slack có giới hạn media đến cố định là 20 MB.
 
 ### Gửi nhiều file đính kèm (Batching)
 
@@ -146,7 +149,7 @@ GoClaw có thể làm cho phản hồi trên channel mang cảm giác trò chuy�
 |--------------|--------------|
 | `quick_ack` | Gửi một biên nhận ngắn trước một lần chạy dài không streaming, để người dùng biết bot đang làm việc. |
 | `intermediate_replies` | Gửi các cập nhật tiến độ ngắn trong khi agent đang chạy tool. Độc lập với `quick_ack`. |
-| `final_split` | Tách một phản hồi cuối dài thành một số ít tin nhắn cỡ đoạn văn. |
+| `final_split` | Gửi một phản hồi cuối dài theo cách mỗi đoạn văn là một tin nhắn, khi phản hồi có không quá `max_messages` đoạn. |
 
 **Các mode của `quick_ack`:**
 
@@ -161,7 +164,7 @@ Các trường của `quick_ack`: `enabled`, `mode`, `min_delay_ms` (mặc đị
 
 **Các mode của `intermediate_replies`** là `sidecar_generated` (mặc định) hoặc `off`. Các trường: `enabled`, `mode`, `provider`, `model`, `timeout_ms` (2500), `max_tokens` (mặc định 60), `max_chars` (mặc định 180). Sidecar chỉ nhận metadata có giới hạn (xem trước tin nhắn, locale, channel/peer, nhãn agent, giai đoạn tool hiện tại) — **không bao giờ** nhận lịch sử session, tham số/output của tool, memory, hay system prompt.
 
-**Các trường của `final_split`**: `enabled`, `min_chars` (mặc định 1200), `max_messages` (mặc định 3), `delay_ms` (mặc định 500). Việc tách rất thận trọng — các phản hồi chứa code fenced, bảng, danh sách, trích dẫn, khối kiểu JSON/XML, hay đoạn chỉ chứa URL sẽ giữ nguyên thành một tin nhắn, và media hoặc các lần gửi streaming không bao giờ bị tách.
+**Các trường của `final_split`**: `enabled`, `min_chars` (mặc định 1200), `max_messages` (mặc định 3), `delay_ms` (mặc định 500). Phản hồi có nhiều hơn `max_messages` đoạn văn sẽ không được tách mà gửi thành một tin nhắn. Việc tách rất thận trọng — các phản hồi chứa code fenced, bảng, danh sách, trích dẫn, khối kiểu JSON/XML, hay đoạn chỉ chứa URL sẽ giữ nguyên thành một tin nhắn, và media hoặc các lần gửi streaming không bao giờ bị tách.
 
 ### Thứ tự ghi đè
 
@@ -169,7 +172,7 @@ Các trường của `quick_ack`: `enabled`, `mode`, `min_delay_ms` (mặc đị
 
 1. **Workspace** — `gateway.chat_behavior` (nền tảng gốc).
 2. **Agent** — `agents.other_config.delivery_behavior` ghi đè nền tảng workspace.
-3. **Channel** — `channels.<type>.chat_behavior` (hoặc `chat_behavior` của một channel instance) có tiếng nói cuối cùng.
+3. **Channel** — `config.chat_behavior` của channel instance có tiếng nói cuối cùng.
 
 Mỗi cấp chỉ ghi đè những trường mà nó đặt, nên bạn có thể tinh chỉnh một núm điều khiển cho mỗi channel và kế thừa phần còn lại.
 
@@ -183,17 +186,17 @@ Human-like delivery được triển khai bởi các channel áp dụng interfac
 
 | Tính năng | Telegram | Bitrix24 | Discord | Larksuite | Zalo OA | Zalo Pers | WhatsApp |
 |---------|----------|----------|---------|--------|---------|-----------|----------|
-| **Transport** | Long polling | Webhook (OAuth) | Gateway events | WS/Webhook | Long polling | Internal proto | WS bridge |
+| **Transport** | Long polling | Webhook (OAuth) | Gateway events | WS/Webhook | Long polling | Internal proto | Trực tiếp (đa thiết bị) |
 | **Hỗ trợ DM** | Có | Có | Có | Có | Có | Có | Có |
 | **Hỗ trợ nhóm** | Có | Có | Có | Có | Không | Có | Có |
-| **Streaming** | Có (typing) | Có | Có (edit) | Có (card) | Không | Không | Không |
-| **Media** | Photos, voice, files | Files (20MB) | Files, embeds | Images, files (30MB) | Images (5MB) | -- | JSON |
+| **Streaming** | Có (edit) | Không | Không | Không | Không | Không | Không |
+| **Media** | Photos, voice, files | Files (20MB) | Files, embeds | Images, files (30MB) | Images | Images, files | Images, video, audio, docs (20MB) |
 | **Reply media** | Có | -- | Có | Có | -- | -- | -- |
-| **Định dạng phong phú** | HTML | Text | Markdown | Cards | Plain text | Plain text | Plain |
-| **Hỗ trợ thread** | Có | -- | -- | -- | -- | -- | -- |
+| **Định dạng phong phú** | HTML | Text | Markdown | Cards | Plain text | Plain text | WhatsApp native |
+| **Hỗ trợ thread** | Có | -- | Có | -- | -- | -- | -- |
 | **Reaction** | Có | Có | -- | Có | -- | -- | -- |
 | **Pairing** | Có | Có | Có | Có | Có | Có | Có |
-| **Giới hạn tin nhắn** | 4,096 | 4,000 | 2,000 | 4,000 | 2,000 | 2,000 | N/A |
+| **Giới hạn tin nhắn** | 4,096 | 4,000 | 2,000 | 4,000 | 2,000 | 2,000 | 4,096 |
 
 ## Chẩn Đoán Sức Khỏe Kênh
 
@@ -272,11 +275,10 @@ ch.HandleMessage(
 
 ### Khớp Allowlist
 
-Hỗ trợ sender ID ghép như `"123|username"`. Allowlist có thể chứa:
+Các mục trong allowlist là ID của nền tảng:
 
 - User ID: `"123456"`
-- Username: `"@alice"`
-- Ghép: `"123456|alice"`
+- Username: Không được hỗ trợ (`"@alice"` không khớp)
 - Wildcard: Không hỗ trợ
 
 ### Rate Limiting
@@ -288,7 +290,7 @@ Channel có thể áp dụng giới hạn tốc độ theo từng user. Cấu h�
 - [Telegram](/channel-telegram) — Hướng dẫn đầy đủ tích hợp Telegram
 - [Bitrix24](/channel-bitrix24) — Tích hợp imbot qua OAuth portal
 - [Discord](/channel-discord) — Thiết lập Discord bot
-- [Larksuite](/channel-feishu) — Tích hợp Larksuite với streaming card
+- [Larksuite](/channel-feishu) — Tích hợp Larksuite với message card
 - [WebSocket](/channel-websocket) — Agent API trực tiếp qua WS
 - [Browser Pairing](/channel-browser-pairing) — Luồng pairing bằng mã 8 ký tự
 

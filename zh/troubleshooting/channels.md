@@ -22,15 +22,15 @@ Telegram 使用**长轮询**——无需公开 webhook URL。
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| 启动时 `create telegram bot: ...` | Bot token 无效 | 通过 `@BotFather` 验证 `GOCLAW_TELEGRAM_TOKEN` |
+| 启动时 `create telegram bot: ...` | Bot token 无效 | 通过 `@BotFather` 验证实例的 `token` |
 | `start long polling: ...` | 网络问题或 token 被撤销 | 检查到 `api.telegram.org` 的连通性；如需要重新签发 token |
-| Bot 在群组中不响应 | 群组流式传输未启用 | 在 channel 配置中设置 `group_stream: true` |
+| Bot 在群组中不响应 | 群组未配对、未提及 bot，或隐私模式已开启 | 审批群组的配对码（`group_policy` 默认为 `pairing`）；@提及 bot（`require_mention` 默认为 true）；通过 `@BotFather` → `/setprivacy` 关闭隐私模式 |
 | 菜单命令未同步 | `setMyCommands` 速率限制 | 自动重试；几秒后重启 gateway |
 | 代理无法连接 | 代理 URL 无效 | 在 `proxy` 配置字段中使用 `http://user:pass@host:port` 格式 |
 | 表格显示混乱 | Telegram HTML 不支持表格 | 预期行为——GoClaw 在 `<pre>` 块中将表格渲染为 ASCII |
 | 推理气泡从不出现 | `reasoning_delivery` 未设置/为 `off`，或流式传输已关闭 | 设置 `reasoning_delivery: "always_bubbles"`，即使 `dm_stream`/`group_stream` 关闭也将推理显示为气泡消息 |
 
-**必填环境变量：** `GOCLAW_TELEGRAM_TOKEN`
+**必填凭证：** `token`，在 [channel 实例](/channel-instances)上设置。Channel token 环境变量不会启动 channel。
 
 ---
 
@@ -40,13 +40,13 @@ Discord 使用持久的 **gateway WebSocket** 连接。
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| 启动时 `create discord session: ...` | Bot token 无效 | 在 Discord 开发者门户验证 `GOCLAW_DISCORD_TOKEN` |
+| 启动时 `create discord session: ...` | Bot token 无效 | 在 Discord 开发者门户验证实例的 `token` |
 | `open discord session: ...` | 无法连接到 Discord gateway | 检查网络；查看 [status.discord.com](https://status.discord.com) |
 | Bot 未接收消息 | 缺少 Gateway Intents | 在 Discord 开发者门户 → Bot 中启用 **Message Content Intent** |
 | 消息被截断 | Discord 2000 字符限制 | GoClaw 自动分块；检查接近限制的大型代码块 |
 | 配对回复未发送 | DM 权限未授予 | Bot 必须与用户共享服务器并具有 DM 权限 |
 
-**必填环境变量：** `GOCLAW_DISCORD_TOKEN`
+**必填凭证：** `token`，在 [channel 实例](/channel-instances)上设置。
 
 **Intents 检查清单**（Discord 开发者门户 → Bot → Privileged Gateway Intents）：
 - [x] Message Content Intent
@@ -59,24 +59,26 @@ Feishu 支持两种模式：**WebSocket**（默认，无需公开 URL）和 **We
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| `feishu app_id and app_secret are required` | 缺少凭证 | 设置 `GOCLAW_LARK_APP_ID` 和 `GOCLAW_LARK_APP_SECRET` |
+| `feishu app_id and app_secret are required` | 缺少凭证 | 在实例的凭证中设置 `app_id` 和 `app_secret` |
 | `feishu bot probe failed`（仅警告）| Bot 信息获取失败；channel 仍然启动 | 检查 Feishu 控制台中的应用权限；非致命错误 |
 | `feishu websocket error`（自动重连）| WebSocket 连接断开 | 自动重连；持续错误说明防火墙阻断了 `*.larksuite.com` |
-| Webhook 签名验证失败 | token 或加密密钥错误 | 验证 `GOCLAW_LARK_VERIFICATION_TOKEN` 和 `GOCLAW_LARK_ENCRYPT_KEY` 与应用配置匹配 |
+| Webhook 签名验证失败 | token 或加密密钥错误 | 验证实例的 `verification_token` 和 `encrypt_key` 与应用配置匹配 |
 | Webhook 模式下事件未送达 | Feishu 无法访问你的服务器 | 确保有公开 HTTPS 端点；Feishu 需要 SSL |
-| `feishu send media failed` | 媒体 URL 不可公开访问 | 将媒体托管在公开 URL 上；Feishu 在投递时获取媒体 |
+| `feishu send media failed` | 文件缺失或无法读取，或上传被拒绝 | GoClaw 将本地文件上传到 Feishu，因此无需公开 URL；检查文件是否存在，以及应用是否具有 `im:resource` scope |
 
-**必填环境变量：**
+[Channel 实例](/channel-instances)上的**必填凭证**：
 
-```bash
-GOCLAW_LARK_APP_ID=cli_xxxx
-GOCLAW_LARK_APP_SECRET=your_secret
-# 仅 Webhook 模式：
-GOCLAW_LARK_ENCRYPT_KEY=your_encrypt_key
-GOCLAW_LARK_VERIFICATION_TOKEN=your_token
+```jsonc
+{
+  "app_id": "cli_xxxx",
+  "app_secret": "your_secret",
+  // 仅 Webhook 模式：
+  "encrypt_key": "your_encrypt_key",
+  "verification_token": "your_token"
+}
 ```
 
-在 channel 配置中设置 `connection_mode: "websocket"`（默认）或 `"webhook"`。
+在实例的 `config` 中设置 `connection_mode: "websocket"`（默认）或 `"webhook"`。
 
 ---
 
@@ -86,13 +88,13 @@ Zalo OA Bot **仅支持私信**（不支持群聊），每条消息文本限制 
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| `zalo token is required` | 缺少 OA token | 用你的 Zalo OA 访问 token 设置 `GOCLAW_ZALO_TOKEN` |
+| `zalo token is required` | 缺少 OA token | 在实例的凭证中将 `token` 设置为你的 Zalo OA 访问 token |
 | `zalo getMe failed` | Token 无效或过期 | 在 Zalo 开发者控制台刷新 token；OA token 定期过期 |
 | Bot 不响应 | DM policy 配置错误 | 检查 channel 配置中的 `dm_policy` |
 | 日志中出现 `zalo getUpdates error` | 轮询错误（不含 HTTP 408）| HTTP 408 正常（超时，无更新）；其他错误 5 秒后重试 |
 | 群组消息被忽略 | 平台限制 | Zalo OA 仅支持私信——这是设计行为 |
 
-**必填环境变量：** `GOCLAW_ZALO_TOKEN`
+**必填凭证：** `token`，在 [channel 实例](/channel-instances)上设置。
 
 ---
 
@@ -104,7 +106,7 @@ WhatsApp **直接连接**（原生多设备协议）。无需外部桥接服务�
 |---------|-------|----------|
 | 没有显示 QR 码 | 无法连接 WhatsApp 服务器 | 检查网络（端口 443、5222） |
 | 扫描 QR 但未认证 | 认证状态损坏 | 使用"重新认证"按钮或重启 channel |
-| `whatsapp bridge_url is required` | 旧配置仍在 | 删除配置中的 `bridge_url` —— 不再需要 |
+| `whatsapp: bridge_url is no longer supported` | 旧配置仍在 | 删除配置/凭证中的 `bridge_url` —— 不再需要 |
 | 发送时 `whatsapp not connected` | 未认证 | 先通过 UI 向导扫描 QR 码 |
 | 日志中出现 `logged out` | WhatsApp 撤销了会话 | 使用"重新认证"按钮扫描新 QR 码 |
 | 群组消息被忽略 | 策略或 @提及 限制 | 检查 `group_policy` 和 `require_mention` 设置 |

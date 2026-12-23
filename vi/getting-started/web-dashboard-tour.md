@@ -12,15 +12,16 @@ Web dashboard cung cấp giao diện point-and-click cho mọi thứ bạn có t
 
 ### Với Docker Compose
 
-Nếu bạn đã khởi động với self-service overlay, dashboard đang chạy sẵn:
+Image mặc định đã tích hợp sẵn dashboard, trên cùng port với gateway:
 
 ```bash
 docker compose -f docker-compose.yml \
-  -f docker-compose.postgres.yml \
-  -f docker-compose.selfservice.yml up -d --build
+  -f docker-compose.postgres.yml up -d
 ```
 
-Mở `http://localhost:3000` trên trình duyệt.
+Mở `http://localhost:18790` trên trình duyệt.
+
+Để phục vụ dashboard qua một nginx container riêng, thêm `-f docker-compose.selfservice.yml` và mở `http://localhost:3000` thay thế.
 
 ### Build từ source
 
@@ -55,31 +56,29 @@ Giao diện chat thử nghiệm — tương tác với bất kỳ agent nào tr�
 #### Agents
 
 Tạo, sửa, và xóa agent. Mỗi agent card hiển thị:
-- Tên và model
-- Provider và temperature
-- Quyền truy cập tool
-- Số session đang hoạt động
+- Tên và trạng thái
+- Provider và model
+- Tóm tắt chuyên môn
+- Prompt mode, badge evolving/static, và context window
 
 Nhấn vào agent để mở trang chi tiết với các tab:
-- **General** — Thông tin cơ bản của agent
-- **Config** — Model, temperature, system prompt, quyền tool; có mục **Model Fallback** (danh sách provider/model dự phòng theo thứ tự kéo-thả, kích hoạt khi model chính không khả dụng)
+- **Agent** — Danh tính, provider và model, cài đặt prompt, skill, và capabilities (subagent và tool policy)
 - **Files** — File ngữ cảnh (IDENTITY.md, USER.md, v.v.)
 - **Permissions** — Cấp hoặc từ chối quyền cho user cụ thể để chỉnh sửa loại config của agent (`file_writer`, `heartbeat`, `cron`, `context_files`), theo phạm vi DM, tất cả nhóm, hoặc nhóm cụ thể. Có nút "Check Access" để kiểm tra quyền hiệu lực của user trước khi lưu. Xem [Config Permissions System](/deploy-security).
-- **Shares** — Chia sẻ agent giữa các tenant
-- **Links** — Cấu hình agent nào có thể được phân công (quyền, giới hạn concurrency, quy tắc handoff)
-- **Skills** — Gán skill riêng cho agent
 - **Evolution** — Lịch sử tiến hóa của agent
 - **Hooks** — Quality-gate hook cho agent này
 - **Instances** — Các instance agent được định nghĩa trước (chỉ hiện với predefined agent)
 
+Hộp thoại **Advanced**, mở từ header của agent, chứa reasoning, sandbox, compaction, và mục **Model Fallback** (danh sách provider/model dự phòng theo thứ tự kéo-thả, kích hoạt khi model chính không khả dụng).
+
 #### Agent Teams
 
-Tạo agent team cho các tác vụ cộng tác. Danh sách team hỗ trợ chuyển đổi xem dạng card/list.
+Tạo agent team cho các tác vụ cộng tác. Danh sách team hỗ trợ chuyển đổi xem dạng card/list. Tab **Agent Links** trên cùng trang cấu hình những agent nào có thể delegate cho nhau.
 
 <!-- TODO: Screenshot — Team kanban board với task card -->
 
-Nhấn vào team để xem **kanban board** với quản lý task kéo-thả:
-- **Board** — Bảng task trực quan với cột cho mỗi trạng thái (pending, in_progress, in_review, completed, failed, cancelled, blocked, stale)
+Nhấn vào team để xem **kanban board**:
+- **Board** — Bảng task trực quan với cột cho mỗi trạng thái (pending, blocked, in_progress, completed, failed, cancelled)
 - **Members** — Gán agent vào team, xem thông tin thành viên kèm metadata và emoji agent; emoji của agent hiển thị trong board toolbar
 - **Tasks** — Danh sách task với bộ lọc, quy trình phê duyệt (approve/reject), và blocker escalation
 - **Workspace** — Workspace file dùng chung với lazy-load folder và kiểm soát độ sâu storage
@@ -128,13 +127,9 @@ Danh sách skills hỗ trợ **thao tác hàng loạt** qua thanh công cụ sel
 - **Grant to All Agents** — áp dụng các custom skill đã chọn cho mọi agent trong tenant (chỉ với custom skill)
 - **Delete** — xóa vĩnh viễn các custom skill đã chọn
 
-#### Custom Tools
-
-Tạo và quản lý custom tool với command template, biến môi trường, và deny pattern blocking.
-
 #### Builtin Tools
 
-Duyệt 50+ tool tích hợp sẵn của GoClaw. Bật/tắt từng tool và cấu hình settings (bao gồm Knowledge Graph, media provider chain, và web fetch extractor chain).
+Duyệt 34 tool tích hợp sẵn của GoClaw. Bật/tắt từng tool và cấu hình settings (bao gồm Knowledge Graph, media provider chain, và web fetch extractor chain).
 
 #### MCP Servers
 
@@ -146,7 +141,7 @@ Thêm server URL, xem các tool có sẵn, và kiểm tra kết nối.
 
 #### TTS (Text-to-Speech)
 
-Cấu hình dịch vụ Text-to-Speech. Các provider hỗ trợ: OpenAI, ElevenLabs, Edge, MiniMax.
+Cấu hình dịch vụ Text-to-Speech. Các provider hỗ trợ: OpenAI, ElevenLabs, Edge, MiniMax, Google Gemini.
 
 #### Cron Jobs
 
@@ -179,7 +174,7 @@ Knowledge Vault — lưu trữ và quản lý tài liệu có cấu trúc (ghi c
 - Danh sách tài liệu có phân trang (100 mục/trang, điều hướng Previous/Next với chỉ báo "Đang hiển thị X-Y trong tổng Z")
 - Dropdown lọc theo team bên cạnh bộ chọn agent để lọc tài liệu đa team
 - Knowledge graph tương tác hiển thị mối quan hệ tài liệu
-- Tool `vault_link` tự suy kiểu tài liệu từ đường dẫn file và hỗ trợ tham số `link_type` (`wikilink` hoặc `reference`)
+- Liên kết tài liệu đến từ wikilink trong văn bản và từ quá trình enrichment chạy nền; agent đọc vault bằng tool `vault_search` và `vault_read`
 
 #### Storage
 
@@ -315,8 +310,8 @@ Bật/tắt thông báo theo từng loại sự kiện:
 - `new_task` — task mới được thêm vào team
 
 Chế độ thông báo:
-- **Direct** — tất cả thành viên team nhận thông báo
-- **Leader** — chỉ lead agent nhận thông báo
+- **Direct** — cập nhật được gửi thẳng đến chat channel của user
+- **Leader** — cập nhật đi qua lead agent, agent này diễn đạt lại cho user
 
 ### Modal Chi tiết Task
 
@@ -339,7 +334,7 @@ Hành động ở footer:
 
 | Vấn đề | Giải pháp |
 |--------|-----------|
-| Dashboard không load | Kiểm tra self-service container đang chạy: `docker compose ps` |
+| Dashboard không load | Kiểm tra container `goclaw` đang chạy bằng `docker compose ps`, sau đó mở port 18790 (port 3000 chỉ khi dùng self-service overlay) |
 | Không kết nối được API | Xác minh `GOCLAW_GATEWAY_TOKEN` đặt đúng |
 | Thay đổi không phản ánh | Hard refresh trình duyệt (Ctrl+Shift+R) |
 

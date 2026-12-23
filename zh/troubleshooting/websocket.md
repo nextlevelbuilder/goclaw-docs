@@ -15,7 +15,7 @@ GoClaw 在 `/ws` 暴露单个 WebSocket 端点。客户端与 gateway 之间的�
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
 | `UNAUTHORIZED: first request must be 'connect'` | 首先发送了 `connect` 以外的方法 | 始终将 `{"type":"req","method":"connect","params":{...}}` 作为第一帧发送 |
-| 每个请求都返回 `UNAUTHORIZED` | Token 缺失或错误 | 检查 connect payload 中的 `Authorization` 头或 token 参数 |
+| 每个请求都返回 `UNAUTHORIZED` | Token 缺失或错误 | 检查 connect payload 中的 `token` 参数；WebSocket 连接不使用 `Authorization` 头 |
 | 浏览器配对卡住 | 等待管理员审批 | 审批完成前只允许 `browser.pairing.status`——轮询该方法 |
 | 连接立即被拒绝 | 来源不在白名单中 | 在配置中将前端来源添加到 `gateway.allowed_origins`（参见下方 CORS）|
 
@@ -37,7 +37,7 @@ GoClaw 在 `/ws` 暴露单个 WebSocket 端点。客户端与 gateway 之间的�
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| 从未收到 HTTP 101 | URL 错误或 gateway 未运行 | 端点为 `ws://host:8080/ws`（或带 TLS 的 `wss://`）；验证 gateway 是否运行 |
+| 从未收到 HTTP 101 | URL 错误或 gateway 未运行 | 端点为 `ws://host:18790/ws`（或带 TLS 的 `wss://`）；验证 gateway 是否运行 |
 | 服务器日志中的 `websocket upgrade failed` | 代理未转发 `Upgrade` 头 | 配置 nginx/caddy 传递 `Connection: Upgrade` 和 `Upgrade: websocket` |
 | 60 秒无活动后连接断开 | 读取截止时间超时 | Gateway 期望每 60 秒收到一次 pong 回复；在客户端实现 pong 处理 |
 | 服务器日志中的 `websocket read error` | 客户端异常关闭（标签关闭、网络断开）| 浏览器客户端的正常现象；使用指数退避实现重连逻辑 |
@@ -64,20 +64,20 @@ gateway: {
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
 | 发送中途连接断开 | 帧超过 512 KB | 将大型 payload 拆分为多个请求；避免内联发送二进制数据 |
-| WebSocket 文件上传失败 | 文件内容嵌入帧中 | 改用 HTTP 媒体上传端点（`/api/media/upload`）|
+| WebSocket 文件上传失败 | 文件内容嵌入帧中 | 改用 HTTP 媒体上传端点（`POST /v1/media/upload`）|
 
 **经验法则：** 将请求 payload 保持在 100 KB 以下。大型内容使用 HTTP 端点。
 
 ## 速率限制
 
-速率限制**默认禁用**。启用后（`gateway.rate_limit_rpm > 0`），gateway 对每个用户强制执行 token bucket 限制器，突发为 5。
+速率限制**默认启用**，为每分钟 20 个请求。Gateway 在 `chat.send` 上对每个用户强制执行 token bucket 限制器，突发为 5，并对 HTTP 聊天请求应用相同的限制。
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| 请求被静默丢弃（无响应）| 超过每用户速率限制 | 退避后重试；降低请求频率 |
+| `INVALID_REQUEST: rate limit exceeded — please wait` | 超过每用户速率限制 | 退避后重试；降低请求频率 |
 | 服务器日志中的 `security.rate_limited` | 客户端超过 `rate_limit_rpm` | 增大 `gateway.rate_limit_rpm` 或减少客户端请求量 |
 
-**Ping/pong 帧不计入**速率限制——只有 RPC 请求帧计入。
+**Ping/pong 帧不计入**速率限制。
 
 配置速率限制：
 
@@ -88,7 +88,7 @@ gateway: {
 }
 ```
 
-设置为 `0` 或省略则禁用（默认）。
+在首次启动前设置为 `0` 可禁用。如果省略，则使用默认值 20。首次启动后，数据库中保存的值会覆盖该文件，因此请在仪表盘的 **Config** 页面更改限制，然后重启 gateway。
 
 ## Ping / Pong
 
@@ -121,7 +121,7 @@ Gateway 每 **30 秒**发送一次 WebSocket ping。每次收到 pong 回复时�
 
 | 问题 | 原因 | 解决方案 |
 |---------|-------|----------|
-| `FORBIDDEN: session does not belong to user` | 非管理员用户尝试读取或写入他人会话 | 使用属于已认证用户的会话 ID；管理员绕过此检查 |
+| `UNAUTHORIZED: permission denied: session` | 非管理员用户尝试读取或写入他人会话 | 使用属于已认证用户的会话 ID；管理员绕过此检查。不存在的会话返回 `NOT_FOUND` |
 | 升级后突然出现所有权错误 | 升级到 v2.66+ 时使用了共享会话 ID | 每个用户必须使用自己的会话 ID；管理员 token 绕过所有权检查 |
 
 这是一个安全修复（Session IDOR）。如果你的集成在用户之间共享会话 ID，每个用户必须使用自己的 token 和会话进行认证。

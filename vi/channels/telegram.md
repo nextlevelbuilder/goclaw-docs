@@ -15,53 +15,54 @@ Tích hợp Telegram bot qua long polling (Bot API). Hỗ trợ DM, nhóm, forum
 
 **Bật Telegram:**
 
+Tạo một channel instance trong dashboard (**Channels → Add Channel**), bằng `goclaw channels add`, hoặc bằng `POST /v1/channels/instances` (xem [Channel Instances](/channel-instances)):
+
 ```json
 {
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "token": "YOUR_BOT_TOKEN",
-      "dm_policy": "pairing",
-      "group_policy": "open",
-      "allow_from": ["alice", "bob"]
-    }
+  "name": "my-telegram-bot",
+  "channel_type": "telegram",
+  "agent_id": "YOUR_AGENT_UUID",
+  "enabled": true,
+  "credentials": { "token": "YOUR_BOT_TOKEN" },
+  "config": {
+    "dm_policy": "pairing",
+    "group_policy": "pairing",
+    "allow_from": ["123456789", "987654321"]
   }
 }
 ```
 
+Các khối channel trong `config.json` và biến môi trường chứa token của channel không khởi động channel nào.
+
 ## Cấu hình
 
-Tất cả config key nằm trong `channels.telegram`:
+`token` nằm trong `credentials` của instance; các key còn lại nằm trong `config`. `enabled` là trường của chính instance:
 
 | Key | Kiểu | Mặc định | Mô tả |
 |-----|------|---------|-------------|
-| `enabled` | bool | false | Bật/tắt channel |
+| `enabled` | bool | true | Bật/tắt channel |
 | `token` | string | bắt buộc | Bot API token từ BotFather |
 | `proxy` | string | -- | HTTP proxy (ví dụ: `http://proxy:8080`) |
-| `allow_from` | list | -- | Allowlist user ID hoặc username |
+| `allow_from` | list | -- | Allowlist user ID dạng số (username không khớp) |
 | `dm_policy` | string | `"pairing"` | `pairing`, `allowlist`, `open`, `disabled` |
-| `group_policy` | string | `"open"` | `open`, `allowlist`, `disabled` |
+| `group_policy` | string | `"pairing"` | `pairing`, `open`, `allowlist`, `disabled` |
 | `require_mention` | bool | true | Yêu cầu mention @bot trong group |
 | `mention_mode` | string | `"strict"` | `strict` = chỉ phản hồi khi @mention; `yield` = phản hồi trừ khi bot khác được @mention (group nhiều bot) |
-| `history_limit` | int | 50 | Tin nhắn chờ tối đa mỗi nhóm (0=tắt) |
-| `dm_stream` | bool | false | Bật streaming cho DM (chỉnh sửa placeholder) |
+| `history_limit` | int | 200 | Tin nhắn chờ tối đa mỗi nhóm (0 = mặc định, số âm = tắt). Form trong dashboard điền sẵn 50. |
+| `dm_stream` | bool | false | Bật streaming cho DM (gửi tin nhắn khi có chunk đầu tiên, sau đó chỉnh sửa tin nhắn đó) |
 | `group_stream` | bool | false | Bật streaming cho nhóm (tin nhắn mới) |
 | `draft_transport` | bool | false | Dùng `sendMessageDraft` cho DM streaming (stealth preview, không thông báo mỗi lần edit) |
 | `reasoning_delivery` | string | -- | Cách reasoning được hiển thị: `off`, `streaming_only`, `always_bubbles`. Xem [Reasoning Delivery](#reasoning-delivery). |
 | `reasoning_stream` | bool | true | **Legacy.** Hiển thị reasoning token dưới dạng tin nhắn riêng trước câu trả lời. Chỉ dùng khi `reasoning_delivery` chưa được đặt. |
 | `block_reply` | bool | -- | Ghi đè cài đặt `block_reply` của gateway cho channel này (nil = kế thừa) |
 | `chat_behavior` | object | -- | Ghi đè [human-like delivery](/channels-overview#human-like-delivery) của gateway cho channel này (nil = kế thừa) |
-| `reaction_level` | string | `"off"` | `off`, `minimal` (chỉ ⏳), `full` (⏳💬🛠️✅❌🔄) |
-| `media_max_bytes` | int | 20MB | Kích thước file media tối đa |
+| `reaction_level` | string | `"off"` | `off`, `minimal` (chỉ done/error), `full` (tất cả trạng thái). Xem [Reaction](#reaction). |
+| `media_max_mb` | int | 20 | Kích thước tối đa của file nhận vào, tính bằng MB (mặc định 200 khi dùng `api_server` tùy chỉnh) |
 | `link_preview` | bool | true | Hiển thị xem trước URL |
 | `force_ipv4` | bool | false | Bắt buộc dùng IPv4 cho tất cả kết nối Telegram API |
 | `api_server` | string | -- | URL server Telegram Bot API tuỳ chỉnh (ví dụ: `http://localhost:8081`) |
-| `stt_proxy_url` | string | -- | URL dịch vụ STT (để chuyển giọng nói thành văn bản) |
-| `stt_api_key` | string | -- | Bearer token cho STT proxy |
-| `stt_timeout_seconds` | int | 30 | Timeout cho request STT |
-| `voice_agent_id` | string | -- | Định tuyến voice message đến agent cụ thể |
 
-**Giới hạn upload media**: Trường `media_max_bytes` áp đặt hard limit cho outbound media upload do agent gửi (mặc định 20 MB). File vượt giới hạn bị skip và ghi log. Không ảnh hưởng đến inbound media từ user.
+**Giới hạn tải media**: Trường `media_max_mb` giới hạn các file mà GoClaw tải về từ user (mặc định 20 MB). Khi file vượt giới hạn, bot trả lời rằng file quá lớn và bỏ qua file đó. File do agent gửi có giới hạn riêng — xem [Xử lý Media](#xử-lý-media).
 
 ## Cấu hình nhóm
 
@@ -69,26 +70,21 @@ Ghi đè cài đặt theo từng nhóm (và theo topic) dùng object `groups`.
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "token": "...",
-      "groups": {
-        "-100123456789": {
-          "group_policy": "allowlist",
-          "allow_from": ["@alice", "@bob"],
-          "require_mention": false,
-          "topics": {
-            "42": {
-              "require_mention": true,
-              "tools": ["web_search", "file_read"],
-              "system_prompt": "You are a research assistant."
-            }
-          }
-        },
-        "*": {
-          "system_prompt": "Global system prompt for all groups."
+  "groups": {
+    "-100123456789": {
+      "group_policy": "allowlist",
+      "allow_from": ["123456789", "987654321"],
+      "require_mention": false,
+      "topics": {
+        "42": {
+          "require_mention": true,
+          "tools": ["web_search", "read_file"],
+          "system_prompt": "You are a research assistant."
         }
       }
+    },
+    "*": {
+      "system_prompt": "Global system prompt for all groups."
     }
   }
 }
@@ -109,7 +105,7 @@ Các config key cho nhóm:
 
 ### Mention Gating
 
-Trong group, bot chỉ phản hồi tin nhắn có mention nó (mặc định `require_mention: true`). Khi không được mention, tin nhắn được lưu vào pending history buffer (mặc định 50 tin nhắn) và được đưa vào context khi bot được mention. Reply vào tin nhắn của bot được tính là mention.
+Trong group, bot chỉ phản hồi tin nhắn có mention nó (mặc định `require_mention: true`). Khi không được mention, tin nhắn được lưu vào pending history buffer (mặc định 200 tin nhắn) và được đưa vào context khi bot được mention. Reply vào tin nhắn của bot được tính là mention.
 
 #### Mention Mode
 
@@ -126,12 +122,8 @@ Trong group, bot chỉ phản hồi tin nhắn có mention nó (mặc định `r
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "mention_mode": "yield",
-      "require_mention": false
-    }
-  }
+  "mention_mode": "yield",
+  "require_mention": false
 }
 ```
 
@@ -142,7 +134,7 @@ flowchart TD
     MODE -->|yield| OTHER{"Bot/user khác<br/>được @mention?"}
     OTHER -->|Có| YIELD["Nhường — im lặng"]
     OTHER -->|Không| PROCESS
-    MENTION -->|Không| BUFFER["Thêm vào pending history<br/>(tối đa 50 tin nhắn)"]
+    MENTION -->|Không| BUFFER["Thêm vào pending history<br/>(tối đa 200 tin nhắn)"]
     MENTION -->|Có| PROCESS["Xử lý ngay<br/>Kèm history làm context"]
     BUFFER --> NEXT["Mention tiếp theo:<br/>history được đưa vào"]
 ```
@@ -209,26 +201,26 @@ Bảng được render dạng ASCII trong tag `<pre>`. Ký tự CJK được tí
 
 ### Speech-to-Text (STT)
 
-Voice và audio message có thể được chuyển thành văn bản:
+Voice và audio message được chuyển thành văn bản khi có STT provider. Đặt API key của ElevenLabs (`tts.elevenlabs.api_key` hoặc `GOCLAW_TTS_ELEVENLABS_API_KEY`), hoặc trỏ GoClaw đến một STT proxy trong `config.json`:
 
 ```json
 {
   "channels": {
     "telegram": {
       "stt_proxy_url": "https://stt.example.com",
-      "stt_api_key": "sk-...",
-      "stt_timeout_seconds": 30,
-      "voice_agent_id": "voice_assistant"
+      "stt_api_key": "sk-..."
     }
   }
 }
 ```
 
+Các key proxy là thiết lập cũ, chỉ được đọc từ `config.json` khi khởi động. Chúng không có tác dụng trong `config` của channel instance.
+
 Khi user gửi voice message:
 1. File được tải xuống từ Telegram
-2. Gửi đến STT proxy dạng multipart (file + tenant_id)
-3. Transcript được thêm vào đầu tin nhắn: `[audio: filename] Transcript: text`
-4. Định tuyến đến `voice_agent_id` nếu được cấu hình, ngược lại đến agent mặc định
+2. Gửi đến STT provider (giới hạn 10 giây)
+3. Transcript được thêm vào tin nhắn dưới dạng tag `<media:voice>` hoặc `<media:audio>`, theo sau là `<transcript>text</transcript>`
+4. Định tuyến đến agent được gắn với channel instance
 
 Transcription chạy qua chuỗi STT thống nhất của GoClaw, thử các provider theo thứ tự — `elevenlabs`, rồi `proxy`. (Đây là tên provider hiện tại; các bản phát hành cũ gọi chúng là `elevenlabs_scribe` và `proxy_stt`.) Telegram giữ nguyên MIME type gốc của voice khi chuyển audio vào chuỗi, và phần ghi đè bridge STT-proxy legacy được định khóa theo platform type `telegram`.
 
@@ -236,8 +228,8 @@ Transcription chạy qua chuỗi STT thống nhất của GoClaw, thử các pro
 
 Bật cập nhật phản hồi trực tiếp:
 
-- **DM** (`dm_stream`): Edit placeholder "Thinking..." khi từng chunk đến. Mặc định dùng `sendMessage+editMessageText`; đặt `draft_transport: true` để dùng `sendMessageDraft` (stealth preview, không thông báo mỗi lần edit, nhưng có thể gây lỗi "reply to deleted message" trên một số client).
-- **Group** (`group_stream`): Gửi placeholder, edit với phản hồi đầy đủ
+- **DM** (`dm_stream`): Gửi tin nhắn khi có chunk đầu tiên, sau đó edit tin nhắn đó khi các chunk tiếp theo đến. Mặc định dùng `sendMessage+editMessageText`; đặt `draft_transport: true` để dùng `sendMessageDraft` (stealth preview, không thông báo mỗi lần edit, nhưng có thể gây lỗi "reply to deleted message" trên một số client).
+- **Group** (`group_stream`): Gửi tin nhắn mới khi có chunk đầu tiên, sau đó edit tin nhắn đó khi các chunk tiếp theo đến
 
 Mặc định tắt.
 
@@ -261,7 +253,7 @@ Reasoning bubble chỉ liên quan đến việc gửi — chúng không được
 
 **Gom album gửi ra ngoài.** Khi agent gửi nhiều file cùng lúc — qua dạng `attachments: [{path, caption?}, ...]` của tool `send_file` — Telegram gom media tương thích gửi ra thành các đoạn album `sendMediaGroup` gồm **2–10** mục. Ảnh và video có thể chung một đoạn; document chỉ gom với document và audio chỉ gom với audio. Audio voice-mode, đoạn đơn lẻ, ảnh quá khổ bị chuyển sang gửi dưới dạng document, và các chuỗi không tương thích khác sẽ thoái lui mượt mà về gửi từng file theo thứ tự. Thứ tự file, MIME type, tên file, và caption đều được giữ nguyên.
 
-**Giới hạn upload ra ngoài.** Media gửi ra được kiểm tra với ngưỡng upload trước khi gửi — file vượt giới hạn bị từ chối với lỗi rõ ràng "outbound media too large" thay vì hỏng giữa chừng. Ngưỡng là 50 MB trên Bot API chính thức và 200 MB khi cấu hình một Bot API server cục bộ (`api_server`) (hoặc cao hơn nếu `media_max_bytes` được nâng trên mức đó).
+**Giới hạn upload ra ngoài.** Media gửi ra được kiểm tra với ngưỡng upload trước khi gửi — file vượt giới hạn bị từ chối với lỗi rõ ràng "outbound media too large" thay vì hỏng giữa chừng. Ngưỡng là 50 MB trên Bot API chính thức và 200 MB khi cấu hình một Bot API server cục bộ (`api_server`) (hoặc cao hơn nếu `media_max_mb` được nâng trên mức đó).
 
 **Giữ nguyên đường dẫn archive.** File đến giữ nguyên phần mở rộng gốc khi được lưu (ví dụ một file upload `codex.zip` vẫn là `.zip` thay vì bị đổi thành tên chung), nên các skill và công cụ xử lý tài liệu có thể nhận diện và giải nén archive đúng cách ở phía sau.
 
@@ -330,14 +322,9 @@ Mỗi Telegram instance duy trì HTTP transport riêng biệt — không share c
 
 ```json
 {
-  "channels": {
-    "telegram": {
-      "token": "...",
-      "force_ipv4": true,
-      "proxy": "http://proxy.example.com:8080",
-      "api_server": "http://localhost:8081"
-    }
-  }
+  "force_ipv4": true,
+  "proxy": "http://proxy.example.com:8080",
+  "api_server": "http://localhost:8081"
 }
 ```
 
@@ -356,8 +343,8 @@ Không cần cấu hình. Kiểm tra log với `telegram: migrating group chat` 
 | Vấn đề | Giải pháp |
 |-------|----------|
 | Bot không phản hồi trong group | Đảm bảo đã tắt privacy mode qua @BotFather (`/setprivacy` → Disable). Kiểm tra `require_mention=true` (mặc định) — mention bot hoặc reply vào tin nhắn của nó. Với group nhiều bot, thử `mention_mode: "yield"`. |
-| Tải media thất bại | Xác minh bot đã Disable privacy mode trong @BotFather (`/setprivacy` → Disable). Kiểm tra giới hạn `media_max_bytes`. |
-| Thiếu transcript STT | Xác minh URL proxy STT và API key. Kiểm tra log về timeout. |
+| Tải media thất bại | Xác minh bot đã Disable privacy mode trong @BotFather (`/setprivacy` → Disable). Kiểm tra giới hạn `media_max_mb`. |
+| Thiếu transcript STT | Xác minh key ElevenLabs, hoặc URL và API key của STT proxy. Kiểm tra log về timeout (10 giây). |
 | Streaming không hoạt động | Bật `dm_stream` hoặc `group_stream`. Đảm bảo provider hỗ trợ streaming. |
 | Định tuyến topic thất bại | Kiểm tra topic ID trong config key (integer thread ID). Generic topic (ID=1) bị loại bỏ trong Telegram API. |
 

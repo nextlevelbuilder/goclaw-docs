@@ -14,20 +14,22 @@ sequenceDiagram
     participant G as Gateway
     participant O as Owner (CLI/Dashboard)
 
-    C->>G: Yêu cầu mã pairing
-    G->>C: Tạo mã: ABCD1234<br/>(có hiệu lực 60 phút)
-    G->>O: Thông báo: Yêu cầu pairing mới<br/>từ client_id
+    C->>G: connect (không có token)
+    G->>C: pending_pairing: mã ABCD1234<br/>và sender_id (có hiệu lực 60 phút)
+    G->>O: Yêu cầu xuất hiện trong<br/>danh sách pairing đang chờ
 
     Note over C: User hiển thị mã cho owner
 
     O->>G: Phê duyệt mã: device.pair.approve<br/>code=ABCD1234
     G->>G: Thêm vào paired_devices<br/>Đánh dấu request đã xử lý
 
-    C->>G: Kết nối với mã: ABCD1234
+    C->>G: Poll browser.pairing.status
+    G->>C: approved
+    C->>G: connect với sender_id
     G->>G: Xác minh với paired_devices
-    G->>C: OK, đã xác thực!<br/>Cấp session token
+    G->>C: OK, đã xác thực!
 
-    C->>G: WebSocket: chat.send<br/>với pairing token
+    C->>G: WebSocket: chat.send
     G->>C: Response + events
 ```
 
@@ -49,24 +51,37 @@ sequenceDiagram
 
 ### Bước 1: Yêu cầu Mã (Client)
 
-```bash
-curl -X POST http://localhost:8080/v1/device/pair/request \
-  -H "Content-Type: application/json" \
-  -d '{
-    "client_id": "browser_myclient_1",
-    "device_name": "My Web App"
-  }'
+Mở WebSocket tới `ws://localhost:18790/ws` và gửi `connect` không kèm `token`:
+
+```json
+{
+  "type": "req",
+  "id": "1",
+  "method": "connect",
+  "params": {
+    "user_id": "web_user_1"
+  }
+}
 ```
 
 **Response:**
 
 ```json
 {
-  "code": "ABCD1234",
-  "expires_at": 1709865000,
-  "url": "http://localhost:8080/pair?code=ABCD1234"
+  "type": "res",
+  "id": "1",
+  "ok": true,
+  "payload": {
+    "protocol": 3,
+    "status": "pending_pairing",
+    "pairing_code": "ABCD1234",
+    "sender_id": "YOUR_SENDER_ID",
+    "server": { "name": "goclaw", "version": "..." }
+  }
 }
 ```
+
+Lưu `sender_id` và giữ kín: sau khi được phê duyệt, client dùng nó để xác thực.
 
 Hiển thị mã cho user:
 
@@ -83,7 +98,7 @@ It expires in 60 minutes.
 Owner chạy lệnh CLI hoặc dùng dashboard để phê duyệt:
 
 ```bash
-goclaw device.pair.approve --code ABCD1234
+goclaw pairing approve ABCD1234
 ```
 
 Hoặc qua WebSocket (chỉ admin):
@@ -107,24 +122,41 @@ Hoặc qua WebSocket (chỉ admin):
   "id": "100",
   "ok": true,
   "payload": {
-    "client_id": "browser_myclient_1",
-    "device_name": "My Web App",
-    "paired_at": 1709864400
+    "paired": {
+      "sender_id": "YOUR_SENDER_ID",
+      "channel": "browser",
+      "chat_id": "",
+      "paired_at": 1709864400000,
+      "paired_by": "operator"
+    }
   }
 }
 ```
 
 ### Bước 3: Kết nối (Client)
 
-Client dùng mã để xác thực:
+Trong khi chờ, client poll trạng thái phê duyệt trên cùng kết nối:
 
 ```json
 {
   "type": "req",
-  "id": "1",
+  "id": "2",
+  "method": "browser.pairing.status",
+  "params": {
+    "sender_id": "YOUR_SENDER_ID"
+  }
+}
+```
+
+Trường `status` trong payload là `pending`, `approved` hoặc `expired`. Khi trạng thái là `approved`, client kết nối bằng `sender_id` của mình:
+
+```json
+{
+  "type": "req",
+  "id": "3",
   "method": "connect",
   "params": {
-    "pairing_code": "ABCD1234",
+    "sender_id": "YOUR_SENDER_ID",
     "user_id": "web_user_1"
   }
 }
@@ -135,22 +167,21 @@ Client dùng mã để xác thực:
 ```json
 {
   "type": "res",
-  "id": "1",
+  "id": "3",
   "ok": true,
   "payload": {
     "protocol": 3,
     "role": "operator",
-    "user_id": "web_user_1",
-    "session_token": "session_xyz..."
+    "user_id": "web_user_1"
   }
 }
 ```
 
-Client lưu `session_token` cho các kết nối sau.
+Response còn có nhiều trường khác ngoài những trường hiển thị ở đây.
 
 ### Bước 4: Dùng Session (Client)
 
-Khi kết nối lại, dùng token đã lưu:
+Khi kết nối lại, gửi lại `sender_id` đã lưu:
 
 ```json
 {
@@ -158,7 +189,7 @@ Khi kết nối lại, dùng token đã lưu:
   "id": "1",
   "method": "connect",
   "params": {
-    "session_token": "session_xyz...",
+    "sender_id": "YOUR_SENDER_ID",
     "user_id": "web_user_1"
   }
 }
@@ -170,7 +201,7 @@ Khi kết nối lại, dùng token đã lưu:
 - **Có hạn**: Mã hết hạn sau 60 phút
 - **Giới hạn chờ**: Tối đa 3 request chờ mỗi tài khoản (ngăn spam)
 - **Phê duyệt từ owner**: Chỉ owner gateway mới có thể phê duyệt mã (yêu cầu quyền admin)
-- **Session token**: Được cấp sau khi phê duyệt; gắn với thiết bị và user
+- **Định danh thiết bị**: Sau khi được phê duyệt, client xác thực bằng `sender_id` của mình
 - **Debouncing**: Thông báo phê duyệt pairing được debounce theo người gửi (60 giây)
 - **Xác thực từ chối mặc định**: Khi xác thực thất bại, mặc định là từ chối — không có trạng thái phê duyệt một phần hay mơ hồ
 - **Giới hạn tốc độ**: Yêu cầu mã pairing được giới hạn theo người gửi để ngăn bruteforce
@@ -191,36 +222,19 @@ class PairingClient {
   constructor(gatewayUrl) {
     this.url = gatewayUrl;
     this.ws = null;
-    this.sessionToken = localStorage.getItem('goclaw_token');
-  }
-
-  async requestPairingCode() {
-    const res = await fetch(`${this.url}/v1/device/pair/request`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        client_id: 'browser_' + Date.now(),
-        device_name: navigator.userAgent
-      })
-    });
-    const data = await res.json();
-    return data.code;
+    this.senderId = localStorage.getItem('goclaw_sender_id') || '';
+    this.userId = 'web_user_1';
   }
 
   connect() {
     this.ws = new WebSocket(this.url.replace('http', 'ws') + '/ws');
-    this.ws.onopen = () => {
-      if (this.sessionToken) {
-        // Tiếp tục với token
-        this.send('connect', {
-          session_token: this.sessionToken,
-          user_id: 'user_' + Date.now()
-        });
-      } else {
-        console.log('No session token. Request pairing code first.');
-      }
-    };
+    this.ws.onopen = () => this.authenticate();
     this.ws.onmessage = (e) => this.handleMessage(JSON.parse(e.data));
+  }
+
+  authenticate() {
+    // sender_id rỗng sẽ yêu cầu mã pairing mới
+    this.send('connect', { sender_id: this.senderId, user_id: this.userId });
   }
 
   send(method, params) {
@@ -233,10 +247,24 @@ class PairingClient {
   }
 
   handleMessage(frame) {
-    if (frame.type === 'res' && frame.payload?.session_token) {
-      localStorage.setItem('goclaw_token', frame.payload.session_token);
+    if (frame.type !== 'res' || !frame.ok) return;
+    const { status, pairing_code, sender_id } = frame.payload ?? {};
+
+    if (status === 'pending_pairing') {
+      this.senderId = sender_id;
+      localStorage.setItem('goclaw_sender_id', sender_id);
+      console.log(`Ask the owner to approve code ${pairing_code}`);
+      this.pollStatus();
+    } else if (status === 'pending') {
+      this.pollStatus();
+    } else if (status === 'approved') {
+      this.authenticate();
     }
-    // Xử lý response...
+    // Xử lý các response khác...
+  }
+
+  pollStatus() {
+    setTimeout(() => this.send('browser.pairing.status', { sender_id: this.senderId }), 5000);
   }
 }
 ```
@@ -249,7 +277,7 @@ class PairingClient {
 | "Code not found" | Mã chưa bao giờ tồn tại hoặc đã được dùng. Yêu cầu mã mới. |
 | "Max pending exceeded" | Quá nhiều request chờ. Chờ hoặc nhờ owner thu hồi mã cũ. |
 | "Unauthorized" | Owner chưa phê duyệt mã. Kiểm tra với owner. |
-| Session token không hợp lệ | Token có thể đã hết hạn hoặc bị thu hồi. Yêu cầu mã pairing mới. |
+| `sender_id` đã lưu không còn được chấp nhận | Pairing có thể đã hết hạn hoặc bị thu hồi. `connect` trả về mã pairing mới; nhờ owner phê duyệt mã đó. |
 
 ## Tiếp theo
 
