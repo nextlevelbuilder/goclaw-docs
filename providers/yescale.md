@@ -10,15 +10,15 @@ YesScale is a cloud AI platform providing access to a wide range of language mod
 
 ## Provider Type
 
+YesScale has no `config.json` block. Add it from the dashboard (**Settings → Providers**), which pre-fills the API base, or with `POST /v1/providers`:
+
 ```json
 {
-  "providers": {
-    "yescale": {
-      "provider_type": "yescale",
-      "api_key": "your-yescale-api-key",
-      "api_base": "https://api.yescale.io/v1"
-    }
-  }
+  "name": "yescale",
+  "provider_type": "yescale",
+  "api_key": "your-yescale-api-key",
+  "api_base": "https://api.yescale.one/v1",
+  "enabled": true
 }
 ```
 

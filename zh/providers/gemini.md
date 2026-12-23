@@ -11,7 +11,7 @@ GoClaw 通过 Google Gemini 的 OpenAI 兼容 API（`https://generativelanguage.
 ## 前提条件
 
 - 从 [aistudio.google.com](https://aistudio.google.com) 获取 Google AI Studio API key
-- 或启用了 Vertex AI 的 Google Cloud 项目（将 Vertex 端点设为 `api_base`）
+- 或启用了 Vertex AI 的 Google Cloud 项目（使用单独的 [Vertex AI](/provider-vertex) provider）
 
 ## config.json 配置
 
@@ -19,8 +19,7 @@ GoClaw 通过 Google Gemini 的 OpenAI 兼容 API（`https://generativelanguage.
 {
   "providers": {
     "gemini": {
-      "api_key": "AIza...",
-      "api_base": "https://generativelanguage.googleapis.com/v1beta/openai/"
+      "api_key": "AIza..."
     }
   }
 }
@@ -28,7 +27,7 @@ GoClaw 通过 Google Gemini 的 OpenAI 兼容 API（`https://generativelanguage.
 
 ## 控制台配置
 
-在控制台进入 **Settings → Providers → Gemini**，输入 API key 和 base URL。两者均使用 AES-256-GCM 加密存储。
+在控制台进入 **Settings → Providers → Gemini**，输入 API key 和 base URL。API key 使用 AES-256-GCM 加密存储。
 
 ## 支持的模型
 
@@ -60,17 +59,15 @@ Gemini 2.5+ 在工具调用中返回 `thought_signature`。GoClaw 将其存储�
 
 ## 思考 / 推理
 
-Gemini 2.5 模型支持扩展思考。在 agent 选项中设置 `thinking_level`：
+Gemini 2.5 模型支持扩展思考。在控制台中或通过 `PUT /v1/agents/{id}` 为 agent 设置 `thinking_level`：
 
 ```json
 {
-  "options": {
-    "thinking_level": "medium"
-  }
+  "thinking_level": "high"
 }
 ```
 
-GoClaw 将其映射到请求中的 `reasoning_effort`。思考 token 用量追踪至 `Usage.ThinkingTokens`。
+GoClaw 将其映射到请求中的 `reasoning_effort`：`minimal`、`low` 和 `high` 原样传递，`medium` 以 `high` 发送。其他级别（`auto`、`none`、`xhigh`）不发送任何内容，因此 Gemini 使用自己的默认值。思考 token 用量追踪至 `Usage.ThinkingTokens`。
 
 ## 常见问题
 

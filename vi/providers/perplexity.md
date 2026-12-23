@@ -10,15 +10,10 @@ Các model Perplexity kết hợp LLM với tìm kiếm web trực tiếp, rất
 
 ## Cài đặt
 
-Thêm Perplexity API key vào `config.json`:
+Chọn provider trong `config.json`:
 
 ```json
 {
-  "providers": {
-    "perplexity": {
-      "api_key": "$PERPLEXITY_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "perplexity",
@@ -31,8 +26,10 @@ Thêm Perplexity API key vào `config.json`:
 Lưu key trong `.env.local`:
 
 ```bash
-PERPLEXITY_API_KEY=pplx-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_PERPLEXITY_API_KEY=pplx-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
+
+GoClaw đọc biến này khi khởi động; tham chiếu `$VAR` bên trong `config.json` không được mở rộng.
 
 API base mặc định là `https://api.perplexity.ai`. GoClaw định tuyến request đến `/chat/completions` như thường.
 
@@ -53,11 +50,6 @@ Các model `sonar` của Perplexity tự động tìm kiếm web trước khi tr
 
 ```json
 {
-  "providers": {
-    "perplexity": {
-      "api_key": "$PERPLEXITY_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "perplexity",
@@ -70,12 +62,10 @@ Các model `sonar` của Perplexity tự động tìm kiếm web trước khi tr
 
 **Dùng Perplexity chỉ cho một agent cụ thể, các agent khác dùng provider khác:**
 
+Đặt cả `GOCLAW_ANTHROPIC_API_KEY` và `GOCLAW_PERPLEXITY_API_KEY` trong `.env.local`, sau đó:
+
 ```json
 {
-  "providers": {
-    "anthropic": { "api_key": "$ANTHROPIC_API_KEY" },
-    "perplexity": { "api_key": "$PERPLEXITY_API_KEY" }
-  },
   "agents": {
     "defaults": {
       "provider": "anthropic",
@@ -95,7 +85,7 @@ Các model `sonar` của Perplexity tự động tìm kiếm web trước khi tr
 
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |---|---|---|
-| `401 Unauthorized` | API key không hợp lệ | Xác minh `PERPLEXITY_API_KEY` trong `.env.local` |
+| `401 Unauthorized` | API key không hợp lệ | Xác minh `GOCLAW_PERPLEXITY_API_KEY` trong `.env.local` |
 | Kết quả tìm kiếm cũ | Đang dùng model không phải sonar | Chuyển sang biến thể `sonar` để có tìm kiếm web trực tiếp |
 | Latency cao | Tìm kiếm thêm round-trip | Đây là hành vi bình thường; `sonar` nhanh hơn `sonar-pro` |
 | Tool call không được hỗ trợ | Sonar models của Perplexity không hỗ trợ function calling | Dùng Perplexity cho tác vụ research; xử lý tool call bằng provider khác |

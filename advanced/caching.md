@@ -4,15 +4,16 @@
 
 ## Overview
 
-GoClaw uses a generic caching layer to reduce repeated database queries. Three cache instances are created at startup:
+GoClaw uses a generic caching layer to reduce repeated database queries. Two cache instances are created at startup:
 
 | Cache instance | Key prefix | What it stores |
 |----------------|------------|----------------|
 | `ctx:agent` | Agent-level context files | `SOUL.md`, `IDENTITY.md`, etc. per agent |
 | `ctx:user` | User-level context files | Per-user context files keyed by `agentID:userID` |
-| `grp:writers` | Group file writer lists | Writer permission lists keyed by `agentID:groupID` |
 
-All three instances share the same TTL: **5 minutes**.
+Both instances share the same TTL: **5 minutes**.
+
+Group file writer permissions are cached separately, inside the permission store: in memory only, for 60 seconds.
 
 Two backends are available:
 

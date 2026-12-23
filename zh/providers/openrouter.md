@@ -6,7 +6,7 @@
 
 ## 概述
 
-OpenRouter 是一个 LLM 聚合器，提供统一的 OpenAI 兼容端点。GoClaw 对 OpenRouter 使用相同的 `OpenAIProvider` 实现，但有一个重要区别：模型 ID 必须包含 provider 前缀（如 `anthropic/claude-sonnet-4-5-20250929`）。若传入不带前缀的模型名称，GoClaw 会自动回退到配置的默认模型。
+OpenRouter 是一个 LLM 聚合器，提供统一的 OpenAI 兼容端点。GoClaw 对 OpenRouter 使用相同的 `OpenAIProvider` 实现，但有一个重要区别：模型 ID 必须包含 provider 前缀（如 `anthropic/claude-sonnet-4-5-20250929`）。若向 `config.json` 中的 provider 传入不带前缀的模型名称，GoClaw 会自动回退到该 provider 的默认模型。
 
 ## 前提条件
 
@@ -25,7 +25,7 @@ OpenRouter 是一个 LLM 聚合器，提供统一的 OpenAI 兼容端点。GoCla
 }
 ```
 
-默认 base URL 为 `https://openrouter.ai/api/v1`，除非使用代理，否则无需设置 `api_base`。
+此 provider 始终使用 `https://openrouter.ai/api/v1`；在此配置块中设置 `api_base` 不会改变它。如需通过代理，请在控制台中添加 OpenRouter provider 并在那里设置其 API base。
 
 ## 控制台配置
 
@@ -48,14 +48,14 @@ OpenRouter 要求模型 ID 格式为 `provider/model-name`。示例：
 
 ## resolveModel 行为
 
-GoClaw 的 `resolveModel()` 逻辑专门针对 OpenRouter：
+GoClaw 的 `resolveModel()` 逻辑适用于在 `config.json` 中配置的 OpenRouter provider：
 
 - 若模型字符串包含 `/` → 直接使用
-- 若模型字符串不含 `/` → 回退到 provider 配置的默认模型
+- 若模型字符串不含 `/` → 回退到 provider 的默认模型 `anthropic/claude-sonnet-4-5-20250929`
 
-这可防止发送裸模型名称（如 `claude-sonnet-4-5`）而被 OpenRouter 拒绝。
+这可防止发送裸模型名称（如 `claude-sonnet-4-5`）而被 OpenRouter 拒绝。从控制台添加的 provider 没有可回退的默认模型，因此请始终为使用它们的 agent 指定完整的 `provider/model-name` ID。
 
-在 agent 配置中为 OpenRouter 设置默认模型：
+为 agent 设置模型：
 
 ```json
 {
@@ -73,7 +73,7 @@ GoClaw 自动在每个 OpenRouter API 请求中发送标识 header：
 | `HTTP-Referer` | `https://goclaw.sh` | OpenRouter 排名的站点标识 |
 | `X-Title` | `GoClaw` | OpenRouter analytics 中显示的应用名称 |
 
-这些 header 同时适用于通过 config 文件和控制台注册的 OpenRouter provider。无需配置——自动应用。
+这些 header 同时适用于通过 config 文件和控制台注册的 OpenRouter provider。无需配置。在控制台中创建或编辑的 provider 会在下次 gateway 重启后开始发送这些 header。
 
 ## 支持的功能
 
@@ -93,7 +93,7 @@ OpenRouter 将大多数功能透传给底层模型 provider，可用性取决于
 |---|---|---|
 | `HTTP 401` | API key 无效 | 检查 key 是否以 `sk-or-` 开头 |
 | 找不到模型 | 缺少 provider 前缀 | 使用 `provider/model-name` 格式 |
-| 无前缀模型回退到默认 | `resolveModel()` 行为 | OpenRouter 的模型 ID 始终包含 `/` |
+| 无前缀模型回退到默认或失败 | `resolveModel()` 行为 | OpenRouter 的模型 ID 始终包含 `/` |
 | `HTTP 402` | 额度不足 | 为 OpenRouter 账户充值 |
 | 功能不支持 | 底层模型限制 | 在 openrouter.ai/models 查看模型能力 |
 

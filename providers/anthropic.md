@@ -76,19 +76,17 @@ When thinking is enabled:
 - `max_tokens` is automatically raised to `budget + 8192` if the current value is too low
 - Thinking blocks are preserved and passed back in tool use loops
 
-Example agent config enabling thinking:
+To enable thinking, set the top-level `thinking_level` field on the agent, in the dashboard or with `PUT /v1/agents/{id}`:
 
 ```json
 {
-  "options": {
-    "thinking_level": "medium"
-  }
+  "thinking_level": "medium"
 }
 ```
 
 ## Prompt Caching
 
-Prompt caching is always active. GoClaw sets `cache_control: ephemeral` on the system prompt and the last user turn (corrected in v3 — previously set on every content block, which could conflict with the Anthropic API's 4-checkpoint limit). The `Usage` response includes `cache_creation_input_tokens` and `cache_read_input_tokens` so you can monitor cache hit rates in tracing.
+Prompt caching is always active. GoClaw sets `cache_control: ephemeral` on the stable part of the system prompt (everything above the cache boundary) and on the last tool definition. Conversation messages carry no cache breakpoint. The `Usage` response includes `cache_creation_input_tokens` and `cache_read_input_tokens` so you can monitor cache hit rates in tracing.
 
 > **v3 correction:** The prompt caching implementation was fixed to correctly target cacheable positions. Agents with long system prompts will see improved cache hit rates after upgrading.
 
@@ -110,7 +108,7 @@ Anthropic uses a different tool schema format than OpenAI. GoClaw translates aut
 | `HTTP 401` | Invalid API key | Check key starts with `sk-ant-` |
 | `HTTP 400` with thinking | temperature set alongside thinking | GoClaw removes temperature automatically; don't hard-code it in raw requests |
 | `HTTP 400` mentioning temperature on a 4.6+ model | Claude Opus/Sonnet 4.6+ / Opus 4.7+ reject sampling params | GoClaw omits `temperature`/`top_p`/`top_k` automatically; don't hard-code sampling params |
-| `HTTP 529` | Anthropic overloaded | Retry logic handles this; wait and retry |
+| `HTTP 529` | Anthropic overloaded | GoClaw does not retry this status. Wait and try again, or set up [model fallback](/model-steering) on the agent |
 | Thinking blocks not appearing | Model doesn't support thinking | Use claude-sonnet-4-5 or claude-opus-4-5 |
 | High token costs | Cache not hitting | Ensure system prompt is stable across requests |
 

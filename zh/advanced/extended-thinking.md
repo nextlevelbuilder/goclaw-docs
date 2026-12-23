@@ -14,7 +14,7 @@ GoClaw 通过单一的 `thinking_level` 设置支持四个 provider 系列的扩
 
 ## 配置
 
-在 agent 配置中设置 `thinking_level`：
+在 dashboard 中或通过 `PUT /v1/agents/{id}` 设置 agent 的顶层字段 `thinking_level`（它不是 `config.json` 的键）：
 
 | 级别 | 行为 |
 |-------|----------|
@@ -38,7 +38,7 @@ flowchart TD
     CHECK -->|是| MAP{"Provider 类型？"}
 
     MAP -->|Anthropic| ANTH["budget_tokens: 10,000\nHeader: anthropic-beta\n去除 temperature"]
-    MAP -->|兼容 OpenAI| OAI["reasoning_effort: medium"]
+    MAP -->|兼容 OpenAI| OAI["reasoning_effort: medium\n（GPT-5、o 系列）"]
     MAP -->|DashScope| DASH["enable_thinking: true\nbudget: 16,384\n⚠ 有工具时不支持流式"]
 
     ANTH --> SEND["发送给 LLM"]
@@ -65,13 +65,15 @@ flowchart TD
 
 ### 兼容 OpenAI（OpenAI、Groq、DeepSeek 等）
 
-将 `thinking_level` 直接映射到 `reasoning_effort`：
+对于 GPT-5 和 o 系列模型，GoClaw 将 `thinking_level` 直接映射到 `reasoning_effort`：
 
 - `low` → `reasoning_effort: "low"`
 - `medium` → `reasoning_effort: "medium"`
 - `high` → `reasoning_effort: "high"`
 
-推理内容在流式传输期间通过 `reasoning_content` 到达，不需要在轮次间特殊传递。
+对于 Gemini 模型，`low` 和 `high` 原样传递，`medium` 则以 `high` 发送。对于其他兼容 OpenAI 的模型（DeepSeek、Groq、Mistral、xAI 等），GoClaw 不发送 `reasoning_effort`，因此 `low`、`medium` 和 `high` 的行为相同。对于 `deepseek-reasoner` 和 Kimi 模型，除 `off` 以外的任何级别都会保留模型的推理内容；设为 `off` 时，GoClaw 会将其丢弃。
+
+推理内容在流式传输期间通过 `reasoning_content` 到达。对于 GPT-5、o 系列、DeepSeek 和 Kimi 模型，GoClaw 会在后续请求的 assistant 消息中以 `reasoning_content` 回传已捕获的推理内容。
 
 > **Kimi Coding（`kimi_coding`）：** Kimi 是兼容 OpenAI 的，但对 `kimi-k2-turbo-preview` **默认开启服务端思维**。因此，在历史中回放的 assistant 工具调用消息**必须携带** `reasoning_content` 字段——当未捕获到任何内容时 GoClaw 会自动发出空字符串，否则上游会返回 `HTTP 400`。详见 [Kimi Coding](/provider-kimi) 页面。
 
@@ -116,7 +118,7 @@ flowchart TD
 | DashScope | 有工具时不流式（回退到非流式） | 同上 |
 | Codex | 追踪 `OutputTokensDetails.ReasoningTokens` | 标准内容 |
 
-思维 token 按 `字符数 / 4` 估算用于上下文窗口追踪。
+对于 Anthropic，思维 token 按 `字符数 / 4` 估算。兼容 OpenAI 的 provider 和 Codex provider 使用 API 返回的推理 token 数。
 
 > **渠道投递与 provider 流式传输是相互独立的。** provider 是否流式输出推理是一个决定；聊天渠道（如 Telegram）是否向最终用户展示该推理是另一个决定。Telegram 为此暴露了 `reasoning_delivery` 设置——其各模式参见渠道文档。
 
@@ -136,7 +138,7 @@ flowchart TD
 
 **Anthropic**：思维块包含必须在后续轮次中完整回传的加密 `signature` 字段。GoClaw 在流式传输期间累积原始内容块（包括 `thinking` 类型块）并在下一轮次重新发送。删除或修改这些块会导致 API 拒绝请求或产生降级响应。
 
-**兼容 OpenAI**：推理内容视为元数据。每个轮次的推理是独立的 — 不需要回传。
+**兼容 OpenAI**：对于 GPT-5、o 系列、DeepSeek 和 Kimi 模型，GoClaw 在历史中的 assistant 消息上以 `reasoning_content` 回传已捕获的推理内容。其他模型不回传，因为许多服务端会拒绝这个额外字段。
 
 ---
 
@@ -157,11 +159,10 @@ flowchart TD
 
 ```json
 {
-  "agent": {
-    "key": "analyst",
-    "provider": "claude-opus-4-5",
-    "thinking_level": "medium"
-  }
+  "agent_key": "analyst",
+  "provider": "anthropic",
+  "model": "claude-opus-4-5",
+  "thinking_level": "medium"
 }
 ```
 
@@ -171,11 +172,10 @@ flowchart TD
 
 ```json
 {
-  "agent": {
-    "key": "researcher",
-    "provider": "claude-opus-4-5",
-    "thinking_level": "high"
-  }
+  "agent_key": "researcher",
+  "provider": "anthropic",
+  "model": "claude-opus-4-5",
+  "thinking_level": "high"
 }
 ```
 
@@ -185,11 +185,10 @@ flowchart TD
 
 ```json
 {
-  "agent": {
-    "key": "quick-reviewer",
-    "provider": "o4-mini",
-    "thinking_level": "low"
-  }
+  "agent_key": "quick-reviewer",
+  "provider": "openai",
+  "model": "o4-mini",
+  "thinking_level": "low"
 }
 ```
 
@@ -205,7 +204,7 @@ flowchart TD
 | DashScope agent 有工具时很慢 | 有工具时流式传输始终禁用 | 预期行为 — DashScope provider 限制；如延迟重要则减少工具数量 |
 | 上下文使用率高 | 思维 token 填满窗口 | 使用 `low` 或 `medium` 级别；在日志中监控上下文百分比 |
 | 看不到思维输出 | 思维默认是内部的 | 推理 chunk 单独流式传输；检查客户端 WebSocket 事件 |
-| 思维无效 | Provider 不支持思维 | 检查 provider 类型 — 仅支持 Anthropic、兼容 OpenAI 和 DashScope |
+| 思维无效 | Provider 或模型不支持思维 | 检查 provider 类型 — 仅支持 Anthropic、兼容 OpenAI、DashScope 和 Codex，且兼容 OpenAI 的 provider 仅对 GPT-5、o 系列和 Gemini 模型发送 effort 级别 |
 
 ---
 

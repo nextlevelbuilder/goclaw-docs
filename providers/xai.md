@@ -8,15 +8,10 @@ xAI's Grok models are available through an OpenAI-compatible endpoint at `https:
 
 ## Setup
 
-Add your xAI API key to `config.json`:
+Select the provider in `config.json`:
 
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "xai",
@@ -29,10 +24,10 @@ Add your xAI API key to `config.json`:
 Store your key in `.env.local` (never in `config.json` directly):
 
 ```bash
-XAI_API_KEY=xai-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_XAI_API_KEY=xai-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-GoClaw resolves `$XAI_API_KEY` from your environment at startup.
+GoClaw reads this variable at startup; `$VAR` references inside `config.json` are not expanded.
 
 ## Models
 
@@ -52,11 +47,6 @@ Set the default in `agents.defaults.model`, or pass `model` per-request via the 
 
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "xai",
@@ -69,14 +59,15 @@ Set the default in `agents.defaults.model`, or pass `model` per-request via the 
 
 **Custom API base (if you proxy xAI traffic):**
 
+The `xai` block in `config.json` always uses the built-in endpoint. To go through a proxy, add a provider from the dashboard or with `POST /v1/providers`, then use its name as the agent's `provider`:
+
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY",
-      "api_base": "https://your-proxy.example.com/xai/v1"
-    }
-  }
+  "name": "xai-proxy",
+  "provider_type": "xai",
+  "api_key": "xai-...",
+  "api_base": "https://your-proxy.example.com/xai/v1",
+  "enabled": true
 }
 ```
 
@@ -84,7 +75,7 @@ Set the default in `agents.defaults.model`, or pass `model` per-request via the 
 
 | Problem | Cause | Fix |
 |---|---|---|
-| `401 Unauthorized` | Wrong or missing API key | Check `XAI_API_KEY` in `.env.local` |
+| `401 Unauthorized` | Wrong or missing API key | Check `GOCLAW_XAI_API_KEY` in `.env.local` |
 | `404 Not Found` | Wrong model name | Check [xAI model list](https://docs.x.ai/docs/models) |
 | Model returns no content | Context too large | Reduce `max_tokens` or shorten history |
 

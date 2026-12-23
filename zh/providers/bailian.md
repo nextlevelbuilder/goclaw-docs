@@ -14,15 +14,10 @@
 
 ## 配置
 
-将你的百炼 API key 添加到 `config.json` 的 `bailian` provider 块中：
+在 `config.json` 中选择该 provider：
 
 ```json
 {
-  "providers": {
-    "bailian": {
-      "api_key": "$GOCLAW_BAILIAN_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "bailian",
@@ -35,10 +30,10 @@
 将 key 存放在 `.env.local`：
 
 ```bash
-GOCLAW_BAILIAN_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_BAILIAN_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-`api_base` 字段为可选——默认为 `https://coding-intl.dashscope.aliyuncs.com/v1`。你也可以从 dashboard（**Settings → Providers**）添加百炼；key 在存储时使用 AES-256-GCM 加密。
+`providers.bailian` 块中的 `api_base` 字段为可选——默认为 `https://coding-intl.dashscope.aliyuncs.com/v1`。你也可以从 dashboard（**Settings → Providers**）添加百炼；key 在存储时使用 AES-256-GCM 加密。
 
 ## 模型
 
@@ -65,7 +60,7 @@ GOCLAW_BAILIAN_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 |---|---|---|
 | 端点 | `https://coding-intl.dashscope.aliyuncs.com/v1` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` |
 | 默认模型 | `qwen3.5-plus` | `qwen3-max` |
-| 模型列表 | 硬编码目录（无 `/v1/models`） | 实时列出 |
+| 模型列表 | 硬编码目录（无 `/v1/models`） | 硬编码目录 |
 | 思考注入 | 无（纯 OpenAI 兼容） | `enable_thinking` + `thinking_budget` |
 
 如果你想要 DashScope 风格的扩展思考，请改用 [DashScope](/provider-dashscope) provider。

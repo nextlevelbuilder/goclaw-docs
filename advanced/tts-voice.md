@@ -29,12 +29,7 @@ The `auto` field controls when TTS fires:
 | `inbound` | Only when the user sent a voice/audio message |
 | `tagged` | Only when the reply contains `[[tts]]` |
 
-The `mode` field narrows which reply types qualify:
-
-| Value | Behavior |
-|-------|----------|
-| `final` | Only final replies (default) |
-| `all` | All replies including tool results |
+The `mode` field accepts `final` (default) and `all`, but it currently has no effect. With either value, every message sent to the channel that passes the `auto` check is voiced.
 
 Text shorter than 10 characters or containing a `MEDIA:` path is always skipped. Text over `max_length` (default 1500) is truncated with `...`.
 
@@ -140,7 +135,7 @@ pip install edge-tts
 }
 ```
 
-The `enabled` field must be `true` to activate the Edge provider — it has no API key to detect automatically.
+The Edge provider needs no API key, and you don't need the `enabled` field to use it.
 
 Browse available voices:
 
@@ -346,14 +341,14 @@ Keys outside this allow-list are rejected at write time. The adapter runs per-at
 }
 ```
 
-When the primary provider fails, GoClaw automatically tries the other registered providers.
+When the primary provider fails, GoClaw automatically tries the other registered providers. This applies to the `config.json` setup above, and to the `tts` tool when the call names no provider. If you save a TTS provider in the dashboard, automatic voice replies use only that provider: when it fails, the reply is sent without audio.
 
 ### Tenant Synthesis Timeout
 
-The synthesis deadline is controlled by the `tts.timeout_ms` key in `system_configs` (tenant admin → Config → Audio → TTS). Default is **120000 ms (120 s)**. Set a higher value for slower providers or long-form audio; the gateway enforces a per-request context deadline equal to this value.
+The synthesis deadline is controlled by the `tts.timeout_ms` key in `system_configs` (tenant admin → Config → Audio → TTS). Set a higher value for slower providers or long-form audio. When the key is unset, each provider uses its own default: **30000 ms (30 s)** for OpenAI, ElevenLabs, Edge, and MiniMax, and **120000 ms (120 s)** for Gemini. In that case, `POST /v1/tts/synthesize` also caps the whole request at **120000 ms (120 s)**.
 
 ```
-tts.timeout_ms = 120000   # default; increase for slow providers
+tts.timeout_ms = 120000   # increase for slow providers
 ```
 
 ---
@@ -389,7 +384,7 @@ A cache miss triggers an immediate fetch from the provider. Returns `500` if the
 
 ### `POST /v1/voices/refresh`
 
-Invalidates the voice cache for the current tenant so the next `GET /v1/voices` request fetches a fresh list. Returns `202 Accepted`.
+Invalidates the voice cache for the current tenant, fetches a fresh list from the provider right away, and returns that list with `200 OK`.
 
 ---
 
@@ -527,7 +522,7 @@ Configure via **Config → Audio → STT** in the web UI (stored in `builtin_too
 
 ## STT Builtin Tool
 
-The `stt` builtin tool (seeded by migration 050) enables agents to transcribe voice/audio input using ElevenLabs Scribe or a compatible proxy — see [Tools Overview](/tools-overview) for how to enable and configure it.
+The `stt` entry in the built-in tools list (seeded by migration 050) only holds settings. Agents cannot call it as a tool: transcription happens in the channel, before the agent runs. See [Tools Overview](/tools-overview) for the tools that agents can call.
 
 ---
 
@@ -535,11 +530,10 @@ The `stt` builtin tool (seeded by migration 050) enables agents to transcribe vo
 
 | Issue | Cause | Fix |
 |-------|-------|-----|
-| `tts provider not found: edge` | `enabled` not set | Add `"enabled": true` to `edge` section |
+| `tts provider not found: <name>` | Provider has no API key, so it is not registered | Add `api_key` to that provider's section |
 | `edge-tts failed` | CLI not installed | `pip install edge-tts` |
 | `all tts providers failed` | All providers errored | Check API keys; inspect gateway logs |
 | No voice in Telegram | `auto` is `off` | Set `auto: "inbound"` or `"always"` |
-| Voice fires on tool results | `mode` is `all` | Set `mode: "final"` |
 | MiniMax returns empty audio | Missing `group_id` | Add `group_id` from MiniMax console |
 | Text cut off with `...` | Over `max_length` | Increase `max_length` in config |
 | Gemini 422 `ErrInvalidVoice` | Voice not in 30 prebuilt set | Use a valid voice ID from the table above |

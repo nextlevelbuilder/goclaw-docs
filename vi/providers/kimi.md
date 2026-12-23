@@ -34,7 +34,7 @@ Sau đó trỏ một agent tới nó:
 }
 ```
 
-> Dùng **tên** bạn đặt cho provider khi tạo (ví dụ `kimi`) làm giá trị `provider` của agent. `provider_type` (`kimi_coding`) là loại bất biến được chọn từ dropdown.
+> Dùng **tên** bạn đặt cho provider khi tạo (ví dụ `kimi`) làm giá trị `provider` của agent. `provider_type` (`kimi_coding`) là loại bạn đã chọn từ dropdown.
 
 ## Models
 

@@ -49,26 +49,22 @@ Codex provider 支持 Responses API 提供的模型：
 | 模型 | 备注 |
 |---|---|
 | `gpt-5.5` | **默认**；最新的 ChatGPT 订阅模型 |
-| `gpt-5.3-codex` | 备选；针对 agentic 编程任务优化 |
-| `o3` | 强推理模型 |
-| `o4-mini` | 更快的推理，成本更低 |
-| `gpt-4o` | 通用多模态 |
+| `gpt-5.4`、`gpt-5.4-mini` | 上一代；`mini` 是较小的变体 |
+| `gpt-5.3-codex`、`gpt-5.3-codex-spark` | 针对 agentic 编程任务优化 |
+| `gpt-5.2`、`gpt-5.2-codex` | 更早一代 |
+| `gpt-5.1`、`gpt-5.1-codex`、`gpt-5.1-codex-max`、`gpt-5.1-codex-mini` | 更早一代 |
 
-在 agent 配置的 `model` 字段或每次请求中传入模型名称。
+在 agent 配置的 `model` 字段或每次请求中传入模型名称。GoClaw 会原样转发任何其他模型名称，由上游 API 决定是否接受。
 
 ## 思考 / 推理
 
-对于推理模型（如 `o3`、`o4-mini`），设置 `thinking_level` 控制推理力度：
+在控制台中或通过 `PUT /v1/agents/{id}` 为 agent 设置 `thinking_level`，以控制推理力度。它不是 `config.json` 的键：
 
 ```json
 {
-  "agents": {
-    "defaults": {
-      "provider": "openai-codex",
-      "model": "o3",
-      "thinking_level": "medium"
-    }
-  }
+  "provider": "openai-codex",
+  "model": "gpt-5.5",
+  "thinking_level": "medium"
 }
 ```
 
@@ -113,19 +109,13 @@ Responses API 可能在连接仍然有效的 SSE 流内报告暂时性或类似�
 }
 ```
 
-**使用 o3 进行推理：**
+**为单个 agent 使用高推理力度**（`PUT /v1/agents/{id}` 的请求体）：
 
 ```json
 {
-  "agents": {
-    "list": {
-      "reasoning-agent": {
-        "provider": "openai-codex",
-        "model": "o3",
-        "thinking_level": "high"
-      }
-    }
-  }
+  "provider": "openai-codex",
+  "model": "gpt-5.3-codex",
+  "thinking_level": "high"
 }
 ```
 
@@ -167,15 +157,13 @@ Responses API 可能在连接仍然有效的 SSE 流内报告暂时性或类似�
 
 ### Agent 级覆盖
 
-单个 agent 可通过 `other_config` 中的 `chatgpt_oauth_routing` 覆盖池行为：
+单个 agent 可通过 agent 的顶层字段 `chatgpt_oauth_routing` 覆盖池行为：
 
 ```json
 {
-  "other_config": {
-    "chatgpt_oauth_routing": {
-      "override_mode": "custom",
-      "strategy": "priority_order"
-    }
+  "chatgpt_oauth_routing": {
+    "override_mode": "custom",
+    "strategy": "priority_order"
   }
 }
 ```

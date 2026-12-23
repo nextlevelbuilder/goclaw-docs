@@ -64,7 +64,7 @@ GoClaw 支持两级 reasoning 配置：provider 级别的默认值（对所有 a
 ```json
 {
   "name": "openai",
-  "provider_type": "openai",
+  "provider_type": "openai_compat",
   "settings": {
     "reasoning_defaults": {
       "effort": "high",
@@ -78,15 +78,13 @@ GoClaw 支持两级 reasoning 配置：provider 级别的默认值（对所有 a
 
 ### Agent 级别覆盖
 
-Agent 可以通过 `other_config` 中的 `reasoning.override_mode` 覆盖或继承 provider 默认值：
+Agent 可以通过顶层字段 `reasoning_config` 中的 `override_mode` 覆盖或继承 provider 默认值（控制台或 `PUT /v1/agents/{id}`）：
 
 ```json
 {
   "provider": "openai",
-  "other_config": {
-    "reasoning": {
-      "override_mode": "inherit"
-    }
+  "reasoning_config": {
+    "override_mode": "inherit"
   }
 }
 ```
@@ -94,12 +92,10 @@ Agent 可以通过 `other_config` 中的 `reasoning.override_mode` 覆盖或继�
 ```json
 {
   "provider": "openai",
-  "other_config": {
-    "reasoning": {
-      "override_mode": "custom",
-      "effort": "medium",
-      "fallback": "off"
-    }
+  "reasoning_config": {
+    "override_mode": "custom",
+    "effort": "medium",
+    "fallback": "off"
   }
 }
 ```
@@ -109,7 +105,7 @@ Agent 可以通过 `other_config` 中的 `reasoning.override_mode` 覆盖或继�
 | `inherit` | 使用 provider 的 `reasoning_defaults` |
 | `custom` | 使用 agent 自己的 reasoning 策略 |
 
-没有 `override_mode` 的 agent 行为与 `custom` 相同（向后兼容）。
+完全没有 reasoning 设置的 agent 行为与 `inherit` 相同。设置了 `reasoning_config` 但没有 `override_mode`，或仅设置了 `thinking_level` 的 agent，行为与 `custom` 相同（向后兼容）。
 
 ### Effort 级别与 fallback 策略
 
@@ -142,17 +138,15 @@ Agent 可以通过 `other_config` 中的 `reasoning.override_mode` 覆盖或继�
 
 ### 旧版 `thinking_level`（向后兼容）
 
-旧版 `options.thinking_level` 仍可作为 reasoning API 的简写使用：
+agent 的顶层字段 `thinking_level` 仍可作为 reasoning API 的简写使用：
 
 ```json
 {
-  "options": {
-    "thinking_level": "high"
-  }
+  "thinking_level": "high"
 }
 ```
 
-这是一个兼容 shim — GoClaw 内部将其映射到 `reasoning_effort`。新配置建议改用 `reasoning.override_mode` 配合 `effort`。推理 token 用量从 `completion_tokens_details.reasoning_tokens` 追踪至 `Usage.ThinkingTokens`。
+这是一个兼容 shim — GoClaw 内部将其映射到 `reasoning_effort`。新配置建议改用 `reasoning_config`，并设置 `override_mode` 和 `effort`。推理 token 用量从 `completion_tokens_details.reasoning_tokens` 追踪至 `Usage.ThinkingTokens`。
 
 ## 视觉
 
@@ -177,15 +171,9 @@ OpenAI function calling 开箱即用。GoClaw 在发送前将内部工具定义�
 
 ## 原生图片生成（OpenAI-compat）
 
-支持 OpenAI-compat 的 provider 可通过在请求中附加 tool object 直接生成图片：
+GoClaw 不会在发往 OpenAI 兼容 provider 的请求中附加原生 `image_generation` 工具；只有 [Codex](/provider-codex) provider 会获得它。要使用 OpenAI 生成图片，请使用 `create_image` 工具（参见[媒体生成](/media-generation)）。
 
-```json
-{
-  "tools": [{ "type": "image_generation" }]
-}
-```
-
-GoClaw 从 `choices[0].message.images[]`（或流式时的 `choices[0].delta.images[]`）读取结果——每个元素是生成图片的 data URL。图片保存至 `{workspace}/media/{sha256}.{ext}`，并附带嵌入的 PNG 元数据（model、prompt、timestamp）。流式感知：partial image 事件在 chunk 完成时以最终 URL 形式输出。
+如果模型仍在回复中返回图片，GoClaw 会从 `choices[0].message.images[]`（或流式时的 `choices[0].delta.images[]`）读取——每个元素是生成图片的 data URL。图片保存至 `{workspace}/media/{sha256}.{ext}`；PNG 文件会附带 `Description`（prompt）和 `Software`（`goclaw`）元数据。流式感知：partial image 事件在 chunk 完成时以最终 URL 形式输出。
 
 ## 常见问题
 

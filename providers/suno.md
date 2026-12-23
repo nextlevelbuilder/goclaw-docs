@@ -1,25 +1,10 @@
 # Suno
 
-> Generate music and audio with Suno's AI music generation platform.
-
-🚧 **This page is under construction.** Content coming soon — contributions welcome!
+> GoClaw has no Suno integration. Agents generate music with ElevenLabs or MiniMax instead.
 
 ## Overview
 
-Suno is an AI music generation provider. GoClaw agents can use Suno to compose songs, generate background music, and produce audio clips from text prompts.
-
-## Provider Type
-
-```json
-{
-  "providers": {
-    "suno": {
-      "provider_type": "suno",
-      "api_key": "your-suno-api-key"
-    }
-  }
-}
-```
+Suno is not a supported provider type, and a `suno` block in `config.json` is ignored. To let agents compose songs or produce audio clips from text prompts, use the `create_audio` tool, which works with ElevenLabs and MiniMax. See [Media Generation](/media-generation) for setup.
 
 ## What's Next
 

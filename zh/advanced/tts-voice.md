@@ -31,12 +31,7 @@ GoClaw 的 TTS 系统将 agent 的文字回复转换为音频，并在支持的 
 | `inbound` | 仅当用户发送了语音/音频消息时 |
 | `tagged` | 仅当回复包含 `[[tts]]` 时 |
 
-`mode` 字段限定哪些回复类型符合条件：
-
-| 值 | 行为 |
-|-------|----------|
-| `final` | 仅最终回复（默认） |
-| `all` | 所有回复，包括工具结果 |
+`mode` 字段接受 `final`（默认）和 `all`，但目前不起作用。无论使用哪个值，发送到 channel 且通过 `auto` 检查的每条消息都会转换为语音。
 
 少于 10 个字符的文本或包含 `MEDIA:` 路径的文本始终跳过。超过 `max_length`（默认 1500）的文本截断并附加 `...`。
 
@@ -142,7 +137,7 @@ pip install edge-tts
 }
 ```
 
-`enabled` 字段必须为 `true` 才能激活 Edge provider — 它没有可自动检测的 API key。
+Edge provider 不需要 API key，使用它也不需要设置 `enabled` 字段。
 
 浏览可用音色：
 
@@ -348,14 +343,14 @@ Agent 可通过 `other_config.tts_params` 覆盖部分 provider 参数。仅以�
 }
 ```
 
-当主 provider 失败时，GoClaw 自动尝试其他已注册的 provider。
+当主 provider 失败时，GoClaw 自动尝试其他已注册的 provider。这适用于上述 `config.json` 配置方式，以及调用时未指定 provider 的 `tts` 工具。如果你在 dashboard 中保存了 TTS provider，自动语音回复只使用该 provider：当它失败时，回复将不带音频发送。
 
 ### 租户合成超时
 
-合成超时由 `system_configs` 中的 `tts.timeout_ms` 键控制（租户 admin → Config → Audio → TTS）。默认值为 **120000 ms（120 秒）**。对于较慢的 provider 或长音频，可适当调大；gateway 对每次请求应用等于该值的 context deadline。
+合成超时由 `system_configs` 中的 `tts.timeout_ms` 键控制（租户 admin → Config → Audio → TTS）。对于较慢的 provider 或长音频，可适当调大。未设置该键时，各 provider 使用自己的默认值：OpenAI、ElevenLabs、Edge 和 MiniMax 为 **30000 ms（30 秒）**，Gemini 为 **120000 ms（120 秒）**。此时，`POST /v1/tts/synthesize` 还会将整个请求限制在 **120000 ms（120 秒）**以内。
 
 ```
-tts.timeout_ms = 120000   # 默认值；对慢速 provider 可调大
+tts.timeout_ms = 120000   # 对慢速 provider 可调大
 ```
 
 ---
@@ -391,7 +386,7 @@ GoClaw 提供用于发现可用 TTS 音色的 HTTP 端点。这些端点按租�
 
 ### `POST /v1/voices/refresh`
 
-使当前租户的音色缓存失效，下次 `GET /v1/voices` 请求将从 provider 获取最新列表。响应为 `202 Accepted`。
+使当前租户的音色缓存失效，立即从 provider 获取最新列表，并以 `200 OK` 返回该列表。
 
 ---
 
@@ -529,7 +524,7 @@ WhatsApp STT **默认关闭**（`whatsapp_enabled: false`）。原因：WhatsApp
 
 ## STT 内置工具
 
-`stt` 内置工具（由 migration 050 种子化）允许 agent 使用 ElevenLabs Scribe 或兼容代理对语音/音频输入进行转录 — 启用和配置方式请参阅 [Tools Overview](/tools-overview)。
+内置工具列表中的 `stt` 条目（由 migration 050 种子化）仅保存设置。agent 无法将其作为工具调用：转录在 agent 运行之前于 channel 中完成。agent 可调用的工具请参阅 [Tools Overview](/tools-overview)。
 
 ---
 
@@ -537,11 +532,10 @@ WhatsApp STT **默认关闭**（`whatsapp_enabled: false`）。原因：WhatsApp
 
 | 问题 | 原因 | 解决方法 |
 |------|------|---------|
-| `tts provider not found: edge` | `enabled` 未设置 | 在 `edge` 章节添加 `"enabled": true` |
+| `tts provider not found: <name>` | Provider 没有 API key，因此未注册 | 在该 provider 的章节添加 `api_key` |
 | `edge-tts failed` | CLI 未安装 | `pip install edge-tts` |
 | `all tts providers failed` | 所有 provider 报错 | 检查 API key；查看网关日志 |
 | Telegram 中无语音 | `auto` 为 `off` | 设置 `auto: "inbound"` 或 `"always"` |
-| 工具结果触发了语音 | `mode` 为 `all` | 设置 `mode: "final"` |
 | MiniMax 返回空音频 | 缺少 `group_id` | 从 MiniMax 控制台添加 `group_id` |
 | 文本以 `...` 截断 | 超过 `max_length` | 在 config 中增大 `max_length` |
 | Gemini 422 `ErrInvalidVoice` | 音色 ID 不在 30 个预置音色中 | 使用上表中的有效音色 ID |

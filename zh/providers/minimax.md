@@ -10,15 +10,10 @@ MiniMax 提供 OpenAI 兼容 API，但其原生端点路径与标准 `/chat/comp
 
 ## 配置
 
-在 `config.json` 中添加 MiniMax API key：
+在 `config.json` 中选择该 provider：
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "minimax",
@@ -31,23 +26,24 @@ MiniMax 提供 OpenAI 兼容 API，但其原生端点路径与标准 `/chat/comp
 将 key 存储在 `.env.local` 中：
 
 ```bash
-MINIMAX_API_KEY=your-minimax-api-key
+export GOCLAW_MINIMAX_API_KEY=your-minimax-api-key
 ```
 
-默认 API base 为 `https://api.minimax.chat/v1`，GoClaw 自动路由到 `/text/chatcompletion_v2` 而非标准 `/chat/completions`，无需手动配置。
+GoClaw 在启动时读取此变量；`config.json` 中的 `$VAR` 引用不会被展开。
+
+默认 API base 为 `https://api.minimax.io/v1`，GoClaw 自动路由到 `/text/chatcompletion_v2` 而非标准 `/chat/completions`，无需手动配置。
 
 ## 自定义 API Base
 
-若使用 MiniMax 的国际端点：
+`config.json` 中的 `minimax` 块始终使用内置端点。如需使用其他 MiniMax 端点或代理，请在控制台中或通过 `POST /v1/providers` 添加 provider，然后将其名称用作 agent 的 `provider`：
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY",
-      "api_base": "https://api.minimaxi.chat/v1"
-    }
-  }
+  "name": "minimax-custom",
+  "provider_type": "minimax_native",
+  "api_key": "your-minimax-api-key",
+  "api_base": "https://api.minimaxi.chat/v1",
+  "enabled": true
 }
 ```
 
@@ -65,17 +61,11 @@ MINIMAX_API_KEY=your-minimax-api-key
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "minimax",
       "model": "MiniMax-Text-01",
-      "max_tokens": 4096,
-      "temperature": 0.7
+      "max_tokens": 4096
     }
   }
 }
@@ -85,7 +75,7 @@ MINIMAX_API_KEY=your-minimax-api-key
 
 | 问题 | 原因 | 解决方案 |
 |---|---|---|
-| `401 Unauthorized` | API key 无效 | 在 `.env.local` 中验证 `MINIMAX_API_KEY` |
+| `401 Unauthorized` | API key 无效 | 在 `.env.local` 中验证 `GOCLAW_MINIMAX_API_KEY` |
 | chat 端点 `404` | `api_base` 区域错误 | 使用适合你所在区域的 MiniMax 端点 |
 | 空响应 | 模型名称拼写错误 | 查阅 MiniMax 文档获取准确的模型 ID |
 | 工具调用失败 | Schema 不兼容 | MiniMax 遵循 OpenAI 工具格式；确保工具 schema 是有效的 JSON Schema |

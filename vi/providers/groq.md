@@ -19,8 +19,7 @@ Groq cung cấp OpenAI-compatible API với tốc độ tạo token nhanh hơn �
 {
   "providers": {
     "groq": {
-      "api_key": "gsk_...",
-      "api_base": "https://api.groq.com/openai/v1"
+      "api_key": "gsk_..."
     }
   }
 }
@@ -28,7 +27,7 @@ Groq cung cấp OpenAI-compatible API với tốc độ tạo token nhanh hơn �
 
 ## Cấu hình qua Dashboard
 
-Vào **Settings → Providers → Groq** trong dashboard và nhập API key và base URL. Được lưu mã hóa AES-256-GCM.
+Vào **Settings → Providers → Groq** trong dashboard và nhập API key và base URL. API key được lưu mã hóa AES-256-GCM.
 
 ## Các Model Được Hỗ Trợ
 

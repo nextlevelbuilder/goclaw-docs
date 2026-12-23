@@ -52,16 +52,16 @@ Thêm entry `acp` trong `providers` của `config.json`:
 
 | Trường | Kiểu | Mặc định | Mô tả |
 |--------|------|---------|-------|
-| `binary` | string | `"claude"` | Tên hoặc đường dẫn tuyệt đối của binary agent (ví dụ: `"claude"`, `"codex"`, `"gemini"`) |
+| `binary` | string | bắt buộc | Tên hoặc đường dẫn tuyệt đối của binary agent (ví dụ: `"claude"`, `"codex"`, `"gemini"`). Nếu thiếu, provider không được đăng ký |
 | `args` | `[]string` | `[]` | Tham số khởi chạy bổ sung, thêm vào mỗi lần spawn subprocess |
 | `model` | string | `"claude"` | Tên model/agent mặc định báo cáo cho caller |
-| `work_dir` | string | bắt buộc | Thư mục workspace cơ sở — tất cả thao tác file được giới hạn trong đây |
+| `work_dir` | string | `<data dir>/acp-workspaces` | Thư mục workspace cơ sở — tất cả thao tác file được giới hạn trong đây |
 | `idle_ttl` | string | `"5m"` | Thời gian sau đó subprocess idle bị dọn dẹp (Go duration string) |
 | `perm_mode` | string | `"approve-all"` | Chính sách permission: `approve-all`, `approve-reads`, hoặc `deny-all` |
 
 ### Đăng ký qua Database
 
-Provider cũng có thể được đăng ký động qua bảng `llm_providers`:
+Provider cũng có thể được đăng ký qua một dòng trong bảng `llm_providers`. Dashboard và `POST /v1/providers` chỉ chấp nhận URL `http` hoặc `https` trong `api_base`, nên sẽ từ chối tên binary; hãy dùng `config.json` trừ khi bạn tự ghi trực tiếp dòng đó:
 
 | Cột | Giá trị |
 |-----|---------|
@@ -113,11 +113,11 @@ Khi subprocess agent cần đọc file, chạy lệnh, hoặc yêu cầu permiss
 |--------|-------|
 | `fs/readTextFile` | Đọc file trong workspace sandbox |
 | `fs/writeTextFile` | Ghi file trong workspace sandbox |
-| `terminal/createTerminal` | Spawn terminal subprocess |
-| `terminal/terminalOutput` | Lấy terminal output và exit status |
-| `terminal/waitForTerminalExit` | Block cho đến khi terminal thoát |
-| `terminal/releaseTerminal` | Giải phóng terminal resource |
-| `terminal/killTerminal` | Force-terminate terminal |
+| `terminal/create` | Spawn terminal subprocess |
+| `terminal/output` | Lấy terminal output và exit status |
+| `terminal/waitForExit` | Block cho đến khi terminal thoát |
+| `terminal/release` | Giải phóng terminal resource |
+| `terminal/kill` | Force-terminate terminal |
 | `permission/request` | Yêu cầu phê duyệt của người dùng cho một hành động |
 
 Mỗi lời gọi ToolBridge được kiểm tra qua:
@@ -141,15 +141,7 @@ Session ID được lưu per-process trong `ACPProcess.sessionID` và được �
 
 ## Session Sequencing
 
-Các request đồng thời đến cùng session có thể làm hỏng trạng thái file. ACP serialize các request per-session qua mutex `sessionMu`:
-
-```go
-unlock := p.lockSession(sessionKey)
-defer unlock()
-// Chat hoặc ChatStream thực thi với quyền truy cập serial được đảm bảo
-```
-
-Request đến các session khác nhau chạy song song, nhưng request đến cùng session được xếp hàng.
+Một mutex theo từng session (`sessionMu`) đảm bảo các request đồng thời không tạo cùng một ACP session hai lần. Thứ tự trong một session do [hàng đợi theo session](/model-steering) của gateway đảm nhiệm: tin nhắn trực tiếp chạy lần lượt từng cái một, còn group chat cho phép tối đa 3 lượt chạy song song.
 
 ---
 
@@ -191,8 +183,10 @@ Pattern được đánh giá với đường dẫn tuyệt đối đã resolve. 
 | Mode | Hành vi |
 |------|---------|
 | `approve-all` | Tất cả lời gọi `permission/request` được tự động phê duyệt (mặc định) |
-| `approve-reads` | Thao tác đọc được phê duyệt; ghi filesystem bị từ chối |
-| `deny-all` | Tất cả lời gọi `permission/request` bị từ chối |
+| `approve-reads` | Thao tác đọc được phê duyệt; ghi filesystem và tạo terminal bị từ chối |
+| `deny-all` | Tất cả lời gọi `permission/request` bị từ chối, cùng với đọc file, ghi file và tạo terminal |
+
+Khi việc tạo terminal được cho phép, `terminal/create` vẫn chỉ chấp nhận các lệnh nằm trong danh sách binary được phép có sẵn, như `git`, `node`, `python`, `go` và `npm`.
 
 ---
 

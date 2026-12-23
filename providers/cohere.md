@@ -8,15 +8,10 @@ Cohere offers an OpenAI-compatible endpoint, which means GoClaw's standard `Open
 
 ## Setup
 
-Add your Cohere API key to `config.json`:
+Select the provider in `config.json`:
 
 ```json
 {
-  "providers": {
-    "cohere": {
-      "api_key": "$COHERE_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "cohere",
@@ -29,10 +24,12 @@ Add your Cohere API key to `config.json`:
 Store your key in `.env.local`:
 
 ```bash
-COHERE_API_KEY=your-cohere-api-key
+export GOCLAW_COHERE_API_KEY=your-cohere-api-key
 ```
 
-The default API base is `https://api.cohere.com/compatibility/v1`. GoClaw sets this automatically when you configure the `cohere` provider.
+GoClaw reads this variable at startup; `$VAR` references inside `config.json` are not expanded.
+
+The default API base is `https://api.cohere.ai/compatibility/v1`. GoClaw sets this automatically when you configure the `cohere` provider.
 
 ## Models
 
@@ -48,11 +45,6 @@ The default API base is `https://api.cohere.com/compatibility/v1`. GoClaw sets t
 
 ```json
 {
-  "providers": {
-    "cohere": {
-      "api_key": "$COHERE_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "cohere",
@@ -65,14 +57,15 @@ The default API base is `https://api.cohere.com/compatibility/v1`. GoClaw sets t
 
 **Custom API base (if you proxy Cohere):**
 
+The `cohere` block in `config.json` always uses the built-in endpoint. To go through a proxy, add a provider from the dashboard or with `POST /v1/providers`, then use its name as the agent's `provider`:
+
 ```json
 {
-  "providers": {
-    "cohere": {
-      "api_key": "$COHERE_API_KEY",
-      "api_base": "https://your-proxy.example.com/cohere/v1"
-    }
-  }
+  "name": "cohere-proxy",
+  "provider_type": "cohere",
+  "api_key": "your-cohere-api-key",
+  "api_base": "https://your-proxy.example.com/cohere/v1",
+  "enabled": true
 }
 ```
 
@@ -80,7 +73,7 @@ The default API base is `https://api.cohere.com/compatibility/v1`. GoClaw sets t
 
 | Problem | Cause | Fix |
 |---|---|---|
-| `401 Unauthorized` | Missing or invalid API key | Check `COHERE_API_KEY` in `.env.local` |
+| `401 Unauthorized` | Missing or invalid API key | Check `GOCLAW_COHERE_API_KEY` in `.env.local` |
 | `model not found` | Wrong model ID | Use exact model IDs from [Cohere docs](https://docs.cohere.com/docs/models) |
 | Tool calls return errors | Schema issues | Cohere's tool format is OpenAI-compatible; verify your tool parameter schemas |
 | Slow responses | Large context window | Command R models are slower on long contexts; consider `command-light` for speed |

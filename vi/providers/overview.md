@@ -26,7 +26,7 @@ Package `internal/providerresolve/` cung cấp **credential resolver** thống n
 2. Với provider `chatgpt_oauth` (Codex), giải quyết cấu hình pool routing từ cả provider-level defaults và agent-level overrides
 3. Trả về `Provider` đúng (hoặc `ChatGPTOAuthRouter` cho pool strategy)
 
-Credentials được lưu mã hóa (AES-256-GCM) trong bảng `llm_providers` của PostgreSQL và được giải mã khi tải — không bao giờ lưu plaintext trong bộ nhớ sau lần tải đầu tiên.
+API key được lưu mã hóa (AES-256-GCM) trong bảng `llm_providers` của PostgreSQL và được giải mã khi tải. Việc mã hóa dùng `GOCLAW_ENCRYPTION_KEY`; nếu không có key này, GoClaw ghi log cảnh báo khi khởi động và lưu API key dưới dạng plain text.
 
 ## Provider Interface
 
@@ -47,7 +47,7 @@ Các provider hỗ trợ extended thinking cũng triển khai thêm `SupportsThi
 |----------|------|----------------|
 | **anthropic** | Native HTTP + SSE | `claude-sonnet-4-5-20250929` |
 | **claude_cli** | stdio subprocess + MCP | `sonnet` |
-| **codex** / **chatgpt_oauth** | OAuth Responses API | `gpt-5.3-codex` |
+| **codex** / **chatgpt_oauth** | OAuth Responses API | `gpt-5.5` |
 | **acp** | JSON-RPC 2.0 subagent | `claude` |
 | **dashscope** | OpenAI-compat wrapper | `qwen3-max` |
 | **vertex** | OpenAI-compat (OAuth2) | `google/gemini-2.0-flash-001` |
@@ -95,13 +95,13 @@ Thêm API key của bạn vào `providers.<name>`:
 }
 ```
 
-Trường `api_base` là tùy chọn — mỗi provider đã có endpoint mặc định sẵn.
+Trường `api_base` là tùy chọn — mỗi provider đã có endpoint mặc định sẵn. Các block `openrouter`, `groq`, `deepseek`, `gemini`, `mistral`, `xai`, `minimax`, `cohere` và `perplexity` luôn dùng endpoint đó, bất kể `api_base` ghi gì; để gửi một trong số chúng qua proxy, hãy thêm provider từ dashboard với API base riêng.
 
 ### Dashboard (bảng llm_providers)
 
 Providers cũng có thể được lưu trong bảng `llm_providers` của PostgreSQL. API key được mã hóa khi lưu bằng AES-256-GCM. Bạn có thể thêm, sửa, hoặc xóa provider từ dashboard mà không cần khởi động lại GoClaw. Thay đổi có hiệu lực ở request tiếp theo.
 
-> **Lưu ý:** `provider_type` là bất biến sau khi tạo — không thể thay đổi qua API hoặc dashboard. Để đổi loại provider, hãy xóa rồi tạo lại provider.
+> **Lưu ý:** Dashboard không cho phép thay đổi `provider_type` sau khi tạo. API chấp nhận `provider_type` mới trong `PUT /v1/providers/{id}`, nhưng các trường khác giữ nguyên giá trị, nên xóa rồi tạo lại provider thường đơn giản hơn.
 
 ## Kiến trúc Provider
 
@@ -125,7 +125,7 @@ graph TD
 
 ## Retry Logic
 
-Tất cả provider đều dùng chung cơ chế retry thông qua `RetryDo()`:
+Các HTTP provider (Anthropic, tương thích OpenAI, DashScope) dùng chung cơ chế retry thông qua `RetryDo()`. Với các lệnh gọi streaming, chỉ giai đoạn kết nối được retry. Codex áp dụng cùng các giới hạn này trong [vòng lặp retry nhận biết stream](/provider-codex) của riêng nó. Các lệnh gọi Claude CLI và ACP không được retry.
 
 | Cài đặt | Giá trị |
 |---|---|
@@ -140,14 +140,14 @@ Khi API trả về header `Retry-After` (hay gặp ở response 429), GoClaw dù
 
 ## Tạo Media với BytePlus (Seedream & Seedance)
 
-Provider `byteplus` hỗ trợ hai tính năng tạo media bất đồng bộ trên nền tảng BytePlus ModelArk:
+Provider `byteplus` hỗ trợ tạo media trên nền tảng BytePlus ModelArk. Nó là mục cuối cùng trong chuỗi provider mặc định của hai tool tích hợp sẵn:
 
-| Tool | Model | Khả năng |
+| Tool | Model BytePlus mặc định | Khả năng |
 |------|-------|----------|
-| `create_image_byteplus` | Seedream (ví dụ: `seedream-3-0`) | Tạo ảnh bất đồng bộ — gửi job và polling kết quả |
-| `create_video_byteplus` | Seedance (ví dụ: `seedance-1-0`) | Tạo video bất đồng bộ — gửi job và polling `/text-to-video-pro/status/{id}` |
+| `create_image` | Seedream (`seedream-5-0-260128`) | Tạo ảnh — kết quả được trả về trong cùng request |
+| `create_video` | Seedance (`seedance-1-5-pro`) | Tạo video bất đồng bộ — gửi job và polling `/text-to-video-pro/status/{id}` |
 
-Cả hai tool đều khả dụng ngay khi cấu hình provider `byteplus`. Chúng dùng chung API key và `api_base` với text provider; endpoint media được suy ra tự động (luôn là `/api/v3`, không phải `/api/coding/v3`).
+Cả hai tool đều bị tắt theo mặc định; hãy bật chúng trên trang **Built-in Tools** của dashboard (xem [Tạo Media](/media-generation)). Chúng dùng chung API key và `api_base` với text provider; endpoint media được suy ra tự động (luôn là `/api/v3`, không phải `/api/coding/v3`).
 
 ## ACP Provider (Claude Code, Codex CLI, Gemini CLI)
 
@@ -163,7 +163,7 @@ Với GPT-5 và các model o-series, dùng `max_completion_tokens` thay vì `max
 
 ## Anthropic Prompt Caching
 
-Prompt caching của Anthropic được áp dụng qua `CacheMiddleware` trong pipeline middleware của request. Model alias được resolve trước khi tính cache key — ví dụ: `sonnet` resolve thành tên model đầy đủ trước khi gửi request.
+Prompt caching của Anthropic dùng các breakpoint `cache_control` mà Anthropic provider đặt trên phần ổn định của system prompt và trên tool definition cuối cùng. Model alias được resolve trước khi request được tạo — ví dụ: `sonnet` resolve thành tên model đầy đủ trước khi gửi request.
 
 ## Codex OAuth Pool Routing
 
@@ -186,13 +186,13 @@ Khi có nhiều alias `chatgpt_oauth` được cấu hình, GoClaw có thể ph�
 |----------|---------|
 | `round_robin` | Luân phiên request qua tài khoản ưu tiên và tất cả tài khoản bổ sung |
 | `priority_order` | Thử tài khoản ưu tiên trước, sau đó dùng lần lượt các tài khoản bổ sung |
-| `primary_first` | Giữ cố định tài khoản ưu tiên (tắt pool cho agent đó) |
+| `primary_first` | Giá trị cũ, được API hiển thị là `priority_order`. Ưu tiên các tài khoản khỏe mạnh, bắt đầu từ tài khoản ưu tiên, và vẫn chuyển sang các tài khoản bổ sung khi gặp lỗi |
 
 Lỗi upstream có thể retry sẽ chuyển sang tài khoản tiếp theo trong cùng một request. Hoạt động pool theo agent được xem tại `GET /v1/agents/{id}/codex-pool-activity`.
 
 ## `reasoning_defaults` ở Cấp Provider
 
-Provider (hiện tại là `chatgpt_oauth`) có thể lưu reasoning defaults dùng chung trong `settings.reasoning_defaults`. Agent kế thừa qua `reasoning.override_mode: "inherit"` hoặc ghi đè bằng `"custom"`. Xem [provider OpenAI](/provider-openai) để biết chi tiết đầy đủ.
+Provider (hiện tại là `chatgpt_oauth`) có thể lưu reasoning defaults dùng chung trong `settings.reasoning_defaults`. Agent kế thừa qua `reasoning_config.override_mode: "inherit"` hoặc ghi đè bằng `"custom"`. Xem [provider OpenAI](/provider-openai) để biết chi tiết đầy đủ.
 
 ## Reasoning Effort theo Khả năng Model
 

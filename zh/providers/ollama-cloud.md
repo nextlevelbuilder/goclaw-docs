@@ -15,14 +15,14 @@ Ollama Cloud 为 Ollama 兼容模型提供托管推理服务。GoClaw 通过 Ope
 ```json
 {
   "providers": {
-    "ollama-cloud": {
-      "provider_type": "ollama-cloud",
-      "api_key": "your-ollama-cloud-api-key",
-      "api_base": "https://api.ollama.ai/v1"
+    "ollama_cloud": {
+      "api_key": "your-ollama-cloud-api-key"
     }
   }
 }
 ```
+
+配置键和 `provider_type` 均为 `ollama_cloud`，而此配置块注册的 provider 名为 `ollama-cloud`，因此请将该名称用作 agent 的 `provider`。也可以改用 `GOCLAW_OLLAMA_CLOUD_API_KEY` 设置 key。`api_base` 默认为 `https://ollama.com/v1`。
 
 ## 下一步
 

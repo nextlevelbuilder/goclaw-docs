@@ -14,15 +14,10 @@ DashScope 还通过 `thinking_level` 支持扩展思考，GoClaw 将其映射到
 
 ## 配置
 
-在 `config.json` 中添加 DashScope API key：
+在 `config.json` 中选择该 provider：
 
 ```json
 {
-  "providers": {
-    "dashscope": {
-      "api_key": "$DASHSCOPE_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "dashscope",
@@ -35,8 +30,10 @@ DashScope 还通过 `thinking_level` 支持扩展思考，GoClaw 将其映射到
 将 key 存储在 `.env.local` 中：
 
 ```bash
-DASHSCOPE_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_DASHSCOPE_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
+
+GoClaw 在启动时读取此变量；`config.json` 中的 `$VAR` 引用不会被展开。
 
 默认 API base 为 `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`（国际端点）。若需访问中国区，将 `api_base` 设为 `https://dashscope.aliyuncs.com/compatible-mode/v1`。
 
@@ -48,7 +45,7 @@ DASHSCOPE_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 | `qwen3-plus` | 性能与成本均衡 |
 | `qwen3-turbo` | 最快的 Qwen3 模型 |
 | `qwen3-235b-a22b` | 开放权重，MoE 架构 |
-| `qwq-32b` | 扩展思考 / 推理模型 |
+| `qwq-32b` | 推理模型；GoClaw 不向其发送思考参数 |
 | `qwen3.5-max` | Qwen 3.5 系列，能力最强 |
 | `qwen3.5-plus` | Qwen 3.5 系列，均衡 |
 | `qwen3.5-turbo` | Qwen 3.5 系列，最快 |
@@ -57,21 +54,17 @@ DASHSCOPE_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 
 GoClaw 使用简化的每模型保护来决定是否发送 `enable_thinking` 和 `thinking_budget` 参数。只有实际支持扩展思考的模型才会接收这些参数——其他模型会静默忽略 `thinking_level` 设置。在 v3 中，此逻辑已简化（之前存在冗余检查，可能导致某些模型名称的错误行为）。
 
-**支持思考的模型：** `qwq-32b`，以及具备思考能力的 Qwen 3.5 系列模型。
+**支持思考的模型：** `qwen3.5-plus`、`qwen3.5-turbo`、`qwen3-max`（默认）、`qwen3-235b-a22b`、`qwen3-32b`、`qwen3-14b` 和 `qwen3-8b`。
 
 ## 思考（扩展推理）
 
-对于支持扩展思考的模型（如 `qwq-32b`），在 agent 选项中设置 `thinking_level`：
+对于支持扩展思考的模型（如 `qwen3-max`），在控制台中或通过 `PUT /v1/agents/{id}` 为 agent 设置 `thinking_level`：
 
 ```json
 {
-  "agents": {
-    "defaults": {
-      "provider": "dashscope",
-      "model": "qwq-32b",
-      "thinking_level": "medium"
-    }
-  }
+  "provider": "dashscope",
+  "model": "qwen3-max",
+  "thinking_level": "medium"
 }
 ```
 
@@ -89,11 +82,6 @@ GoClaw 将 `thinking_level` 映射到 DashScope 的 `thinking_budget`：
 
 ```json
 {
-  "providers": {
-    "dashscope": {
-      "api_key": "$DASHSCOPE_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "dashscope",
@@ -110,7 +98,7 @@ GoClaw 将 `thinking_level` 映射到 DashScope 的 `thinking_budget`：
 {
   "providers": {
     "dashscope": {
-      "api_key": "$DASHSCOPE_API_KEY",
+      "api_key": "sk-...",
       "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1"
     }
   }
@@ -121,9 +109,9 @@ GoClaw 将 `thinking_level` 映射到 DashScope 的 `thinking_budget`：
 
 | 问题 | 原因 | 解决方案 |
 |---|---|---|
-| `401 Unauthorized` | API key 无效 | 在 `.env.local` 中验证 `DASHSCOPE_API_KEY` |
+| `401 Unauthorized` | API key 无效 | 在 `.env.local` 中验证 `GOCLAW_DASHSCOPE_API_KEY` |
 | 工具调用响应慢 | 工具禁用流式传输；GoClaw 使用非流式回退 | 预期行为——DashScope 限制；响应仍会送达 |
-| 思考内容缺失 | 模型不支持思考 | 使用 `qwq-32b` 或其他支持思考的模型 |
+| 思考内容缺失 | 模型不支持思考 | 使用 `qwen3-max` 或上文列表中的其他模型 |
 | 请求 `404` | 端点区域错误 | 根据需要将 `api_base` 设为中国区或国际端点 |
 
 ## 下一步

@@ -8,6 +8,8 @@
 
 GoClaw có ba công cụ tạo media tích hợp: `create_image`, `create_video`, và `create_audio`. Mỗi công cụ sử dụng **chuỗi provider** — danh sách ưu tiên các AI provider mà GoClaw thử lần lượt. Nếu provider đầu tiên lỗi hoặc timeout, nó tự động chuyển sang provider tiếp theo.
 
+Các công cụ `create_*` và các công cụ phân tích `read_*` bên dưới bị tắt theo mặc định. Hãy bật từng công cụ bạn cần trên trang **Built-in Tools** của dashboard trước khi agent có thể dùng.
+
 File được lưu vào `workspace/generated/{YYYY-MM-DD}/` và trả về dưới dạng đường dẫn `MEDIA:` mà các channel hiển thị trực tiếp (hình ảnh inline, trình phát video, tin nhắn âm thanh).
 
 File được tạo ra sẽ được xác minh sau khi ghi — nếu file không tồn tại trên đĩa, công cụ báo lỗi thay vì trả về đường dẫn bị hỏng.
@@ -18,7 +20,7 @@ File được tạo ra sẽ được xác minh sau khi ghi — nếu file không
 
 **Công cụ:** `create_image`
 
-**Chuỗi provider mặc định:** OpenRouter → Gemini → OpenAI → MiniMax → DashScope
+**Chuỗi provider mặc định:** OpenRouter → Gemini → OpenAI → MiniMax → DashScope → BytePlus
 
 | Tham số | Kiểu | Mặc định | Mô tả |
 |---------|------|----------|-------|
@@ -29,9 +31,10 @@ File được tạo ra sẽ được xác minh sau khi ghi — nếu file không
 
 - **OpenRouter** — Model mặc định: `google/gemini-2.5-flash-image` (qua chat completions với image modalities)
 - **Gemini** — Model mặc định: `gemini-2.5-flash-image` (API `generateContent` native)
-- **OpenAI** — Model mặc định: `dall-e-3` (qua endpoint `/images/generations`)
+- **OpenAI** — Model mặc định: `gpt-image-1.5` (qua endpoint `/images/generations`)
 - **MiniMax** — Model mặc định: `image-01`, trả về base64 trực tiếp
 - **DashScope** — Alibaba Cloud (Wanx), model mặc định: `wan2.6-image`, bất đồng bộ với polling
+- **BytePlus** — Model mặc định: `seedream-5-0-260128`
 
 ---
 
@@ -39,9 +42,9 @@ File được tạo ra sẽ được xác minh sau khi ghi — nếu file không
 
 **Công cụ:** `create_video`
 
-**Chuỗi provider mặc định:** Gemini → MiniMax → OpenRouter
+**Chuỗi provider mặc định:** Gemini → MiniMax → OpenRouter → BytePlus
 
-**Model mặc định:** Gemini `veo-3.1-lite-generate-preview`, MiniMax `MiniMax-Hailuo-2.3`, OpenRouter `google/veo-3.1-lite-generate-preview`
+**Model mặc định:** Gemini `veo-3.1-lite-generate-preview`, MiniMax `MiniMax-Hailuo-2.3`, OpenRouter `google/veo-3.1-lite-generate-preview`, BytePlus `seedance-1-5-pro`
 
 | Tham số | Kiểu | Mặc định | Mô tả |
 |---------|------|----------|-------|
@@ -57,9 +60,9 @@ Cung cấp `image_path` để tạo video bắt đầu từ hình ảnh tham chi
 
 **Ví dụ prompt agent:** *"Animate this product photo with a slow zoom and subtle lighting changes"* (với `image_path` trỏ đến hình ảnh trong workspace)
 
-> **Lưu ý:** Không phải tất cả provider đều hỗ trợ image-to-video. Gemini (Veo 3.1 Lite) hỗ trợ native. Các provider không hỗ trợ trong chuỗi sẽ tự động bị bỏ qua.
+> **Lưu ý:** Không phải tất cả provider đều hỗ trợ image-to-video. Gemini (Veo 3.1 Lite) hỗ trợ native. Các provider khác trong chuỗi không bị bỏ qua: chúng lờ đi hình ảnh và tạo kết quả text-to-video. Để chắc chắn hình ảnh được dùng, hãy cấu hình chuỗi chỉ có Gemini.
 
-Tạo video khá chậm — cả Gemini và MiniMax đều có thể polling đến ~6 phút. Timeout mỗi provider mặc định 120 giây nhưng có thể tăng qua cài đặt chuỗi.
+Tạo video khá chậm — cả Gemini và MiniMax đều có thể polling đến ~6 phút. Timeout mỗi provider mặc định 600 giây và có thể thay đổi qua cài đặt chuỗi.
 
 ---
 
@@ -67,7 +70,7 @@ Tạo video khá chậm — cả Gemini và MiniMax đều có thể polling đ�
 
 **Công cụ:** `create_audio`
 
-**Provider mặc định:** MiniMax (nhạc, model `music-2.5+`), ElevenLabs (hiệu ứng âm thanh)
+**Provider:** ElevenLabs (nhạc và hiệu ứng âm thanh), MiniMax (nhạc, model mặc định `music-2.5+`)
 
 | Tham số | Kiểu | Mặc định | Mô tả |
 |---------|------|----------|-------|
@@ -76,26 +79,38 @@ Tạo video khá chậm — cả Gemini và MiniMax đều có thể polling đ�
 | `duration` | int | — | Thời lượng (giây) — chỉ áp dụng cho hiệu ứng âm thanh; thời lượng nhạc do độ dài lời bài hát quyết định |
 | `lyrics` | string | — | Lời bài hát. Dùng thẻ `[Verse]`, `[Chorus]` |
 | `instrumental` | bool | `false` | Chỉ nhạc nền (không lời) |
-| `provider` | string | — | Chỉ định provider cụ thể (vd: `minimax`) |
+| `filename_hint` | string | — | Tên file mô tả ngắn không có phần mở rộng (ví dụ `rain-ambience`) |
 
 - **Hiệu ứng âm thanh** chuyển trực tiếp đến ElevenLabs (tối đa 30 giây)
-- **Nhạc** sử dụng MiniMax làm provider mặc định với timeout 300 giây. Thời lượng được kiểm soát bởi độ dài lời bài hát, không phải tham số `duration`
+- **Nhạc** thử ElevenLabs trước khi `tts.elevenlabs.api_key` được đặt, sau đó đến MiniMax khi `audio.music.api_key` được đặt, với timeout 300 giây. Thời lượng được kiểm soát bởi độ dài lời bài hát, không phải tham số `duration`
+
+Nhạc MiniMax có block riêng trong `config.json`; key trong `providers.minimax` không được dùng cho phần này:
+
+```json
+{
+  "audio": {
+    "music": {
+      "api_key": "your-minimax-api-key",
+      "model": "music-2.5+"
+    }
+  }
+}
+```
 
 ---
 
 ## Tạo ảnh native (Codex + OpenAI-compat)
 
-Codex và các provider tương thích OpenAI-compat hỗ trợ tạo ảnh **native** — tool object `image_generation` được đính kèm trực tiếp vào request LLM thay vì đi qua `create_image` trong chuỗi provider thông thường.
+Provider Codex hỗ trợ tạo ảnh **native** — tool object `image_generation` được đính kèm trực tiếp vào request LLM thay vì đi qua `create_image` trong chuỗi provider thông thường. Các provider tương thích OpenAI không có tool này; hãy dùng `create_image` với chúng.
 
-### Tri-level gate
+### Gate tạo ảnh
 
-Cả ba điều kiện sau đều phải thỏa mãn để `image_generation` được kích hoạt:
+Cả hai điều kiện sau đều phải thỏa mãn để `image_generation` được kích hoạt:
 
 | Gate | Nguồn | Mặc định |
 |------|-------|---------|
-| Provider capability (`ProviderCapabilities.ImageGeneration`) | Tự động set `true` với Codex và OpenAI-compat | — |
+| Provider capability (`ProviderCapabilities.ImageGeneration`) | `true` chỉ với Codex | — |
 | `AgentConfig.AllowImageGeneration` | `other_config.allow_image_generation` trong cấu hình agent | `true` |
-| Header opt-out | Client gửi `x-goclaw-no-image-gen` để tắt per-request | không gửi = cho phép |
 
 Để tắt tạo ảnh native cho một agent cụ thể:
 
@@ -105,12 +120,6 @@ Cả ba điều kiện sau đều phải thỏa mãn để `image_generation` đ
     "allow_image_generation": false
   }
 }
-```
-
-Để opt-out theo từng request, client gửi header:
-
-```
-x-goclaw-no-image-gen: 1
 ```
 
 ### Partial-image streaming
@@ -138,29 +147,26 @@ Khi Codex pool được cấu hình, các yêu cầu tạo ảnh đi qua chain `
 
 ## Tùy chỉnh chuỗi provider
 
-Ghi đè chuỗi mặc định cho mỗi agent qua `builtin_tools.settings` trong cấu hình agent:
+Ghi đè chuỗi mặc định trong settings của công cụ, trên trang **Built-in Tools** của dashboard hoặc qua API: `PUT /v1/tools/builtin/{name}` đặt mặc định toàn cục, và `PUT /v1/tools/builtin/{name}/tenant-config` ghi đè cho một tenant. Không có ghi đè theo từng agent. Ví dụ, body cho `create_image`:
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "create_image": {
-        "providers": [
-          {
-            "provider": "openai",
-            "model": "gpt-image-1",
-            "enabled": true,
-            "timeout": 60,
-            "max_retries": 2
-          },
-          {
-            "provider": "minimax",
-            "enabled": true,
-            "timeout": 30
-          }
-        ]
+  "enabled": true,
+  "settings": {
+    "providers": [
+      {
+        "provider": "openai",
+        "model": "gpt-image-1",
+        "enabled": true,
+        "timeout": 300,
+        "max_retries": 2
+      },
+      {
+        "provider": "minimax",
+        "enabled": true,
+        "timeout": 120
       }
-    }
+    ]
   }
 }
 ```
@@ -171,9 +177,9 @@ Ghi đè chuỗi mặc định cho mỗi agent qua `builtin_tools.settings` tron
 |--------|----------|-------|
 | `provider` | — | Tên provider (phải có API key đã cấu hình) |
 | `model` | tự động | Ghi đè model |
-| `enabled` | `true` | Bỏ qua nếu `false` |
-| `timeout` | `120` | Timeout mỗi lần thử (giây) |
-| `max_retries` | `2` | Số lần thử lại trước khi chuyển provider |
+| `enabled` | `false` | Phải là `true`, nếu không mục này bị bỏ qua. Nếu không có mục nào được bật, chuỗi mặc định tích hợp sẽ được dùng |
+| `timeout` | `600` | Timeout mỗi lần thử (giây) |
+| `max_retries` | `1` | Tổng số lần thử trước khi chuyển provider (`1` nghĩa là không thử lại) |
 
 Chuỗi thực thi tuần tự — thành công đầu tiên thắng, lỗi cuối cùng được trả về nếu tất cả đều thất bại.
 
@@ -183,33 +189,27 @@ Chuỗi thực thi tuần tự — thành công đầu tiên thắng, lỗi cu�
 
 Công cụ `read_image` có thể được cấu hình với chuỗi vision provider riêng. Khi được cấu hình, hình ảnh sẽ được định tuyến đến vision provider thay vì đính kèm inline vào LLM chính — hữu ích khi model chính không hỗ trợ vision hoặc bạn muốn dùng model chuyên biệt để phân tích ảnh.
 
-Hỗ trợ cùng định dạng chuỗi với các công cụ `create_*`:
+Hỗ trợ cùng định dạng chuỗi với các công cụ `create_*`, đặt qua `PUT /v1/tools/builtin/read_image`:
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "read_image": {
-        "providers": [
-          { "provider": "gemini", "model": "gemini-2.5-flash", "enabled": true },
-          { "provider": "openai", "model": "gpt-4o", "enabled": true }
-        ]
-      }
-    }
+  "enabled": true,
+  "settings": {
+    "providers": [
+      { "provider": "gemini", "model": "gemini-2.5-flash", "enabled": true },
+      { "provider": "openai", "model": "gpt-4o", "enabled": true }
+    ]
   }
 }
 ```
 
-Cũng hỗ trợ định dạng phẳng cũ:
+Settings toàn cục ở định dạng phẳng cũ được chuyển thành chuỗi một mục khi gateway khởi động:
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "read_image": {
-        "provider": "gemini"
-      }
-    }
+  "settings": {
+    "provider": "gemini",
+    "model": "gemini-2.5-flash"
   }
 }
 ```
@@ -246,7 +246,7 @@ Công cụ `read_video` phân tích file video bằng chuỗi provider hỗ tr�
 
 > **Stream từ URL:** Với video URL, GoClaw pipe stream từ URL qua **Gemini File API** thay vì tải toàn bộ file về cục bộ trước. URL được kiểm tra SSRF và IP đã resolve được ghim (pin) cho lần upload. Ở tầng provider, phần image và video giờ là các kiểu media-content riêng biệt (`ImageContent` và `VideoContent`).
 
-Áp dụng cùng định dạng ghi đè chuỗi như `create_*` và `read_image` dưới `builtin_tools.settings.read_video`.
+Settings của công cụ `read_video` dùng cùng định dạng ghi đè chuỗi như `create_*` và `read_image`.
 
 ---
 
@@ -290,16 +290,18 @@ Cấu hình được nạp lúc khởi động (không hot-reload); tính khả 
 
 ## API Key cần thiết
 
-Tạo media sử dụng API key provider hiện có. Đảm bảo các provider liên quan đã được cấu hình:
+Tạo hình ảnh và video sử dụng API key provider hiện có; âm thanh có key riêng. Đảm bảo các provider liên quan đã được cấu hình:
 
 | Provider | Dùng cho | Vị trí cấu hình |
 |----------|----------|-----------------|
 | OpenAI | Hình ảnh, Video | Mục `providers` |
 | OpenRouter | Hình ảnh, Video | Mục `providers` |
 | Gemini | Hình ảnh, Video | Mục `providers` |
-| MiniMax | Hình ảnh, Video, Âm thanh | Mục `providers` |
+| MiniMax | Hình ảnh, Video | Mục `providers` |
 | DashScope | Hình ảnh | Mục `providers` |
-| ElevenLabs | Âm thanh (hiệu ứng) | `tts.providers.elevenlabs` |
+| BytePlus | Hình ảnh, Video | Mục `providers` |
+| ElevenLabs | Âm thanh (nhạc, hiệu ứng) | `tts.elevenlabs.api_key` hoặc `GOCLAW_TTS_ELEVENLABS_API_KEY` |
+| MiniMax | Âm thanh (nhạc) | `audio.music.api_key` |
 
 ---
 
@@ -312,7 +314,7 @@ File media tải về giới hạn tối đa **200 MB**. File vượt quá sẽ 
 ## Tiếp theo
 
 - [TTS & Voice](/tts-voice) — Chuyển văn bản thành giọng nói
-- [Custom Tools](/custom-tools) — Tạo công cụ riêng
+- [Custom Tools](/custom-tools) — Mở rộng agent bằng MCP server, skill và công cụ dòng lệnh
 - [Tổng quan Provider](/providers-overview) — Cấu hình API key
 
 <!-- goclaw-source: fabe86b3 | updated: 2026-06-30 -->

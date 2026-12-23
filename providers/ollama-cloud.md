@@ -13,14 +13,14 @@ Ollama Cloud provides hosted inference for Ollama-compatible models. GoClaw conn
 ```json
 {
   "providers": {
-    "ollama-cloud": {
-      "provider_type": "ollama-cloud",
-      "api_key": "your-ollama-cloud-api-key",
-      "api_base": "https://api.ollama.ai/v1"
+    "ollama_cloud": {
+      "api_key": "your-ollama-cloud-api-key"
     }
   }
 }
 ```
+
+The config key and `provider_type` are `ollama_cloud`, and this block registers a provider named `ollama-cloud`, so use that name as the agent's `provider`. You can set the key with `GOCLAW_OLLAMA_CLOUD_API_KEY` instead. `api_base` defaults to `https://ollama.com/v1`.
 
 ## What's Next
 

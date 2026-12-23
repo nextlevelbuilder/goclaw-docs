@@ -6,15 +6,16 @@
 
 ## Tổng quan
 
-GoClaw sử dụng lớp caching chung để giảm các truy vấn database lặp lại. Ba cache instance được tạo khi khởi động:
+GoClaw sử dụng lớp caching chung để giảm các truy vấn database lặp lại. Hai cache instance được tạo khi khởi động:
 
 | Cache instance | Key prefix | Lưu trữ gì |
 |----------------|------------|-------------|
 | `ctx:agent` | Context file cấp agent | `SOUL.md`, `IDENTITY.md`, v.v. theo agent |
 | `ctx:user` | Context file cấp user | Context file per-user theo key `agentID:userID` |
-| `grp:writers` | Danh sách file writer nhóm | Danh sách quyền writer theo key `agentID:groupID` |
 
-Cả ba instance đều dùng chung TTL: **5 phút**.
+Cả hai instance đều dùng chung TTL: **5 phút**.
+
+Quyền ghi file của nhóm được cache riêng, bên trong permission store: chỉ in-memory, trong 60 giây.
 
 Có hai backend:
 

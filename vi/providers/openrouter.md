@@ -6,7 +6,7 @@
 
 ## Tổng quan
 
-OpenRouter là một LLM aggregator cung cấp một unified endpoint tương thích OpenAI. GoClaw dùng chung cách triển khai `OpenAIProvider` cho OpenRouter, với một điểm quan trọng: model ID phải bao gồm provider prefix (ví dụ: `anthropic/claude-sonnet-4-5-20250929`). Nếu bạn truyền tên model không có prefix, GoClaw tự động fallback về model mặc định đã cấu hình.
+OpenRouter là một LLM aggregator cung cấp một unified endpoint tương thích OpenAI. GoClaw dùng chung cách triển khai `OpenAIProvider` cho OpenRouter, với một điểm quan trọng: model ID phải bao gồm provider prefix (ví dụ: `anthropic/claude-sonnet-4-5-20250929`). Nếu bạn truyền tên model không có prefix cho provider trong `config.json`, GoClaw tự động fallback về model mặc định của provider đó.
 
 ## Điều kiện tiên quyết
 
@@ -25,7 +25,7 @@ OpenRouter là một LLM aggregator cung cấp một unified endpoint tương th
 }
 ```
 
-Base URL mặc định là `https://openrouter.ai/api/v1`. Không cần đặt `api_base` trừ khi bạn dùng proxy.
+Provider này luôn dùng `https://openrouter.ai/api/v1`; đặt `api_base` trong block này không thay đổi được điều đó. Để đi qua proxy, thêm một provider OpenRouter từ dashboard và đặt API base ở đó.
 
 ## Cấu hình qua Dashboard
 
@@ -48,14 +48,14 @@ Xem toàn bộ model tại [openrouter.ai/models](https://openrouter.ai/models).
 
 ## Cách hoạt động của resolveModel
 
-Logic `resolveModel()` của GoClaw áp dụng riêng cho OpenRouter:
+Logic `resolveModel()` của GoClaw áp dụng cho provider OpenRouter được cấu hình trong `config.json`:
 
 - Nếu model string có `/` → dùng nguyên như vậy
-- Nếu model string không có `/` → fallback về model mặc định đã cấu hình trong provider
+- Nếu model string không có `/` → fallback về model mặc định của provider, `anthropic/claude-sonnet-4-5-20250929`
 
-Điều này tránh việc gửi tên model không có prefix (như `claude-sonnet-4-5`) mà OpenRouter sẽ từ chối.
+Điều này tránh việc gửi tên model không có prefix (như `claude-sonnet-4-5`) mà OpenRouter sẽ từ chối. Provider được thêm từ dashboard không có model mặc định để fallback, nên luôn đặt ID đầy đủ dạng `provider/model-name` cho các agent dùng chúng.
 
-Để đặt model mặc định cho OpenRouter trong agent config:
+Để đặt model cho một agent:
 
 ```json
 {
@@ -73,7 +73,7 @@ GoClaw tự động gửi header nhận dạng với mọi request đến OpenRo
 | `HTTP-Referer` | `https://goclaw.sh` | Nhận dạng site cho bảng xếp hạng OpenRouter |
 | `X-Title` | `GoClaw` | Tên app hiển thị trong OpenRouter analytics |
 
-Các header này được gửi cho cả provider cấu hình qua config-file và dashboard. Không cần cấu hình — tự động áp dụng.
+Các header này được gửi cho cả provider OpenRouter cấu hình qua config-file và dashboard. Không cần cấu hình. Provider mà bạn tạo hoặc sửa trong dashboard bắt đầu gửi các header này sau lần restart gateway tiếp theo.
 
 ## Tính năng được hỗ trợ
 
@@ -93,7 +93,7 @@ OpenRouter chuyển tiếp hầu hết tính năng đến provider model bên d�
 |---|---|---|
 | `HTTP 401` | API key không hợp lệ | Kiểm tra key bắt đầu bằng `sk-or-` |
 | Model not found | Thiếu provider prefix | Dùng định dạng `provider/model-name` |
-| Model không có prefix fallback về default | Hành vi của `resolveModel()` | Luôn bao gồm `/` trong model ID với OpenRouter |
+| Model không có prefix fallback về default hoặc thất bại | Hành vi của `resolveModel()` | Luôn bao gồm `/` trong model ID với OpenRouter |
 | `HTTP 402` | Không đủ credits | Nạp thêm tiền vào tài khoản OpenRouter |
 | Tính năng không được hỗ trợ | Giới hạn của model bên dưới | Kiểm tra khả năng model tại openrouter.ai/models |
 

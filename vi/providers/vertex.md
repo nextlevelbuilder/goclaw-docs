@@ -28,8 +28,8 @@ Ví dụ project `acme-prod` và region `us-central1` sẽ tới `https://us-cen
 
 Khi provider khởi động, nó duyệt các nguồn credential theo thứ tự sau và dừng ở nguồn đầu tiên có giá trị:
 
-1. **Inline JSON** — `credentials_json` (field Settings trong DB) hoặc `providers.vertex.api_key` (config.json). Dán toàn bộ JSON service-account.
-2. **File path** — `credentials_file` đường dẫn trên ổ đĩa. **Chỉ dành cho operator.** Path này được đọc trực tiếp bởi process gateway; tuyệt đối đừng expose qua admin UI nếu chưa có allowlist path nghiêm ngặt.
+1. **Inline JSON** — field API key của provider tạo từ dashboard, hoặc `providers.vertex.api_key` trong config.json. Dán toàn bộ JSON service-account.
+2. **File path** — `providers.vertex.credentials_file` trong config.json, hoặc `GOCLAW_VERTEX_CREDENTIALS_FILE`. Path này được đọc từ ổ đĩa bởi process gateway. Provider tạo từ dashboard không hỗ trợ cách này.
 3. **Application Default Credentials** — fallback về `GOOGLE_APPLICATION_CREDENTIALS`, creds user gcloud, hoặc metadata server của GCP. ADC discovery giới hạn ở 10 giây để metadata server thiếu không treo startup.
 
 ## Cấu hình qua config.json
@@ -67,7 +67,7 @@ Tạo provider tại **Settings → Providers → Add provider** với `provider
 }
 ```
 
-API key và settings được mã hoá at-rest bằng AES-256-GCM. Provider chạy từ DB cũng tuân theo thứ tự credential ở trên — để trống `api_key` nếu host gateway dùng ADC.
+API key được mã hoá at-rest bằng AES-256-GCM. Provider tạo từ dashboard dùng service-account JSON trong `api_key`, hoặc ADC trên host gateway nếu bạn để trống.
 
 ## Model được hỗ trợ
 
@@ -97,10 +97,8 @@ Giá trị sai format sẽ fail ngay khi startup. Nếu bạn truyền `api_base
 
 ```json
 {
-  "model": "google/gemini-2.0-flash-001",
-  "options": {
-    "temperature": 0.2
-  }
+  "provider": "vertex",
+  "model": "google/gemini-2.0-flash-001"
 }
 ```
 
@@ -128,7 +126,7 @@ Vì Vertex dùng adapter `OpenAIProvider`, mọi request đều tôn trọng ove
 
 ## Streaming, tools, vision
 
-Provider Vertex nói OpenAI ChatCompletions cùng code path với adapter `openai` và `gemini`. Streaming, function/tool calling, và image input hoạt động giống như `openai` hay `gemini`. Extended thinking trên Gemini 2.5 được map từ `thinking_level` sang `reasoning_effort` tự động (xem [Gemini](/provider-gemini) để biết chi tiết thought_signature passback).
+Provider Vertex nói OpenAI ChatCompletions cùng code path với adapter `openai` và `gemini`. Streaming, function/tool calling, và image input hoạt động giống như `openai` hay `gemini`. Extended thinking trên Gemini 2.5 được map từ `thinking_level` sang `reasoning_effort` tự động, trong đó `medium` được gửi thành `high` (xem [Gemini](/provider-gemini) để biết chi tiết thought_signature passback).
 
 ## Troubleshooting
 
@@ -136,7 +134,7 @@ Provider Vertex nói OpenAI ChatCompletions cùng code path với adapter `opena
 |-----|-------------|----------------|
 | `vertex: project_id is required` | Thiếu project hoặc region | Set cả `project_id` và `region` |
 | `vertex: invalid project_id` | ID có chữ hoa, gạch dưới, hoặc sai độ dài | Dùng project ID GCP chuẩn (6–30 lowercase) |
-| `vertex: application default credentials not found` | Không có nguồn ADC trên host | Set `GOOGLE_APPLICATION_CREDENTIALS`, truyền `credentials_file`, hoặc chạy trên GCP |
+| `vertex: application default credentials not found` | Không có nguồn ADC trên host | Set `GOOGLE_APPLICATION_CREDENTIALS`, set `credentials_file` trong config.json, hoặc chạy trên GCP |
 | `vertex: parse inline credentials` | `api_key` không phải service-account JSON hợp lệ | Paste nguyên file JSON, không sửa |
 | `403 Permission denied` từ Vertex | Service account thiếu role | Gán `roles/aiplatform.user` |
 | `HTTP 429` | Vượt quota | Xin tăng quota trong GCP console; GoClaw tự retry |

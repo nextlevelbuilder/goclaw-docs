@@ -6,7 +6,7 @@
 
 ## 概述
 
-Claude CLI provider 与 GoClaw 中的其他 provider 截然不同。它不发送 HTTP 请求到 API，而是调用安装在本机的 `claude` 二进制文件。GoClaw 将用户消息转发给 CLI，CLI 负责管理其余一切：会话历史、工具执行（Bash、文件编辑、网络搜索等）、MCP 集成和上下文。
+Claude CLI provider 与 GoClaw 中的其他 provider 截然不同。它不发送 HTTP 请求到 API，而是调用安装在本机的 `claude` 二进制文件。GoClaw 将用户消息转发给 CLI，CLI 负责管理 agent 循环：会话历史、工具调用和上下文。工具本身（shell 命令、文件编辑、网络搜索等）由 GoClaw 通过 MCP 桥接提供；CLI 自带的同类工具被关闭。
 
 这意味着 agent 可以运行真实的终端命令、编辑文件、浏览网页、使用任何 MCP server——全部通过现有的 Claude 订阅，无需 API key。
 
@@ -36,7 +36,7 @@ Claude CLI provider 与 GoClaw 中的其他 provider 截然不同。它不发送
     "claude_cli": {
       "cli_path": "claude",
       "model": "sonnet",
-      "base_work_dir": "~/.goclaw/cli-workspaces",
+      "base_work_dir": "/var/goclaw/cli-workspaces",
       "perm_mode": "bypassPermissions"
     }
   },
@@ -49,13 +49,13 @@ Claude CLI provider 与 GoClaw 中的其他 provider 截然不同。它不发送
 }
 ```
 
-所有字段均可选——默认值适用于大多数场景：
+`cli_path` 为必填：若未设置它（或 `GOCLAW_CLAUDE_CLI_PATH` 环境变量），provider 不会注册。其他字段均可选：
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `cli_path` | `"claude"` | `claude` 二进制文件路径（若不在 `$PATH` 中，使用完整路径） |
+| `cli_path` | 必填 | `claude`，或 `claude` 二进制文件路径（若不在 `$PATH` 中，使用完整路径） |
 | `model` | `"sonnet"` | 模型别名：`sonnet`、`opus` 或 `haiku` |
-| `base_work_dir` | `~/.goclaw/cli-workspaces` | 每个会话工作区的基础目录 |
+| `base_work_dir` | `<data dir>/cli-workspaces`（除非设置了 `GOCLAW_DATA_DIR`，否则为 `~/.goclaw/data/cli-workspaces`） | 每个会话工作区的基础目录。使用绝对路径；`~` 不会被展开 |
 | `perm_mode` | `"bypassPermissions"` | CLI 权限模式（见下文） |
 
 ## 模型
@@ -90,6 +90,7 @@ GoClaw 将 agent 的系统提示写入会话工作区中的 `CLAUDE.md` 文件�
 {
   "providers": {
     "claude_cli": {
+      "cli_path": "claude",
       "perm_mode": "default"
     }
   }
@@ -104,19 +105,11 @@ GoClaw 可向 CLI 注入安全钩子，以强制执行 shell 拒绝模式和工�
 
 ## MCP 配置透传
 
-若在 GoClaw 中配置了 MCP server，provider 会构建 MCP 配置文件并通过 `--mcp-config` 传递给 CLI。当 MCP 配置存在时，GoClaw 禁用 CLI 的内置工具（Bash、Edit、Read、Write 等），所有工具执行均通过 GoClaw 受控的 MCP 桥接路由。
+provider 会构建 MCP 配置文件，其中包含 GoClaw 自己的 MCP 桥接以及你配置的所有 MCP server，并通过 `--mcp-config` 传递给 CLI。当 MCP 配置存在时，GoClaw 禁用 CLI 的内置工具（Bash、Edit、Read、Write 等），所有工具执行均通过 GoClaw 受控的 MCP 桥接路由。由于桥接是配置的一部分，即使你没有配置自己的 MCP server，这一点同样适用。
 
 ## 禁用内置工具
 
-在选项中设置 `disable_tools: true` 以禁用所有 CLI 工具。适用于纯文本生成任务，不希望 CLI 运行任何命令：
-
-```json
-{
-  "options": {
-    "disable_tools": true
-  }
-}
-```
+此处无需任何配置：如上所述，聊天请求运行时 CLI 内置的 shell、文件和网络工具已被禁用。GoClaw 没有与此相关的 agent 或 provider 设置。
 
 ## 调试
 
@@ -135,7 +128,9 @@ GOCLAW_DEBUG=1 ./goclaw
 ```json
 {
   "providers": {
-    "claude_cli": {}
+    "claude_cli": {
+      "cli_path": "claude"
+    }
   },
   "agents": {
     "defaults": {
@@ -175,7 +170,7 @@ GOCLAW_DEBUG=1 ./goclaw
 | 会话未恢复 | 会话文件缺失或工作目录已变更 | 检查 `~/.claude/projects/` 中的会话文件；确保 `base_work_dir` 稳定 |
 | CLI 交互式询问确认 | `perm_mode` 未设置为 `bypassPermissions` | 在配置中设置 `perm_mode: "bypassPermissions"` |
 | 首次响应慢 | CLI 冷启动 + 授权检查 | 首次运行时预期行为；同一会话的后续调用更快 |
-| `CLAUDE_*` 环境变量引起冲突 | 嵌套 CLI 会话检测 | GoClaw 在启动子进程前过滤所有 `CLAUDE_*` 环境变量 |
+| `CLAUDE_*` 环境变量引起冲突 | 嵌套 CLI 会话检测 | GoClaw 在启动子进程前过滤 `CLAUDE*` 环境变量，但 `CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CODE_EFFORT_LEVEL` 和 `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` 除外 |
 
 ## 下一步
 

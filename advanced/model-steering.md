@@ -113,26 +113,29 @@ flowchart TD
 
     CH["Channel Formatting Hint"] -.-> PH3
     SR["System Prompt Reminders"] -.-> PH3
+    TN["Team Task Reminder"] -.-> PH3
 
-    BH["Budget Hint (75%)"] -.-> PH4
+    BH["Budget Hint (70% / 90%)"] -.-> PH4
     OT["Output Truncation Hint"] -.-> PH4
-    SE["Skill Nudge (70% / 90%)"] -.-> PH4
-    TN["Team Progress Nudge (every 6 iter)"] -.-> PH4
 
     SH["Sandbox Error Hint"] -.-> PH5
     TC["Task Creation Guide"] -.-> PH5
+
+    LOOP --> FR["Final reply"]
+    SE["Skill Nudge"] -.-> FR
 ```
 
 ### 8 Hint Types
 
 #### 1. Budget Hints — Preventing Directionless Looping
 
-Fires when the model uses up its iteration budget without producing a text response:
+Fires as the model uses up its iteration budget, whether or not it has produced text yet:
 
 | Trigger | Injected Message |
 |---------|-----------------|
-| 75% of iterations used, no text response yet | "You've used 75% of your budget. Start synthesizing results." |
-| Max iterations reached | Loop stops and returns final result |
+| 70% of iterations used | "[System] You have used 70% of your iteration budget. Start wrapping up your work." |
+| 90% of iterations used | "[System] URGENT: You are at 90% of your iteration budget. Wrap up immediately — deliver final results now." |
+| Final iteration | Tools are removed and the model is told to summarize its findings and respond |
 
 This is especially effective with small models — instead of letting them loop indefinitely, it forces early summarization.
 
@@ -148,18 +151,17 @@ Small models often don't recognize that their output was truncated. This hint ex
 
 | Trigger | Content |
 |---------|---------|
-| 70% of iteration budget used | Suggests creating a skill to reuse the current workflow |
-| 90% of iteration budget used | Stronger reminder about skill creation |
+| `skill_evolve` is on and the run made at least `skill_nudge_interval` tool calls (default 15) | A postscript on the final reply that offers to save the process as a reusable skill |
 
-These hints are **ephemeral** (not persisted to session history) and support **i18n** (en/vi/zh).
+Unlike the other hints, this one is part of the reply that the user sees. It supports **i18n** (en/vi/zh).
 
 #### 4. Team Progress Nudges — Progress Reporting Reminders
 
-Every 6 iterations when the agent is working on a team task:
+Added once, in front of the user message, before the first LLM call when the agent is working on a team task:
 
-> `[System] You're at iteration 12/20 (~60% budget) for task #3: 'Implement auth module'. Report progress now: team_tasks(action="progress", percent=60, text="...")`
+> `[System] You are working on team task #3: "Implement auth module". Stay focused on this task. Your final response becomes the task result — make it clear and complete. For long tasks, report progress: team_tasks(action="progress", percent=50, text="status").`
 
-Without this, small models tend to forget to call progress reporting → the lead agent doesn't know the status → bottleneck.
+A team lead gets a similar reminder that lists the team's pending and in-progress tasks. Without these, small models tend to forget to call progress reporting → the lead agent doesn't know the status → bottleneck.
 
 #### 5. Sandbox Error Hints — Explaining Environment Errors
 
@@ -193,24 +195,25 @@ Especially useful when small models (MiniMax, Qwen) act as lead agents — they 
 
 #### 8. System Prompt Reminders — Recency Zone Reinforcement
 
-Injected at the end of the system prompt (the "recency zone" — the part the model pays most attention to):
-- Reminder to search memory before answering
+Injected at the end of the system prompt (the "recency zone" — the part the model pays most attention to), in `full` prompt mode only:
 - Persona/character reinforcement if the agent has a custom identity
-- Onboarding nudges for new users
+- Reminder to follow the AGENTS.md rules: `NO_REPLY` when silent, and match the user's language
+
+Memory search guidance and onboarding instructions for new users sit earlier in the prompt.
 
 ### Hint Summary Table
 
 | Hint | Trigger | Ephemeral? | Injection Point |
 |------|---------|:----------:|-----------------|
-| Budget 75% | iteration == max×¾, no text yet | Yes | Message list (Phase 4) |
-| Output Truncation | `finish_reason == "length"` | Yes | Message list (Phase 4) |
-| Skill Nudge 70% | iteration/max ≥ 0.70 | Yes | Message list (Phase 4) |
-| Skill Nudge 90% | iteration/max ≥ 0.90 | Yes | Message list (Phase 4) |
-| Team Progress | iteration % 6 == 0 and has TeamTaskID | Yes | Message list (Phase 4) |
+| Budget 70% | iteration/max ≥ 0.70 | No | Message list (Phase 4) |
+| Budget 90% | iteration/max ≥ 0.90 | No | Message list (Phase 4) |
+| Output Truncation | `finish_reason == "length"` | No | Message list (Phase 4) |
+| Skill Nudge | `skill_evolve` on and tool calls ≥ `skill_nudge_interval` | No | End of the final reply |
+| Team Task | Run has TeamTaskID, or agent leads a team with active tasks | Yes | User message prefix (Phase 3) |
 | Sandbox Error | Pattern match on stderr/exit code | No | Tool result suffix (Phase 5) |
 | Channel Format | Channel type == "zalo" etc. | No | System prompt (Phase 3) |
 | Task Creation | `team_tasks` list/search response | No | Tool result JSON (Phase 5) |
-| Memory/Persona | Config flags | No | System prompt (Phase 3) |
+| Persona/AGENTS.md | `full` prompt mode | No | System prompt (Phase 3) |
 
 ---
 
@@ -237,7 +240,7 @@ flowchart TD
     TOOL -->|other| SAFE[Allow]
 
     subgraph SDG["Layer 2: Shell Deny Groups"]
-        SDG1["15 categories, 200+ patterns"]
+        SDG1["15 categories, 100+ patterns"]
         SDG2["Per-agent overrides"]
     end
 
@@ -365,11 +368,9 @@ flowchart TD
     subgraph HINT["HINT"]
         HINT_INJECT["Sandbox hints"]
         HINT_INJECT --> BUDGET["Budget / truncation hints"]
-        BUDGET --> PROGRESS["Progress nudges"]
-        PROGRESS --> SKILL_EVO["Skill evolution nudges"]
     end
 
-    SKILL_EVO --> LLM([LLM continues iteration])
+    BUDGET --> LLM([LLM continues iteration])
     LLM --> TOOL_CALL
 ```
 
@@ -394,13 +395,13 @@ Beyond the runtime steering layers, GoClaw applies **prompt-level steering** by 
 | Mode | Who gets it | Sections included |
 |------|-------------|------------------|
 | `full` | Main user-facing agents | All sections — persona, skills, MCP, memory, spawn guidance, recency reinforcements |
-| `task` | Enterprise automation agents | Lean but capable — execution bias, skills search, memory slim, safety slim |
-| `minimal` | Subagents spawned via `spawn` | Reduced — tooling, safety, workspace, pinned skills only |
-| `none` | Identity-only (rare) | Identity line only, no tooling guidance |
+| `task` | Enterprise automation agents; subagent and cron sessions | Lean but capable — execution bias, skills search, memory slim, safety slim |
+| `minimal` | Heartbeat sessions and memory flush | Reduced — tooling, safety, workspace, pinned skills only |
+| `none` | Agents that need the smallest prompt (rare) | Identity line, tooling, safety slim, pinned skills, MCP tool search, workspace, project context files, runtime |
 
 **3-layer resolution** (highest priority wins):
 
-1. **Runtime override** — caller passes explicit mode (e.g. subagent dispatch sets `minimal`)
+1. **Runtime override** — caller passes explicit mode (e.g. memory flush sets `minimal`)
 2. **Auto-detect** — heartbeat sessions → `minimal`; subagent/cron sessions → `task` (capped)
 3. **Agent config** — `prompt_mode` field in agent config
 4. **Default** — `full`
@@ -462,13 +463,13 @@ GoClaw also applies **SOUL echo** for GPT/ChatGPT providers: a compact `## Style
 | Shell command silently rejected | Hit a deny group | Check agent logs for `shell_deny` block; admin can add per-agent override if needed |
 | SKILL.md write fails with guard error | Content matched a security rule | Review SKILL.md for obfuscated commands, credential references, or path traversal |
 | Prompt injection warning in logs | User message matched an `injection_action: warn` pattern | Expected behavior; upgrade to `block` if you want hard rejection |
-| Small model forgets to report team progress | Team progress nudge requires `TeamTaskID` to be set | Ensure the task was assigned via the `team_tasks` tool |
+| Small model forgets to report team progress | The team task reminder requires `TeamTaskID` to be set, and is sent only once per run | Ensure the task was assigned via the `team_tasks` tool |
 
 ---
 
 ## Model Fallback
 
-When a provider call fails with a non-recoverable error, GoClaw can automatically retry the same request against a different provider and model. This is configured per-agent with the `model_fallback` field.
+When a provider call fails with a recognized error (see the table below), GoClaw can automatically retry the same request against a different provider and model. This is configured per-agent with the `model_fallback` field.
 
 ### How It Works
 
@@ -482,7 +483,7 @@ flowchart TD
     SKIP --> NEXT
     NEXT -->|Success| RESP
     NEXT -->|Permanent error\n(billing, model_not_found, auth_permanent, format)| NEXTMODEL["Skip to next candidate"]
-    NEXT -->|context_overflow| ABORT([Return error — no fallback])
+    NEXT -->|context_overflow or unknown| ABORT([Return error — no fallback])
     NEXTMODEL --> NEXT
     NEXT -->|All candidates exhausted| ERR([FailoverSummaryError])
 ```
@@ -499,13 +500,16 @@ flowchart TD
 | Auth (permanent) | 401 / 403 with revoked/deactivated | Try next candidate |
 | Model not found | 404 with model pattern | Try next candidate |
 | Invalid format | 400 `tool_call`/`invalid_request` | Try next candidate |
+| Server error | Any other 5xx | Try next candidate |
+| Content policy | Safety refusal patterns | Try next candidate |
 | Context overflow | Context/token limit patterns | **Stop — no fallback** |
+| Unknown | Anything not matched above | **Stop — no fallback** |
 
 **Stream safety:** Once a streaming response has started emitting content, GoClaw does not fall back — partial output is returned as-is rather than silently discarded.
 
 ### Cooldown Tracking
 
-When `cooldown_enabled` is `true` (the default), failed providers enter a cooldown window. Subsequent requests skip candidates in cooldown. A probe attempt is sent after the cooldown expires to test recovery.
+When `cooldown_enabled` is `true` (the default), failed providers enter a cooldown window. Subsequent requests skip candidates in cooldown, except for one probe request per candidate at most every 30 seconds to test recovery. The first request after a candidate's first failure is let through as a probe. When the cooldown expires, the candidate is simply available again, and a success at any point clears the cooldown.
 
 | Failure reason | Cooldown duration |
 |----------------|:-----------------:|
@@ -517,7 +521,9 @@ When `cooldown_enabled` is `true` (the default), failed providers enter a cooldo
 | Billing | 5 min |
 | Model not found | 1 hr |
 | Format error | 5 min |
-| Unknown | 30 s |
+| Server error, content policy, unknown | 30 s |
+
+After more than 5 overloaded failures in a row, the overloaded cooldown doubles to 120 s.
 
 Cooldown state is **in-memory only** and does not survive a gateway restart.
 
@@ -548,7 +554,7 @@ Set `model_fallback` on an agent via the HTTP API or PATCH endpoint:
 | `strategy` | string | `"priority_order"` | Fallback strategy. Only `"priority_order"` is supported — candidates are tried in the order listed. |
 | `candidates` | array | `[]` | Ordered list of `{provider, model}` pairs to try after the primary fails. Duplicates are deduplicated. Empty array → feature inactive even if `enabled: true`. |
 | `max_attempts` | integer | `0` | Maximum total candidates to try (primary + fallbacks). `0` means no cap. |
-| `cooldown_enabled` | boolean | `true` | Tracks failed providers in-memory and skips them during their cooldown window. |
+| `cooldown_enabled` | boolean | `true` | Tracks failed providers in-memory and skips them during their cooldown window, apart from periodic probes. |
 
 **Semantics:**
 - The agent's configured `provider` + `model` is always the primary (index 0).

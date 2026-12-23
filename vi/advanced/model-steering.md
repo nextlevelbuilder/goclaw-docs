@@ -113,26 +113,29 @@ flowchart TD
 
     CH["Hint Định dạng Channel"] -.-> PH3
     SR["Nhắc nhở System Prompt"] -.-> PH3
+    TN["Nhắc nhở Team Task"] -.-> PH3
 
-    BH["Hint Ngân sách (75%)"] -.-> PH4
+    BH["Hint Ngân sách (70% / 90%)"] -.-> PH4
     OT["Hint Truncation Output"] -.-> PH4
-    SE["Skill Nudge (70% / 90%)"] -.-> PH4
-    TN["Nudge Tiến độ Team (mỗi 6 iter)"] -.-> PH4
 
     SH["Hint Lỗi Sandbox"] -.-> PH5
     TC["Hướng dẫn Tạo Task"] -.-> PH5
+
+    LOOP --> FR["Reply cuối cùng"]
+    SE["Skill Nudge"] -.-> FR
 ```
 
 ### 8 Loại Hint
 
 #### 1. Budget Hints — Ngăn Vòng lặp Vô định hướng
 
-Kích hoạt khi model dùng hết ngân sách iteration mà không tạo ra text response:
+Kích hoạt khi model dùng dần hết ngân sách iteration, dù đã tạo ra text hay chưa:
 
 | Trigger | Message được tiêm |
 |---------|------------------|
-| Đã dùng 75% iteration, chưa có text response | "Bạn đã dùng 75% ngân sách. Hãy bắt đầu tổng hợp kết quả." |
-| Đạt max iteration | Loop dừng và trả về kết quả cuối cùng |
+| Đã dùng 70% iteration | "[System] You have used 70% of your iteration budget. Start wrapping up your work." |
+| Đã dùng 90% iteration | "[System] URGENT: You are at 90% of your iteration budget. Wrap up immediately — deliver final results now." |
+| Iteration cuối cùng | Tool bị gỡ bỏ và model được yêu cầu tóm tắt những gì tìm được rồi trả lời |
 
 Đặc biệt hiệu quả với model nhỏ — thay vì để chúng lặp vô tận, buộc tổng hợp sớm.
 
@@ -148,18 +151,17 @@ Model nhỏ thường không nhận ra output của mình bị cắt. Hint này 
 
 | Trigger | Nội dung |
 |---------|---------|
-| Đã dùng 70% ngân sách iteration | Gợi ý tạo skill để tái sử dụng workflow hiện tại |
-| Đã dùng 90% ngân sách iteration | Nhắc nhở mạnh hơn về việc tạo skill |
+| `skill_evolve` đang bật và lần chạy đã thực hiện ít nhất `skill_nudge_interval` tool call (mặc định 15) | Phần tái bút ở cuối reply cuối cùng, đề nghị lưu quy trình thành skill tái sử dụng được |
 
-Các hint này là **ephemeral** (không lưu vào lịch sử session) và hỗ trợ **i18n** (en/vi/zh).
+Khác với các hint còn lại, hint này là một phần của reply mà người dùng nhìn thấy. Nó hỗ trợ **i18n** (en/vi/zh).
 
 #### 4. Team Progress Nudges — Nhắc nhở Báo cáo Tiến độ
 
-Mỗi 6 iteration khi agent đang làm việc trên một team task:
+Được thêm một lần, đặt trước message người dùng, trước LLM call đầu tiên khi agent đang làm việc trên một team task:
 
-> `[System] Bạn đang ở iteration 12/20 (~60% ngân sách) cho task #3: 'Implement auth module'. Báo cáo tiến độ ngay: team_tasks(action="progress", percent=60, text="...")`
+> `[System] You are working on team task #3: "Implement auth module". Stay focused on this task. Your final response becomes the task result — make it clear and complete. For long tasks, report progress: team_tasks(action="progress", percent=50, text="status").`
 
-Nếu không có hint này, model nhỏ thường quên gọi hàm báo cáo tiến độ → lead agent không biết trạng thái → gây tắc nghẽn.
+Team lead nhận một lời nhắc tương tự, liệt kê các task đang chờ và đang thực hiện của team. Nếu không có các lời nhắc này, model nhỏ thường quên gọi hàm báo cáo tiến độ → lead agent không biết trạng thái → gây tắc nghẽn.
 
 #### 5. Sandbox Error Hints — Giải thích Lỗi Môi trường
 
@@ -193,24 +195,25 @@ Khi model liệt kê hoặc tìm kiếm team task, response bao gồm:
 
 #### 8. System Prompt Reminders — Tăng cường Vùng Recency
 
-Được tiêm ở cuối system prompt (vùng "recency" — nơi model chú ý nhất):
-- Nhắc tìm kiếm memory trước khi trả lời
+Được tiêm ở cuối system prompt (vùng "recency" — nơi model chú ý nhất), chỉ ở prompt mode `full`:
 - Củng cố persona/nhân vật nếu agent có danh tính tùy chỉnh
-- Nudge onboarding cho người dùng mới
+- Nhắc tuân theo các quy tắc trong AGENTS.md: `NO_REPLY` khi im lặng, và dùng đúng ngôn ngữ của người dùng
+
+Hướng dẫn tìm kiếm memory và chỉ dẫn onboarding cho người dùng mới nằm ở phần trước đó của prompt.
 
 ### Bảng tóm tắt Hint
 
 | Hint | Trigger | Ephemeral? | Điểm tiêm |
 |------|---------|:----------:|-----------|
-| Budget 75% | iteration == max×¾, chưa có text | Có | Message list (Phase 4) |
-| Output Truncation | `finish_reason == "length"` | Có | Message list (Phase 4) |
-| Skill Nudge 70% | iteration/max ≥ 0.70 | Có | Message list (Phase 4) |
-| Skill Nudge 90% | iteration/max ≥ 0.90 | Có | Message list (Phase 4) |
-| Team Progress | iteration % 6 == 0 và có TeamTaskID | Có | Message list (Phase 4) |
+| Budget 70% | iteration/max ≥ 0.70 | Không | Message list (Phase 4) |
+| Budget 90% | iteration/max ≥ 0.90 | Không | Message list (Phase 4) |
+| Output Truncation | `finish_reason == "length"` | Không | Message list (Phase 4) |
+| Skill Nudge | `skill_evolve` bật và số tool call ≥ `skill_nudge_interval` | Không | Cuối reply cuối cùng |
+| Team Task | Lần chạy có TeamTaskID, hoặc agent dẫn dắt một team có task đang hoạt động | Có | Tiền tố của message người dùng (Phase 3) |
 | Sandbox Error | Khớp pattern trên stderr/exit code | Không | Tool result suffix (Phase 5) |
 | Channel Format | Loại channel == "zalo" v.v. | Không | System prompt (Phase 3) |
 | Task Creation | Response `team_tasks` list/search | Không | Tool result JSON (Phase 5) |
-| Memory/Persona | Config flags | Không | System prompt (Phase 3) |
+| Persona/AGENTS.md | Prompt mode `full` | Không | System prompt (Phase 3) |
 
 ---
 
@@ -237,7 +240,7 @@ flowchart TD
     TOOL -->|khác| SAFE[Cho phép]
 
     subgraph SDG["Tầng 2: Shell Deny Groups"]
-        SDG1["15 danh mục, 200+ patterns"]
+        SDG1["15 danh mục, 100+ patterns"]
         SDG2["Override theo từng agent"]
     end
 
@@ -365,11 +368,9 @@ flowchart TD
     subgraph HINT["HINT"]
         HINT_INJECT["Hint lỗi sandbox"]
         HINT_INJECT --> BUDGET["Hint ngân sách / truncation"]
-        BUDGET --> PROGRESS["Nudge tiến độ"]
-        PROGRESS --> SKILL_EVO["Nudge skill evolution"]
     end
 
-    SKILL_EVO --> LLM([LLM tiếp tục iteration])
+    BUDGET --> LLM([LLM tiếp tục iteration])
     LLM --> TOOL_CALL
 ```
 
@@ -394,9 +395,9 @@ Ngoài các tầng điều hướng runtime, GoClaw còn áp dụng **điều h�
 | Mode | Đối tượng | Phần bao gồm |
 |------|-----------|--------------|
 | `full` | Agent tương tác trực tiếp với người dùng | Tất cả — persona, skills, MCP, memory, spawn guidance |
-| `task` | Agent tự động hóa doanh nghiệp | Gọn nhẹ nhưng đủ năng lực — execution bias, skills search, safety slim |
-| `minimal` | Subagent spawn bởi `spawn` | Rút gọn — tooling, safety, workspace, chỉ pinned skills |
-| `none` | Chỉ identity (hiếm dùng) | Chỉ dòng identity |
+| `task` | Agent tự động hóa doanh nghiệp; session subagent và cron | Gọn nhẹ nhưng đủ năng lực — execution bias, skills search, memory slim, safety slim |
+| `minimal` | Session heartbeat và memory flush | Rút gọn — tooling, safety, workspace, chỉ pinned skills |
+| `none` | Agent cần prompt nhỏ nhất (hiếm dùng) | Dòng identity, tooling, safety slim, pinned skills, MCP tool search, workspace, các file project context, runtime |
 
 **Ưu tiên phân giải** (cao nhất thắng): runtime override → auto-detect (heartbeat/subagent/cron) → agent config → mặc định (`full`).
 
@@ -434,13 +435,13 @@ Với Anthropic provider, GoClaw chia system prompt tại một marker ẩn:
 | Lệnh shell bị từ chối im lặng | Khớp một deny group | Kiểm tra agent log tìm block `shell_deny`; admin có thể thêm override cho agent nếu cần |
 | Ghi SKILL.md thất bại với lỗi guard | Nội dung khớp một quy tắc bảo mật | Xem lại SKILL.md tìm lệnh obfuscated, tham chiếu credential hoặc path traversal |
 | Cảnh báo prompt injection trong log | Message người dùng khớp pattern với `injection_action: warn` | Hành vi bình thường; nâng lên `block` nếu muốn từ chối cứng |
-| Model nhỏ quên báo cáo tiến độ team | Team progress nudge yêu cầu `TeamTaskID` được set | Đảm bảo task được giao qua tool `team_tasks` |
+| Model nhỏ quên báo cáo tiến độ team | Lời nhắc team task yêu cầu `TeamTaskID` được set, và chỉ được gửi một lần mỗi lần chạy | Đảm bảo task được giao qua tool `team_tasks` |
 
 ---
 
 ## Model Fallback
 
-Khi một provider call thất bại với lỗi không thể phục hồi, GoClaw có thể tự động thử lại request đó với một provider và model khác. Tính năng này được cấu hình theo từng agent qua trường `model_fallback`.
+Khi một provider call thất bại với lỗi nhận diện được (xem bảng bên dưới), GoClaw có thể tự động thử lại request đó với một provider và model khác. Tính năng này được cấu hình theo từng agent qua trường `model_fallback`.
 
 ### Cách hoạt động
 
@@ -454,7 +455,7 @@ flowchart TD
     SKIP --> NEXT
     NEXT -->|Thành công| RESP
     NEXT -->|Lỗi vĩnh viễn\n(billing, model_not_found, auth_permanent, format)| NEXTMODEL["Chuyển sang candidate tiếp theo"]
-    NEXT -->|context_overflow| ABORT([Trả lỗi — không fallback])
+    NEXT -->|context_overflow hoặc unknown| ABORT([Trả lỗi — không fallback])
     NEXTMODEL --> NEXT
     NEXT -->|Hết tất cả candidate| ERR([FailoverSummaryError])
 ```
@@ -471,13 +472,16 @@ flowchart TD
 | Auth (vĩnh viễn) | 401 / 403 có revoked/deactivated | Thử candidate tiếp theo |
 | Model không tìm thấy | 404 có pattern model | Thử candidate tiếp theo |
 | Format không hợp lệ | 400 `tool_call`/`invalid_request` | Thử candidate tiếp theo |
+| Lỗi server | Mọi lỗi 5xx khác | Thử candidate tiếp theo |
+| Content policy | Pattern từ chối vì an toàn | Thử candidate tiếp theo |
 | Context overflow | Pattern giới hạn context/token | **Dừng — không fallback** |
+| Không xác định | Mọi lỗi không khớp ở trên | **Dừng — không fallback** |
 
 **An toàn stream:** Khi response streaming đã bắt đầu phát nội dung, GoClaw không fallback — đầu ra từng phần được trả về nguyên vẹn thay vì bị loại bỏ.
 
 ### Cooldown Tracking
 
-Khi `cooldown_enabled` là `true` (mặc định), các provider thất bại sẽ vào trạng thái cooldown. Các request tiếp theo bỏ qua candidate đang cooldown. Một probe attempt được gửi sau khi hết cooldown để kiểm tra phục hồi.
+Khi `cooldown_enabled` là `true` (mặc định), các provider thất bại sẽ vào trạng thái cooldown. Các request tiếp theo bỏ qua candidate đang cooldown, trừ một probe request cho mỗi candidate, tối đa 30 giây một lần, để kiểm tra phục hồi. Request đầu tiên sau lần thất bại đầu tiên của một candidate được cho qua như một probe. Khi hết cooldown, candidate đơn giản là khả dụng trở lại, và một lần thành công ở bất kỳ thời điểm nào cũng xóa cooldown.
 
 | Lý do thất bại | Thời gian cooldown |
 |----------------|:-----------------:|
@@ -489,7 +493,9 @@ Khi `cooldown_enabled` là `true` (mặc định), các provider thất bại s�
 | Billing | 5 phút |
 | Model không tìm thấy | 1 giờ |
 | Format error | 5 phút |
-| Không xác định | 30 giây |
+| Lỗi server, content policy, không xác định | 30 giây |
+
+Sau hơn 5 lần thất bại overloaded liên tiếp, thời gian cooldown của overloaded tăng gấp đôi lên 120 giây.
 
 Trạng thái cooldown **chỉ lưu trong bộ nhớ** và không tồn tại qua lần khởi động lại gateway.
 
@@ -520,7 +526,7 @@ Trạng thái cooldown **chỉ lưu trong bộ nhớ** và không tồn tại qu
 | `strategy` | string | `"priority_order"` | Chiến lược fallback. Chỉ hỗ trợ `"priority_order"` — thử candidate theo thứ tự danh sách. |
 | `candidates` | array | `[]` | Danh sách các cặp `{provider, model}` theo thứ tự ưu tiên để thử sau khi primary thất bại. Trùng lặp sẽ bị loại bỏ. Mảng rỗng → tính năng không hoạt động dù `enabled: true`. |
 | `max_attempts` | integer | `0` | Tổng số candidate tối đa được thử (primary + fallback). `0` nghĩa là không giới hạn. |
-| `cooldown_enabled` | boolean | `true` | Theo dõi provider thất bại trong bộ nhớ và bỏ qua chúng trong thời gian cooldown. |
+| `cooldown_enabled` | boolean | `true` | Theo dõi provider thất bại trong bộ nhớ và bỏ qua chúng trong thời gian cooldown, trừ các probe định kỳ. |
 
 **Ngữ nghĩa:**
 - `provider` + `model` được cấu hình trên agent luôn là primary (vị trí 0).

@@ -12,15 +12,15 @@ YesScale là nền tảng AI đám mây cung cấp quyền truy cập vào nhi�
 
 ## Loại Provider
 
+YesScale không có block trong `config.json`. Thêm nó từ dashboard (**Settings → Providers**), nơi API base được điền sẵn, hoặc bằng `POST /v1/providers`:
+
 ```json
 {
-  "providers": {
-    "yescale": {
-      "provider_type": "yescale",
-      "api_key": "your-yescale-api-key",
-      "api_base": "https://api.yescale.io/v1"
-    }
-  }
+  "name": "yescale",
+  "provider_type": "yescale",
+  "api_key": "your-yescale-api-key",
+  "api_base": "https://api.yescale.one/v1",
+  "enabled": true
 }
 ```
 

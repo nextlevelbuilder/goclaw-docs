@@ -2,26 +2,11 @@
 
 # Suno
 
-> 使用 Suno 的 AI 音乐生成平台创作音乐和音频。
-
-🚧 **本页面正在建设中。** 内容即将推出——欢迎贡献！
+> GoClaw 没有集成 Suno。agent 改用 ElevenLabs 或 MiniMax 生成音乐。
 
 ## 概述
 
-Suno 是一个 AI 音乐生成 provider。GoClaw agent 可以使用 Suno 根据文本提示创作歌曲、生成背景音乐和制作音频片段。
-
-## Provider 类型
-
-```json
-{
-  "providers": {
-    "suno": {
-      "provider_type": "suno",
-      "api_key": "your-suno-api-key"
-    }
-  }
-}
-```
+Suno 不是受支持的 provider 类型，`config.json` 中的 `suno` 配置块会被忽略。要让 agent 根据文本提示创作歌曲或制作音频片段，请使用支持 ElevenLabs 和 MiniMax 的 `create_audio` 工具。配置方法参见[媒体生成](/media-generation)。
 
 ## 下一步
 
