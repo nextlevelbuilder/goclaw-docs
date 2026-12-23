@@ -4,7 +4,7 @@
 
 ## Overview
 
-OpenRouter is an LLM aggregator that exposes a unified OpenAI-compatible endpoint. GoClaw uses the same `OpenAIProvider` implementation for OpenRouter, with one important difference: model IDs must include a provider prefix (e.g. `anthropic/claude-sonnet-4-5-20250929`). If you pass an unprefixed model name, GoClaw falls back to the configured default model automatically.
+OpenRouter is an LLM aggregator that exposes a unified OpenAI-compatible endpoint. GoClaw uses the same `OpenAIProvider` implementation for OpenRouter, with one important difference: model IDs must include a provider prefix (e.g. `anthropic/claude-sonnet-4-5-20250929`). If you pass an unprefixed model name to the `config.json` provider, GoClaw falls back to that provider's default model automatically.
 
 ## Prerequisites
 
@@ -23,7 +23,7 @@ OpenRouter is an LLM aggregator that exposes a unified OpenAI-compatible endpoin
 }
 ```
 
-The default base URL is `https://openrouter.ai/api/v1`. You do not need to set `api_base` unless you are using a proxy.
+This provider always uses `https://openrouter.ai/api/v1`; an `api_base` in this block does not change it. To go through a proxy, add an OpenRouter provider from the dashboard and set its API base there.
 
 ## Dashboard Setup
 
@@ -46,14 +46,14 @@ Browse all available models at [openrouter.ai/models](https://openrouter.ai/mode
 
 ## resolveModel Behavior
 
-GoClaw's `resolveModel()` logic applies specifically to OpenRouter:
+GoClaw's `resolveModel()` logic applies to the OpenRouter provider configured in `config.json`:
 
 - If the model string contains `/` → use it as-is
-- If the model string has no `/` → fall back to the provider's configured default model
+- If the model string has no `/` → fall back to the provider's default model, `anthropic/claude-sonnet-4-5-20250929`
 
-This prevents sending bare model names (like `claude-sonnet-4-5`) that OpenRouter would reject.
+This prevents sending bare model names (like `claude-sonnet-4-5`) that OpenRouter would reject. Providers added from the dashboard have no default model to fall back to, so always give their agents a full `provider/model-name` ID.
 
-To set a default model for OpenRouter in your agent config:
+To set the model for an agent:
 
 ```json
 {
@@ -71,7 +71,7 @@ GoClaw automatically sends identification headers with every OpenRouter API requ
 | `HTTP-Referer` | `https://goclaw.sh` | Site identification for OpenRouter rankings |
 | `X-Title` | `GoClaw` | App name shown in OpenRouter analytics |
 
-These headers are sent for both config-file and dashboard-registered OpenRouter providers. No configuration needed — they are applied automatically.
+These headers are sent for both config-file and dashboard-registered OpenRouter providers. No configuration needed. A provider that you create or edit in the dashboard starts sending them after the next gateway restart.
 
 ## Supported Features
 
@@ -91,7 +91,7 @@ OpenRouter passes through most features to the underlying model provider. Availa
 |---|---|---|
 | `HTTP 401` | Invalid API key | Check key starts with `sk-or-` |
 | Model not found | Missing provider prefix | Use `provider/model-name` format |
-| Unprefixed model falls back to default | `resolveModel()` behavior | Always include `/` in model IDs for OpenRouter |
+| Unprefixed model falls back to default or fails | `resolveModel()` behavior | Always include `/` in model IDs for OpenRouter |
 | `HTTP 402` | Insufficient credits | Top up your OpenRouter account |
 | Feature not supported | Underlying model limitation | Check model capabilities at openrouter.ai/models |
 

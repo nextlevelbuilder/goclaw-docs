@@ -8,15 +8,10 @@ MiniMax provides an OpenAI-compatible API, but their native endpoint path differ
 
 ## Setup
 
-Add your MiniMax API key to `config.json`:
+Select the provider in `config.json`:
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "minimax",
@@ -29,23 +24,24 @@ Add your MiniMax API key to `config.json`:
 Store your key in `.env.local`:
 
 ```bash
-MINIMAX_API_KEY=your-minimax-api-key
+export GOCLAW_MINIMAX_API_KEY=your-minimax-api-key
 ```
 
-The default API base is `https://api.minimax.chat/v1` and GoClaw automatically routes to `/text/chatcompletion_v2` instead of the standard `/chat/completions`. You don't need to configure this manually.
+GoClaw reads this variable at startup; `$VAR` references inside `config.json` are not expanded.
+
+The default API base is `https://api.minimax.io/v1` and GoClaw automatically routes to `/text/chatcompletion_v2` instead of the standard `/chat/completions`. You don't need to configure this manually.
 
 ## Custom API Base
 
-If you use MiniMax's international endpoint:
+The `minimax` block in `config.json` always uses the built-in endpoint. To use another MiniMax endpoint or a proxy, add a provider from the dashboard or with `POST /v1/providers`, then use its name as the agent's `provider`:
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY",
-      "api_base": "https://api.minimaxi.chat/v1"
-    }
-  }
+  "name": "minimax-custom",
+  "provider_type": "minimax_native",
+  "api_key": "your-minimax-api-key",
+  "api_base": "https://api.minimaxi.chat/v1",
+  "enabled": true
 }
 ```
 
@@ -63,17 +59,11 @@ If you use MiniMax's international endpoint:
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "minimax",
       "model": "MiniMax-Text-01",
-      "max_tokens": 4096,
-      "temperature": 0.7
+      "max_tokens": 4096
     }
   }
 }
@@ -83,7 +73,7 @@ If you use MiniMax's international endpoint:
 
 | Problem | Cause | Fix |
 |---|---|---|
-| `401 Unauthorized` | Invalid API key | Verify `MINIMAX_API_KEY` in `.env.local` |
+| `401 Unauthorized` | Invalid API key | Verify `GOCLAW_MINIMAX_API_KEY` in `.env.local` |
 | `404` on chat endpoint | Wrong `api_base` region | Use the correct MiniMax endpoint for your region |
 | Empty response | Model name typo | Check MiniMax docs for exact model IDs |
 | Tool calls fail | Schema incompatibility | MiniMax follows OpenAI tool format; ensure your tool schemas are valid JSON Schema |

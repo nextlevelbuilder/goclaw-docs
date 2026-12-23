@@ -9,7 +9,7 @@ GoClaw connects to Google Gemini through its OpenAI-compatible API (`https://gen
 ## Prerequisites
 
 - A Google AI Studio API key from [aistudio.google.com](https://aistudio.google.com)
-- Or a Google Cloud project with Vertex AI enabled (use the Vertex endpoint as `api_base`)
+- Or a Google Cloud project with Vertex AI enabled (use the separate [Vertex AI](/provider-vertex) provider)
 
 ## config.json Setup
 
@@ -17,8 +17,7 @@ GoClaw connects to Google Gemini through its OpenAI-compatible API (`https://gen
 {
   "providers": {
     "gemini": {
-      "api_key": "AIza...",
-      "api_base": "https://generativelanguage.googleapis.com/v1beta/openai/"
+      "api_key": "AIza..."
     }
   }
 }
@@ -26,7 +25,7 @@ GoClaw connects to Google Gemini through its OpenAI-compatible API (`https://gen
 
 ## Dashboard Setup
 
-Go to **Settings → Providers → Gemini** in the dashboard and enter your API key and base URL. Both are stored encrypted with AES-256-GCM.
+Go to **Settings → Providers → Gemini** in the dashboard and enter your API key and base URL. The API key is stored encrypted with AES-256-GCM.
 
 ## Supported Models
 
@@ -58,17 +57,15 @@ Image and video inputs supplied by URL are handled without you downloading them 
 
 ## Thinking / Reasoning
 
-Gemini 2.5 models support extended thinking. Set `thinking_level` in your agent options:
+Gemini 2.5 models support extended thinking. Set `thinking_level` on the agent, in the dashboard or with `PUT /v1/agents/{id}`:
 
 ```json
 {
-  "options": {
-    "thinking_level": "medium"
-  }
+  "thinking_level": "high"
 }
 ```
 
-GoClaw maps this to `reasoning_effort` on the request. Thinking tokens are tracked in `Usage.ThinkingTokens`.
+GoClaw maps this to `reasoning_effort` on the request: `minimal`, `low`, and `high` pass through unchanged, and `medium` is sent as `high`. Other levels (`auto`, `none`, `xhigh`) send nothing, so Gemini applies its own default. Thinking tokens are tracked in `Usage.ThinkingTokens`.
 
 ## Common Issues
 

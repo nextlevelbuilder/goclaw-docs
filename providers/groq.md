@@ -17,8 +17,7 @@ Groq provides an OpenAI-compatible API that delivers dramatically faster token g
 {
   "providers": {
     "groq": {
-      "api_key": "gsk_...",
-      "api_base": "https://api.groq.com/openai/v1"
+      "api_key": "gsk_..."
     }
   }
 }
@@ -26,7 +25,7 @@ Groq provides an OpenAI-compatible API that delivers dramatically faster token g
 
 ## Dashboard Setup
 
-Go to **Settings → Providers → Groq** in the dashboard and enter your API key and base URL. Stored encrypted with AES-256-GCM.
+Go to **Settings → Providers → Groq** in the dashboard and enter your API key and base URL. The API key is stored encrypted with AES-256-GCM.
 
 ## Supported Models
 

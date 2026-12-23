@@ -8,6 +8,8 @@
 
 GoClaw 内置三个媒体生成工具：`create_image`、`create_video` 和 `create_audio`。每个工具使用一条 **provider 链** — 一个有优先级的 AI provider 列表，GoClaw 按顺序尝试。如果第一个 provider 失败或超时，自动切换到下一个。
 
+`create_*` 工具和下文的 `read_*` 分析工具默认禁用。请先在 dashboard 的 **Built-in Tools** 页面启用所需的每个工具，agent 才能使用。
+
 生成的文件保存到 `workspace/generated/{YYYY-MM-DD}/`，并以 `MEDIA:` 路径返回，channel 可原生渲染（内联图片、视频播放器、音频消息）。
 
 文件写入后会验证是否存在 — 如果文件不在磁盘上，工具报告错误而非返回损坏的路径。
@@ -18,7 +20,7 @@ GoClaw 内置三个媒体生成工具：`create_image`、`create_video` 和 `cre
 
 **工具：** `create_image`
 
-**默认 provider 链：** OpenRouter → Gemini → OpenAI → MiniMax → DashScope
+**默认 provider 链：** OpenRouter → Gemini → OpenAI → MiniMax → DashScope → BytePlus
 
 | 参数 | 类型 | 默认值 | 描述 |
 |-----------|------|---------|-------------|
@@ -31,9 +33,10 @@ GoClaw 内置三个媒体生成工具：`create_image`、`create_video` 和 `cre
 
 - **OpenRouter** — 默认模型：`google/gemini-2.5-flash-image`（通过带图片模态的 chat completions）
 - **Gemini** — 默认模型：`gemini-2.5-flash-image`（原生 `generateContent` API）
-- **OpenAI** — 默认模型：`dall-e-3`（通过 `/images/generations` 端点）
+- **OpenAI** — 默认模型：`gpt-image-1.5`（通过 `/images/generations` 端点）
 - **MiniMax** — 默认模型：`image-01`，直接返回 base64
 - **DashScope** — 阿里云（万象），默认模型：`wan2.6-image`，异步轮询
+- **BytePlus** — 默认模型：`seedream-5-0-260128`
 
 ---
 
@@ -41,9 +44,9 @@ GoClaw 内置三个媒体生成工具：`create_image`、`create_video` 和 `cre
 
 **工具：** `create_video`
 
-**默认 provider 链：** Gemini → MiniMax → OpenRouter
+**默认 provider 链：** Gemini → MiniMax → OpenRouter → BytePlus
 
-**默认模型：** Gemini `veo-3.1-lite-generate-preview`、MiniMax `MiniMax-Hailuo-2.3`、OpenRouter `google/veo-3.1-lite-generate-preview`
+**默认模型：** Gemini `veo-3.1-lite-generate-preview`、MiniMax `MiniMax-Hailuo-2.3`、OpenRouter `google/veo-3.1-lite-generate-preview`、BytePlus `seedance-1-5-pro`
 
 | 参数 | 类型 | 默认值 | 描述 |
 |-----------|------|---------|-------------|
@@ -59,9 +62,9 @@ GoClaw 内置三个媒体生成工具：`create_image`、`create_video` 和 `cre
 
 **示例 agent 提示词：** *"为这张产品照片添加缓慢变焦和微妙光影变化的动画"*（`image_path` 指向工作区中的图片）
 
-> **注意：** 并非所有 provider 都支持图生视频。Gemini（Veo 3.1 Lite）原生支持。链中不支持的 provider 会被自动跳过。
+> **注意：** 并非所有 provider 都支持图生视频。Gemini（Veo 3.1 Lite）原生支持。链中的其他 provider 不会被跳过：它们会忽略图片并生成文生视频结果。要确保图片被使用，请配置仅包含 Gemini 的链。
 
-视频生成较慢 — Gemini 和 MiniMax 轮询最多约 6 分钟。每个 provider 的默认超时为 120 秒，可通过链设置增大。
+视频生成较慢 — Gemini 和 MiniMax 轮询最多约 6 分钟。每个 provider 的默认超时为 600 秒，可通过链设置更改。
 
 ---
 
@@ -69,7 +72,7 @@ GoClaw 内置三个媒体生成工具：`create_image`、`create_video` 和 `cre
 
 **工具：** `create_audio`
 
-**默认 provider：** MiniMax（音乐，模型 `music-2.5+`）、ElevenLabs（音效）
+**Provider：** ElevenLabs（音乐和音效）、MiniMax（音乐，默认模型 `music-2.5+`）
 
 | 参数 | 类型 | 默认值 | 描述 |
 |-----------|------|---------|-------------|
@@ -78,26 +81,38 @@ GoClaw 内置三个媒体生成工具：`create_image`、`create_video` 和 `cre
 | `duration` | int | — | 时长（秒）— 仅适用于音效；音乐时长由歌词长度决定 |
 | `lyrics` | string | — | 音乐生成的歌词，使用 `[Verse]`、`[Chorus]` 标签 |
 | `instrumental` | bool | `false` | 纯器乐（无人声） |
-| `provider` | string | — | 强制指定 provider（如 `minimax`） |
+| `filename_hint` | string | — | 简短描述性文件名，不含扩展名（如 `rain-ambience`） |
 
 - **音效** 直接路由到 ElevenLabs（最长 30 秒）
-- **音乐** 默认使用 MiniMax，超时 300 秒。时长由歌词长度控制，而非 `duration` 参数
+- **音乐** 在设置了 `tts.elevenlabs.api_key` 时先尝试 ElevenLabs，然后在设置了 `audio.music.api_key` 时尝试 MiniMax，超时 300 秒。时长由歌词长度控制，而非 `duration` 参数
+
+MiniMax 音乐在 `config.json` 中有独立的配置块；`providers.minimax` 下的 key 不用于音乐：
+
+```json
+{
+  "audio": {
+    "music": {
+      "api_key": "your-minimax-api-key",
+      "model": "music-2.5+"
+    }
+  }
+}
+```
 
 ---
 
 ## 原生图片生成（Codex + OpenAI-compat）
 
-Codex 及 OpenAI-compat provider 支持**原生**图片生成——`image_generation` tool object 直接附加到 LLM 请求，而非走普通 provider 链中的 `create_image`。
+Codex provider 支持**原生**图片生成——`image_generation` tool object 直接附加到 LLM 请求，而非走普通 provider 链中的 `create_image`。兼容 OpenAI 的 provider 不会获得此工具；请对它们使用 `create_image`。
 
-### 三级开关（Tri-level gate）
+### 图片生成开关
 
-以下三个条件须同时满足，`image_generation` 才会被激活：
+以下两个条件须同时满足，`image_generation` 才会被激活：
 
 | 开关 | 来源 | 默认值 |
 |------|------|--------|
-| Provider 能力（`ProviderCapabilities.ImageGeneration`） | Codex 和 OpenAI-compat 自动设为 `true` | — |
+| Provider 能力（`ProviderCapabilities.ImageGeneration`） | 仅 Codex 为 `true` | — |
 | `AgentConfig.AllowImageGeneration` | agent 配置中的 `other_config.allow_image_generation` | `true` |
-| Header 退出 | 客户端发送 `x-goclaw-no-image-gen` 可按请求关闭 | 不发送 = 允许 |
 
 为特定 agent 禁用原生图片生成：
 
@@ -107,12 +122,6 @@ Codex 及 OpenAI-compat provider 支持**原生**图片生成——`image_genera
     "allow_image_generation": false
   }
 }
-```
-
-按请求退出，客户端发送 header：
-
-```
-x-goclaw-no-image-gen: 1
 ```
 
 ### Partial-image 流式输出
@@ -140,29 +149,26 @@ x-goclaw-no-image-gen: 1
 
 ## 自定义 Provider 链
 
-通过 agent config 中的 `builtin_tools.settings` 按 agent 覆盖默认链：
+在工具设置中覆盖默认链，可在 dashboard 的 **Built-in Tools** 页面操作，也可通过 API：`PUT /v1/tools/builtin/{name}` 设置全局默认值，`PUT /v1/tools/builtin/{name}/tenant-config` 为单个 tenant 覆盖。不支持按 agent 覆盖。例如，`create_image` 的请求体：
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "create_image": {
-        "providers": [
-          {
-            "provider": "openai",
-            "model": "gpt-image-1",
-            "enabled": true,
-            "timeout": 60,
-            "max_retries": 2
-          },
-          {
-            "provider": "minimax",
-            "enabled": true,
-            "timeout": 30
-          }
-        ]
+  "enabled": true,
+  "settings": {
+    "providers": [
+      {
+        "provider": "openai",
+        "model": "gpt-image-1",
+        "enabled": true,
+        "timeout": 300,
+        "max_retries": 2
+      },
+      {
+        "provider": "minimax",
+        "enabled": true,
+        "timeout": 120
       }
-    }
+    ]
   }
 }
 ```
@@ -173,9 +179,9 @@ x-goclaw-no-image-gen: 1
 |-------|---------|-------------|
 | `provider` | — | Provider 名称（须已配置 API key） |
 | `model` | 自动 | 模型覆盖 |
-| `enabled` | `true` | `false` 则跳过此条目 |
-| `timeout` | `120` | 每次尝试的超时（秒） |
-| `max_retries` | `2` | 切换到下一 provider 前的重试次数 |
+| `enabled` | `false` | 必须为 `true`，否则跳过此条目。如果没有启用任何条目，则使用内置默认链 |
+| `timeout` | `600` | 每次尝试的超时（秒） |
+| `max_retries` | `1` | 切换到下一 provider 前的总尝试次数（`1` 表示不重试） |
 
 链按顺序执行 — 第一个成功者胜出，全部失败则返回最后一个错误。
 
@@ -185,33 +191,27 @@ x-goclaw-no-image-gen: 1
 
 `read_image` 工具可配置专用的视觉 provider 链。配置后，图片路由到视觉 provider 而非内联附加到主 LLM — 适用于主模型不具备视觉能力或需要专用模型进行图片分析的场景。
 
-支持与 `create_*` 工具相同的链格式：
+支持与 `create_*` 工具相同的链格式，通过 `PUT /v1/tools/builtin/read_image` 设置：
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "read_image": {
-        "providers": [
-          { "provider": "gemini", "model": "gemini-2.5-flash", "enabled": true },
-          { "provider": "openai", "model": "gpt-4o", "enabled": true }
-        ]
-      }
-    }
+  "enabled": true,
+  "settings": {
+    "providers": [
+      { "provider": "gemini", "model": "gemini-2.5-flash", "enabled": true },
+      { "provider": "openai", "model": "gpt-4o", "enabled": true }
+    ]
   }
 }
 ```
 
-也支持旧版扁平格式：
+旧版扁平格式的全局设置会在 gateway 启动时转换为单条目链：
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "read_image": {
-        "provider": "gemini"
-      }
-    }
+  "settings": {
+    "provider": "gemini",
+    "model": "gemini-2.5-flash"
   }
 }
 ```
@@ -248,7 +248,7 @@ x-goclaw-no-image-gen: 1
 
 > **URL 流式传输：** 对于视频 URL，GoClaw 通过 **Gemini File API** 从 URL 管道传输流，而非先将整个文件下载到本地。URL 经过 SSRF 校验，且解析出的 IP 在上传时被固定（pin）。在 provider 层，image 和 video 部分现在是不同的媒体内容类型（`ImageContent` 与 `VideoContent`）。
 
-在 `builtin_tools.settings.read_video` 下适用与 `create_*` 和 `read_image` 相同的链覆盖格式。
+`read_video` 工具的设置适用与 `create_*` 和 `read_image` 相同的链覆盖格式。
 
 ---
 
@@ -292,16 +292,18 @@ x-goclaw-no-image-gen: 1
 
 ## 所需 API Key
 
-媒体生成使用你现有的 provider API key。确保相关 provider 已配置：
+图片和视频生成使用你现有的 provider API key；音频有单独的 key。确保相关 provider 已配置：
 
 | Provider | 用途 | 配置位置 |
 |----------|----------|-----------------|
 | OpenAI | 图片、视频 | `providers` 章节 |
 | OpenRouter | 图片、视频 | `providers` 章节 |
 | Gemini | 图片、视频 | `providers` 章节 |
-| MiniMax | 图片、视频、音频 | `providers` 章节 |
+| MiniMax | 图片、视频 | `providers` 章节 |
 | DashScope | 图片 | `providers` 章节 |
-| ElevenLabs | 音频（音效） | `tts.providers.elevenlabs` |
+| BytePlus | 图片、视频 | `providers` 章节 |
+| ElevenLabs | 音频（音乐、音效） | `tts.elevenlabs.api_key` 或 `GOCLAW_TTS_ELEVENLABS_API_KEY` |
+| MiniMax | 音频（音乐） | `audio.music.api_key` |
 
 ---
 
@@ -314,7 +316,7 @@ x-goclaw-no-image-gen: 1
 ## 下一步
 
 - [TTS 与语音](/tts-voice) — agent 回复的文字转语音
-- [自定义工具](/custom-tools) — 构建你自己的工具
+- [自定义工具](/custom-tools) — 使用 MCP server、skill 和命令行工具扩展 agent
 - [Provider 概览](/providers-overview) — 配置 API key
 
 <!-- goclaw-source: fabe86b3 | updated: 2026-06-30 -->

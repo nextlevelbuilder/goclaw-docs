@@ -26,8 +26,8 @@ So with project `acme-prod` and region `us-central1`, requests target `https://u
 
 When the provider starts up it walks credential sources in this order and stops at the first hit:
 
-1. **Inline JSON** — `credentials_json` (DB Settings field) or `providers.vertex.api_key` (config.json). Service-account JSON pasted verbatim.
-2. **File path** — `credentials_file` env-resolved path. **Operator-only.** This path is read from disk by the gateway process; never expose it via the admin UI without a strict path allowlist.
+1. **Inline JSON** — the API key field of a dashboard provider, or `providers.vertex.api_key` in config.json. Service-account JSON pasted verbatim.
+2. **File path** — `providers.vertex.credentials_file` in config.json, or `GOCLAW_VERTEX_CREDENTIALS_FILE`. This path is read from disk by the gateway process. Dashboard providers do not support it.
 3. **Application Default Credentials** — falls back to `GOOGLE_APPLICATION_CREDENTIALS`, gcloud user creds, or the GCP metadata server. ADC discovery is capped at 10 seconds so a missing metadata server cannot stall startup.
 
 ## config.json setup
@@ -65,7 +65,7 @@ Create the provider from **Settings → Providers → Add provider** with `provi
 }
 ```
 
-API keys and settings are encrypted at rest with AES-256-GCM. The DB-driven provider also walks the credential precedence above — leave `api_key` empty to use ADC on the gateway host.
+The API key is encrypted at rest with AES-256-GCM. A dashboard provider uses the service-account JSON in `api_key`, or ADC on the gateway host if you leave it empty.
 
 ## Supported models
 
@@ -95,10 +95,8 @@ A malformed value fails fast at startup. If you supply an `api_base_override`, t
 
 ```json
 {
-  "model": "google/gemini-2.0-flash-001",
-  "options": {
-    "temperature": 0.2
-  }
+  "provider": "vertex",
+  "model": "google/gemini-2.0-flash-001"
 }
 ```
 
@@ -126,7 +124,7 @@ Leave both `api_key` and `credentials_file` empty and grant the workload's servi
 
 ## Streaming, tools, and vision
 
-The Vertex provider speaks OpenAI ChatCompletions through the same code path as the OpenAI and Gemini OpenAI-compatible adapters. Streaming, function/tool calling, and image inputs work the same way they do for `openai` or `gemini`. Extended thinking on Gemini 2.5 models is mapped from `thinking_level` to `reasoning_effort` automatically (see [Gemini](/provider-gemini) for the thinking_signature passback details).
+The Vertex provider speaks OpenAI ChatCompletions through the same code path as the OpenAI and Gemini OpenAI-compatible adapters. Streaming, function/tool calling, and image inputs work the same way they do for `openai` or `gemini`. Extended thinking on Gemini 2.5 models is mapped from `thinking_level` to `reasoning_effort` automatically, with `medium` sent as `high` (see [Gemini](/provider-gemini) for the thinking_signature passback details).
 
 ## Troubleshooting
 
@@ -134,7 +132,7 @@ The Vertex provider speaks OpenAI ChatCompletions through the same code path as 
 |-------|-------|-----|
 | `vertex: project_id is required` | Project or region missing | Set both `project_id` and `region` |
 | `vertex: invalid project_id` | ID has uppercase, underscores, or wrong length | Use the canonical GCP project ID (6–30 lowercase chars) |
-| `vertex: application default credentials not found` | No ADC source on host | Set `GOOGLE_APPLICATION_CREDENTIALS`, pass `credentials_file`, or run on GCP |
+| `vertex: application default credentials not found` | No ADC source on host | Set `GOOGLE_APPLICATION_CREDENTIALS`, set `credentials_file` in config.json, or run on GCP |
 | `vertex: parse inline credentials` | `api_key` is not valid service-account JSON | Paste the entire JSON file unmodified |
 | `403 Permission denied` from Vertex | Service account missing role | Grant `roles/aiplatform.user` |
 | `HTTP 429` | Quota exceeded | Request a quota bump in the GCP console; GoClaw retries automatically |

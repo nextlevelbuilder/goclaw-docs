@@ -10,15 +10,10 @@ Cohere cung cấp endpoint tương thích OpenAI, nghĩa là `OpenAIProvider` ch
 
 ## Cài đặt
 
-Thêm Cohere API key vào `config.json`:
+Chọn provider trong `config.json`:
 
 ```json
 {
-  "providers": {
-    "cohere": {
-      "api_key": "$COHERE_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "cohere",
@@ -31,10 +26,12 @@ Thêm Cohere API key vào `config.json`:
 Lưu key trong `.env.local`:
 
 ```bash
-COHERE_API_KEY=your-cohere-api-key
+export GOCLAW_COHERE_API_KEY=your-cohere-api-key
 ```
 
-API base mặc định là `https://api.cohere.com/compatibility/v1`. GoClaw đặt giá trị này tự động khi bạn cấu hình provider `cohere`.
+GoClaw đọc biến này khi khởi động; tham chiếu `$VAR` bên trong `config.json` không được mở rộng.
+
+API base mặc định là `https://api.cohere.ai/compatibility/v1`. GoClaw đặt giá trị này tự động khi bạn cấu hình provider `cohere`.
 
 ## Models
 
@@ -50,11 +47,6 @@ API base mặc định là `https://api.cohere.com/compatibility/v1`. GoClaw đ�
 
 ```json
 {
-  "providers": {
-    "cohere": {
-      "api_key": "$COHERE_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "cohere",
@@ -67,14 +59,15 @@ API base mặc định là `https://api.cohere.com/compatibility/v1`. GoClaw đ�
 
 **Custom API base (khi bạn proxy Cohere):**
 
+Block `cohere` trong `config.json` luôn dùng endpoint có sẵn. Để đi qua proxy, thêm một provider từ dashboard hoặc bằng `POST /v1/providers`, rồi dùng tên của nó làm `provider` của agent:
+
 ```json
 {
-  "providers": {
-    "cohere": {
-      "api_key": "$COHERE_API_KEY",
-      "api_base": "https://your-proxy.example.com/cohere/v1"
-    }
-  }
+  "name": "cohere-proxy",
+  "provider_type": "cohere",
+  "api_key": "your-cohere-api-key",
+  "api_base": "https://your-proxy.example.com/cohere/v1",
+  "enabled": true
 }
 ```
 
@@ -82,7 +75,7 @@ API base mặc định là `https://api.cohere.com/compatibility/v1`. GoClaw đ�
 
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |---|---|---|
-| `401 Unauthorized` | API key thiếu hoặc không hợp lệ | Kiểm tra `COHERE_API_KEY` trong `.env.local` |
+| `401 Unauthorized` | API key thiếu hoặc không hợp lệ | Kiểm tra `GOCLAW_COHERE_API_KEY` trong `.env.local` |
 | `model not found` | Sai model ID | Dùng model ID chính xác từ [tài liệu Cohere](https://docs.cohere.com/docs/models) |
 | Tool call trả về lỗi | Vấn đề schema | Định dạng tool của Cohere tương thích OpenAI; kiểm tra lại tool parameter schemas |
 | Response chậm | Context window lớn | Model Command R chậm hơn với context dài; cân nhắc dùng `command-light` để tăng tốc |

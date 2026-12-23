@@ -78,19 +78,17 @@ Khi thinking được bật:
 - `max_tokens` được tự động nâng lên `budget + 8192` nếu giá trị hiện tại quá thấp
 - Thinking blocks được giữ nguyên và truyền lại trong các vòng lặp tool use
 
-Ví dụ cấu hình agent với thinking:
+Để bật thinking, đặt trường `thinking_level` ở cấp cao nhất của agent, trong dashboard hoặc bằng `PUT /v1/agents/{id}`:
 
 ```json
 {
-  "options": {
-    "thinking_level": "medium"
-  }
+  "thinking_level": "medium"
 }
 ```
 
 ## Prompt Caching
 
-Prompt caching luôn hoạt động. GoClaw đặt `cache_control: ephemeral` trên system prompt và lượt user cuối (đã sửa trong v3 — trước đó đặt trên mọi content block, có thể xung đột với giới hạn 4 checkpoint của Anthropic API). Response `Usage` bao gồm `cache_creation_input_tokens` và `cache_read_input_tokens` để bạn theo dõi tỷ lệ cache hit trong tracing.
+Prompt caching luôn hoạt động. GoClaw đặt `cache_control: ephemeral` trên phần ổn định của system prompt (toàn bộ nội dung phía trên cache boundary) và trên tool definition cuối cùng. Các message hội thoại không mang cache breakpoint. Response `Usage` bao gồm `cache_creation_input_tokens` và `cache_read_input_tokens` để bạn theo dõi tỷ lệ cache hit trong tracing.
 
 > **Sửa lỗi v3:** Cách triển khai prompt caching đã được sửa để đặt đúng vị trí có thể cache. Các agent có system prompt dài sẽ thấy tỷ lệ cache hit cải thiện sau khi nâng cấp.
 
@@ -112,7 +110,7 @@ Anthropic dùng định dạng tool schema khác OpenAI. GoClaw tự động chu
 | `HTTP 401` | API key không hợp lệ | Kiểm tra key bắt đầu bằng `sk-ant-` |
 | `HTTP 400` khi dùng thinking | Đặt temperature song song với thinking | GoClaw tự xóa temperature; đừng hard-code nó trong raw request |
 | `HTTP 400` đề cập temperature trên model 4.6+ | Claude Opus/Sonnet 4.6+ / Opus 4.7+ từ chối tham số sampling | GoClaw tự loại bỏ `temperature`/`top_p`/`top_k`; đừng hard-code tham số sampling |
-| `HTTP 529` | Anthropic bị quá tải | Retry logic xử lý tự động; chờ và thử lại |
+| `HTTP 529` | Anthropic bị quá tải | GoClaw không retry status này. Chờ rồi thử lại, hoặc thiết lập [model fallback](/model-steering) trên agent |
 | Thinking blocks không xuất hiện | Model không hỗ trợ thinking | Dùng claude-sonnet-4-5 hoặc claude-opus-4-5 |
 | Chi phí token cao | Cache không hit | Đảm bảo system prompt ổn định giữa các request |
 

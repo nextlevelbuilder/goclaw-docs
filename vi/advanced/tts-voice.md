@@ -31,12 +31,7 @@ Trường `auto` kiểm soát khi nào TTS kích hoạt:
 | `inbound` | Chỉ khi người dùng gửi tin nhắn thoại/audio |
 | `tagged` | Chỉ khi câu trả lời chứa `[[tts]]` |
 
-Trường `mode` thu hẹp loại câu trả lời nào đủ điều kiện:
-
-| Giá trị | Hành vi |
-|-------|----------|
-| `final` | Chỉ câu trả lời cuối cùng (mặc định) |
-| `all` | Tất cả câu trả lời kể cả kết quả tool |
+Trường `mode` chấp nhận `final` (mặc định) và `all`, nhưng hiện không có tác dụng. Với cả hai giá trị, mọi tin nhắn gửi tới channel mà vượt qua kiểm tra `auto` đều được chuyển thành giọng nói.
 
 Văn bản ngắn hơn 10 ký tự hoặc chứa đường dẫn `MEDIA:` luôn bị bỏ qua. Văn bản dài hơn `max_length` (mặc định 1500) bị cắt ngắn với `...`.
 
@@ -142,7 +137,7 @@ pip install edge-tts
 }
 ```
 
-Trường `enabled` phải là `true` để kích hoạt Edge provider — nó không có API key để tự động nhận diện.
+Edge provider không cần API key, và bạn không cần trường `enabled` để dùng nó.
 
 Xem tất cả giọng có sẵn:
 
@@ -348,14 +343,14 @@ Key ngoài danh sách này bị từ chối khi ghi. Adapter chạy theo từng 
 }
 ```
 
-Khi provider chính thất bại, GoClaw tự động thử các provider đã đăng ký khác.
+Khi provider chính thất bại, GoClaw tự động thử các provider đã đăng ký khác. Điều này áp dụng cho cách thiết lập qua `config.json` ở trên, và cho tool `tts` khi lệnh gọi không chỉ định provider. Nếu bạn lưu một TTS provider trong dashboard, câu trả lời thoại tự động chỉ dùng provider đó: khi nó thất bại, câu trả lời được gửi mà không có audio.
 
 ### Timeout tổng hợp theo tenant
 
-Thời hạn tổng hợp được kiểm soát qua key `tts.timeout_ms` trong `system_configs` (admin tenant → Config → Audio → TTS). Mặc định là **120000 ms (120 giây)**. Đặt giá trị cao hơn cho các provider chậm hoặc audio dài; gateway áp dụng deadline theo ngữ cảnh bằng giá trị này.
+Thời hạn tổng hợp được kiểm soát qua key `tts.timeout_ms` trong `system_configs` (admin tenant → Config → Audio → TTS). Đặt giá trị cao hơn cho các provider chậm hoặc audio dài. Khi key này chưa được đặt, mỗi provider dùng mặc định riêng: **30000 ms (30 giây)** cho OpenAI, ElevenLabs, Edge và MiniMax, và **120000 ms (120 giây)** cho Gemini. Khi đó, `POST /v1/tts/synthesize` cũng giới hạn toàn bộ request ở **120000 ms (120 giây)**.
 
 ```
-tts.timeout_ms = 120000   # mặc định; tăng lên nếu provider chậm
+tts.timeout_ms = 120000   # tăng lên nếu provider chậm
 ```
 
 ---
@@ -391,7 +386,7 @@ Cache miss sẽ kích hoạt lấy dữ liệu ngay lập tức từ provider. T
 
 ### `POST /v1/voices/refresh`
 
-Xóa cache giọng cho tenant hiện tại để lần `GET /v1/voices` tiếp theo lấy danh sách mới. Trả về `202 Accepted`.
+Xóa cache giọng của tenant hiện tại, lấy ngay danh sách mới từ provider, và trả về danh sách đó với `200 OK`.
 
 ---
 
@@ -529,7 +524,7 @@ Cấu hình qua **Config → Audio → STT** trong giao diện web (lưu trong `
 
 ## Tool STT tích hợp sẵn
 
-Tool `stt` tích hợp sẵn (được seed bởi migration 050) cho phép agent phiên âm giọng nói/audio đầu vào bằng ElevenLabs Scribe hoặc proxy tương thích — xem [Tools Overview](/tools-overview) để biết cách bật và cấu hình.
+Mục `stt` trong danh sách tool tích hợp sẵn (được seed bởi migration 050) chỉ chứa cài đặt. Agent không thể gọi nó như một tool: việc phiên âm diễn ra trong channel, trước khi agent chạy. Xem [Tools Overview](/tools-overview) để biết các tool mà agent có thể gọi.
 
 ---
 
@@ -537,11 +532,10 @@ Tool `stt` tích hợp sẵn (được seed bởi migration 050) cho phép agent
 
 | Vấn đề | Nguyên nhân | Giải pháp |
 |-------|-------------|-----------|
-| `tts provider not found: edge` | Chưa đặt `enabled` | Thêm `"enabled": true` vào phần `edge` |
+| `tts provider not found: <name>` | Provider không có API key nên không được đăng ký | Thêm `api_key` vào phần của provider đó |
 | `edge-tts failed` | CLI chưa cài | `pip install edge-tts` |
 | `all tts providers failed` | Tất cả provider báo lỗi | Kiểm tra API key; xem log gateway |
 | Không có giọng nói trong Telegram | `auto` là `off` | Đặt `auto: "inbound"` hoặc `"always"` |
-| Giọng phát trên kết quả tool | `mode` là `all` | Đặt `mode: "final"` |
 | MiniMax trả về audio trống | Thiếu `group_id` | Thêm `group_id` từ console MiniMax |
 | Văn bản bị cắt với `...` | Vượt quá `max_length` | Tăng `max_length` trong config |
 | Gemini 422 `ErrInvalidVoice` | Voice ID không thuộc 30 giọng có sẵn | Dùng voice ID hợp lệ từ bảng trên |

@@ -28,8 +28,8 @@ https://{region}-aiplatform.googleapis.com/v1/projects/{project}/locations/{regi
 
 Provider 启动时,按以下顺序遍历凭据来源,在第一个有效来源处停止:
 
-1. **Inline JSON** —— `credentials_json`(DB 中的 Settings 字段)或 `providers.vertex.api_key`(config.json)。粘贴整个 service-account JSON。
-2. **File path** —— `credentials_file` 磁盘路径。**仅限 operator 使用。** 该路径由 gateway 进程直接读取;在没有严格 path allowlist 的情况下,绝不要通过 admin UI 暴露。
+1. **Inline JSON** —— dashboard provider 的 API key 字段,或 config.json 中的 `providers.vertex.api_key`。粘贴整个 service-account JSON。
+2. **File path** —— config.json 中的 `providers.vertex.credentials_file`,或 `GOCLAW_VERTEX_CREDENTIALS_FILE`。该路径由 gateway 进程从磁盘读取。Dashboard provider 不支持此方式。
 3. **Application Default Credentials** —— 回落到 `GOOGLE_APPLICATION_CREDENTIALS`、gcloud user creds 或 GCP metadata server。ADC discovery 上限为 10 秒,以免缺失 metadata server 时拖死启动。
 
 ## 通过 config.json 配置
@@ -67,7 +67,7 @@ Provider 启动时,按以下顺序遍历凭据来源,在第一个有效来源处
 }
 ```
 
-API key 和 settings 都在数据库中以 AES-256-GCM 静态加密。从 DB 启动的 provider 同样遵循上面的凭据顺序 —— 如果宿主 gateway 使用 ADC,就把 `api_key` 留空。
+API key 以 AES-256-GCM 静态加密。Dashboard provider 使用 `api_key` 中的 service-account JSON;如果留空,则使用宿主 gateway 上的 ADC。
 
 ## 支持的模型
 
@@ -97,10 +97,8 @@ Provider 在发起任何网络请求之前会校验两个值:
 
 ```json
 {
-  "model": "google/gemini-2.0-flash-001",
-  "options": {
-    "temperature": 0.2
-  }
+  "provider": "vertex",
+  "model": "google/gemini-2.0-flash-001"
 }
 ```
 
@@ -128,7 +126,7 @@ Provider 在发起任何网络请求之前会校验两个值:
 
 ## Streaming、tools、vision
 
-Vertex provider 与 `openai` 和 `gemini` 适配器共用 OpenAI ChatCompletions 代码路径。Streaming、function/tool calling 和 image input 的行为与 `openai` / `gemini` 一致。Gemini 2.5 上的 extended thinking 会把 `thinking_level` 自动映射为 `reasoning_effort`(关于 thought_signature 回传细节见 [Gemini](/provider-gemini))。
+Vertex provider 与 `openai` 和 `gemini` 适配器共用 OpenAI ChatCompletions 代码路径。Streaming、function/tool calling 和 image input 的行为与 `openai` / `gemini` 一致。Gemini 2.5 上的 extended thinking 会把 `thinking_level` 自动映射为 `reasoning_effort`,其中 `medium` 以 `high` 发送(关于 thought_signature 回传细节见 [Gemini](/provider-gemini))。
 
 ## 故障排查
 
@@ -136,7 +134,7 @@ Vertex provider 与 `openai` 和 `gemini` 适配器共用 OpenAI ChatCompletions
 |------|------|---------|
 | `vertex: project_id is required` | 缺少 project 或 region | 同时设置 `project_id` 和 `region` |
 | `vertex: invalid project_id` | ID 含大写、下划线或长度错误 | 使用标准 GCP project ID(6–30 lowercase) |
-| `vertex: application default credentials not found` | 主机上没有 ADC 源 | 设置 `GOOGLE_APPLICATION_CREDENTIALS`、传入 `credentials_file`,或在 GCP 上运行 |
+| `vertex: application default credentials not found` | 主机上没有 ADC 源 | 设置 `GOOGLE_APPLICATION_CREDENTIALS`、在 config.json 中设置 `credentials_file`,或在 GCP 上运行 |
 | `vertex: parse inline credentials` | `api_key` 不是有效的 service-account JSON | 粘贴整份 JSON,不做修改 |
 | Vertex 返回 `403 Permission denied` | Service account 缺少角色 | 授予 `roles/aiplatform.user` |
 | `HTTP 429` | 超出配额 | 在 GCP console 申请提额;GoClaw 会自动重试 |

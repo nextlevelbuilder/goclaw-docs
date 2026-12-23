@@ -12,7 +12,9 @@ GoClaw 还会自动清理不被某些 provider 接受的工具 schema 字段—�
 
 ## 配置
 
-自定义 provider 通过 HTTP API 注册或在数据库层配置——任意名称没有静态配置键。但你可以使用任意内置命名槽配合自定义 `api_base` 指向不同服务器：
+自定义 provider 通过 HTTP API 注册或在数据库层配置——任意名称没有静态配置键。通过 HTTP API 或控制台时，使用 `provider_type: "openai_compat"`。API 会拒绝解析到 `localhost` 或私有地址的 `api_base`，除非 GoClaw 运行时设置了 `GOCLAW_ALLOW_PRIVATE_PROVIDER_URLS=true`；只有 `ollama` 类型无需该设置即可接受 `localhost`。
+
+在 `config.json` 中，你可以使用内置的 `openai` 槽配合自定义 `api_base` 指向不同服务器，包括本地服务器：
 
 ```json
 {
@@ -31,7 +33,7 @@ GoClaw 还会自动清理不被某些 provider 接受的工具 schema 字段—�
 }
 ```
 
-这样可行是因为 GoClaw 只关心 API base 和 key——provider 名称只是路由的标签。
+这样可行是因为 GoClaw 只关心 API base 和 key——provider 名称主要是路由的标签。它也可能影响 [schema 清理](#schema-清理)。
 
 ## 本地 Ollama
 
@@ -98,7 +100,7 @@ litellm --model ollama/llama3.2 --port 4000
 {
   "providers": {
     "openai": {
-      "api_key": "$LITELLM_KEY",
+      "api_key": "sk-your-litellm-key",
       "api_base": "http://localhost:4000/v1"
     }
   },
@@ -113,15 +115,17 @@ litellm --model ollama/llama3.2 --port 4000
 
 ## Schema 清理
 
-GoClaw 根据 provider 名称自动从工具定义中去除不支持的 JSON Schema 字段，在 `CleanToolSchemas` 中处理：
+GoClaw 自动为每个 provider 规范化工具定义中的 JSON Schema，依据是 provider 的类型；当 GoClaw 手头没有类型信息时，则依据其名称。`config.json` 中的 provider 使用名称，大多数控制台 provider 在下次 gateway 重启之前也使用名称。`$ref` 指针始终会内联解析。此处理在 `CleanToolSchemas` 中进行：
 
-| Provider | 移除的字段 |
-|---|---|
-| `gemini` / `gemini-*` | `$ref`、`$defs`、`additionalProperties`、`examples`、`default` |
-| `anthropic` | `$ref`、`$defs` |
-| 其他所有 | 不移除 |
+| Provider | 移除的字段 | 其他更改 |
+|---|---|---|
+| `gemini` / `gemini-*` | `$ref`、`$defs`、`definitions`、`$schema`、`$id`、`additionalProperties`、`patternProperties`、`examples`、`default`、`pattern`、`format`，以及所有长度、元素、属性和数值限制 | 展平 `anyOf`/`oneOf`，将 `const` 转换为 `enum` |
+| `anthropic` | `$ref`、`$defs`、`definitions` | 无 |
+| `xai` / `xai-*` | `minLength`、`maxLength`、`minItems`、`maxItems`、`minContains`、`maxContains` | 展平 `anyOf`/`oneOf`，补上缺失的 `type: "object"` |
+| `openai`、Codex | `$ref`、`$defs`、`definitions` | 展平 `anyOf`/`oneOf`，补上缺失的 `type: "object"`，对大多数工具启用 strict mode |
+| 其他所有 | `$ref`、`$defs`、`definitions` | 展平 `anyOf`/`oneOf`，补上缺失的 `type: "object"` |
 
-对于使用非标准名称的自定义 provider，不会应用 schema 清理。若你的本地模型拒绝某些 schema 字段，使用能触发正确清理的 provider 名称（如将 provider 命名为 `gemini` 以去除 Gemini 不兼容的字段）。
+通过 `openai` 槽配置的服务器会启用 strict mode。若你的本地模型拒绝 strict schema，请改为以自己的名称将其注册为 `openai_compat` provider。不要为了移除更多字段而将非 Gemini 的 provider 命名为 `gemini`：该名称还会启用 Gemini 专属的消息处理，将过往的工具调用和结果折叠为纯文本。
 
 ## 工具格式差异
 
@@ -180,7 +184,7 @@ GoClaw 根据 provider 名称自动从工具定义中去除不支持的 JSON Sch
 | `connection refused` | 本地服务器未运行 | 在 GoClaw 之前启动 Ollama/vLLM/LiteLLM |
 | `model not found` | 服务器的模型名称错误 | 检查服务器的模型列表（`GET /v1/models`） |
 | 工具调用报错 | 服务器不支持工具 | 在 agent 配置中禁用工具，或切换到支持工具的模型 |
-| Schema 验证错误 | 服务器拒绝 `additionalProperties` 或 `$ref` | 使用能触发 schema 清理的 provider 名称，或在上游清理工具 schema |
+| Schema 验证错误 | 服务器拒绝 `additionalProperties` 或 `$ref` | `$ref` 已自动为你解析。`openai` 槽的 strict mode 会添加 `additionalProperties: false`；请改为以自己的名称将服务器注册为 `openai_compat` provider，或在上游清理工具 schema |
 | 流式传输不工作 | 服务器 SSE 实现不正确 | 尝试禁用流式传输；部分本地服务器存在 SSE bug |
 
 ## 下一步

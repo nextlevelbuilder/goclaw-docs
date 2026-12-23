@@ -31,9 +31,7 @@ Novita AI 是一个云推理平台，通过 OpenAI 兼容 API 提供数十种开
 
 ### 环境变量
 
-```
-GOCLAW_NOVITA_API_KEY=your-novita-api-key
-```
+Novita 没有专用的环境变量。请在 `config.json` 或控制台中设置 key。
 
 ### 控制台（llm_providers 表）
 

@@ -52,16 +52,16 @@ flowchart TD
 
 | 字段 | 类型 | 默认值 | 说明 |
 |-------|------|---------|-------------|
-| `binary` | string | `"claude"` | agent 二进制名称或绝对路径（如 `"claude"`、`"codex"`、`"gemini"`） |
+| `binary` | string | 必填 | agent 二进制名称或绝对路径（如 `"claude"`、`"codex"`、`"gemini"`）。未设置时，provider 不会注册 |
 | `args` | `[]string` | `[]` | 追加到每次子进程启动的额外参数 |
 | `model` | string | `"claude"` | 向调用方报告的默认模型/agent 名称 |
-| `work_dir` | string | 必填 | 基础工作区目录——所有文件操作限定在此 |
+| `work_dir` | string | `<data dir>/acp-workspaces` | 基础工作区目录——所有文件操作限定在此 |
 | `idle_ttl` | string | `"5m"` | 空闲子进程被回收的时长（Go duration 字符串） |
 | `perm_mode` | string | `"approve-all"` | 权限策略：`approve-all`、`approve-reads` 或 `deny-all` |
 
 ### 数据库注册
 
-Provider 也可通过 `llm_providers` 表动态注册：
+Provider 也可通过 `llm_providers` 表中的一行记录注册。控制台和 `POST /v1/providers` 的 `api_base` 仅接受 `http` 或 `https` URL，因此会拒绝二进制名称；除非直接写入该行记录，否则请使用 `config.json`：
 
 | 列 | 值 |
 |--------|-------|
@@ -113,11 +113,11 @@ sequenceDiagram
 |--------|-------------|
 | `fs/readTextFile` | 在工作区沙箱内读取文件 |
 | `fs/writeTextFile` | 在工作区沙箱内写入文件 |
-| `terminal/createTerminal` | 启动终端子进程 |
-| `terminal/terminalOutput` | 获取终端输出和退出状态 |
-| `terminal/waitForTerminalExit` | 阻塞直到终端退出 |
-| `terminal/releaseTerminal` | 释放终端资源 |
-| `terminal/killTerminal` | 强制终止终端 |
+| `terminal/create` | 启动终端子进程 |
+| `terminal/output` | 获取终端输出和退出状态 |
+| `terminal/waitForExit` | 阻塞直到终端退出 |
+| `terminal/release` | 释放终端资源 |
+| `terminal/kill` | 强制终止终端 |
 | `permission/request` | 请求用户批准某项操作 |
 
 每次 ToolBridge 调用都经过验证：
@@ -141,15 +141,7 @@ session ID 以每进程方式存储在 `ACPProcess.sessionID` 中，并包含在
 
 ## 会话串行化
 
-同一会话的并发请求可能损坏文件状态。ACP 通过 `sessionMu` mutex 串行化每个会话的请求：
-
-```go
-unlock := p.lockSession(sessionKey)
-defer unlock()
-// Chat 或 ChatStream 以保证串行访问的方式执行
-```
-
-不同会话的请求并行运行，但同一会话的请求排队执行。
+每会话 mutex（`sessionMu`）确保并发请求不会重复创建同一个 ACP 会话。会话内的顺序由 gateway 的[每会话队列](/model-steering)保证：私聊消息逐条运行，群聊最多允许 3 个并行运行。
 
 ---
 
@@ -191,8 +183,10 @@ defer unlock()
 | 模式 | 行为 |
 |------|----------|
 | `approve-all` | 所有 `permission/request` 调用自动批准（默认） |
-| `approve-reads` | 读操作批准；文件系统写操作拒绝 |
-| `deny-all` | 所有 `permission/request` 调用拒绝 |
+| `approve-reads` | 读操作批准；文件系统写操作和终端创建拒绝 |
+| `deny-all` | 所有 `permission/request` 调用拒绝，文件读取、文件写入和终端创建也一并拒绝 |
+
+在允许创建终端的模式下，`terminal/create` 仍只接受内置允许列表中的二进制命令，例如 `git`、`node`、`python`、`go` 和 `npm`。
 
 ---
 

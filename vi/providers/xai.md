@@ -10,15 +10,10 @@ Các model Grok của xAI có thể truy cập qua endpoint tương thích OpenA
 
 ## Cài đặt
 
-Thêm xAI API key vào `config.json`:
+Chọn provider trong `config.json`:
 
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "xai",
@@ -31,10 +26,10 @@ Thêm xAI API key vào `config.json`:
 Lưu key trong `.env.local` (không bao giờ lưu thẳng vào `config.json`):
 
 ```bash
-XAI_API_KEY=xai-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_XAI_API_KEY=xai-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-GoClaw đọc `$XAI_API_KEY` từ environment khi khởi động.
+GoClaw đọc biến này khi khởi động; tham chiếu `$VAR` bên trong `config.json` không được mở rộng.
 
 ## Models
 
@@ -54,11 +49,6 @@ Các model Grok phổ biến để dùng trong field `model`:
 
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "xai",
@@ -71,14 +61,15 @@ Các model Grok phổ biến để dùng trong field `model`:
 
 **Custom API base (khi bạn proxy xAI traffic):**
 
+Block `xai` trong `config.json` luôn dùng endpoint có sẵn. Để đi qua proxy, thêm một provider từ dashboard hoặc bằng `POST /v1/providers`, rồi dùng tên của nó làm `provider` của agent:
+
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY",
-      "api_base": "https://your-proxy.example.com/xai/v1"
-    }
-  }
+  "name": "xai-proxy",
+  "provider_type": "xai",
+  "api_key": "xai-...",
+  "api_base": "https://your-proxy.example.com/xai/v1",
+  "enabled": true
 }
 ```
 
@@ -86,7 +77,7 @@ Các model Grok phổ biến để dùng trong field `model`:
 
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |---|---|---|
-| `401 Unauthorized` | API key sai hoặc thiếu | Kiểm tra `XAI_API_KEY` trong `.env.local` |
+| `401 Unauthorized` | API key sai hoặc thiếu | Kiểm tra `GOCLAW_XAI_API_KEY` trong `.env.local` |
 | `404 Not Found` | Sai tên model | Kiểm tra [danh sách model xAI](https://docs.x.ai/docs/models) |
 | Model không trả về content | Context quá lớn | Giảm `max_tokens` hoặc rút ngắn lịch sử hội thoại |
 

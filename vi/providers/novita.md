@@ -31,9 +31,7 @@ Novita AI là nền tảng suy luận đám mây cung cấp quyền truy cập v
 
 ### Biến môi trường
 
-```
-GOCLAW_NOVITA_API_KEY=your-novita-api-key
-```
+Novita không có biến môi trường riêng. Đặt key trong `config.json` hoặc trong dashboard.
 
 ### Dashboard (bảng llm_providers)
 

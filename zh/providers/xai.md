@@ -10,15 +10,10 @@ xAI 的 Grok 模型通过 `https://api.x.ai/v1` 提供 OpenAI 兼容端点。GoC
 
 ## 配置
 
-在 `config.json` 中添加 xAI API key：
+在 `config.json` 中选择该 provider：
 
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "xai",
@@ -31,10 +26,10 @@ xAI 的 Grok 模型通过 `https://api.x.ai/v1` 提供 OpenAI 兼容端点。GoC
 将 key 存储在 `.env.local` 中（不要直接写入 `config.json`）：
 
 ```bash
-XAI_API_KEY=xai-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_XAI_API_KEY=xai-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-GoClaw 在启动时从环境变量中解析 `$XAI_API_KEY`。
+GoClaw 在启动时读取此变量；`config.json` 中的 `$VAR` 引用不会被展开。
 
 ## 模型
 
@@ -54,11 +49,6 @@ GoClaw 在启动时从环境变量中解析 `$XAI_API_KEY`。
 
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "xai",
@@ -71,14 +61,15 @@ GoClaw 在启动时从环境变量中解析 `$XAI_API_KEY`。
 
 **自定义 API base（若代理 xAI 流量）：**
 
+`config.json` 中的 `xai` 块始终使用内置端点。如需通过代理，请在控制台中或通过 `POST /v1/providers` 添加 provider，然后将其名称用作 agent 的 `provider`：
+
 ```json
 {
-  "providers": {
-    "xai": {
-      "api_key": "$XAI_API_KEY",
-      "api_base": "https://your-proxy.example.com/xai/v1"
-    }
-  }
+  "name": "xai-proxy",
+  "provider_type": "xai",
+  "api_key": "xai-...",
+  "api_base": "https://your-proxy.example.com/xai/v1",
+  "enabled": true
 }
 ```
 
@@ -86,7 +77,7 @@ GoClaw 在启动时从环境变量中解析 `$XAI_API_KEY`。
 
 | 问题 | 原因 | 解决方案 |
 |---|---|---|
-| `401 Unauthorized` | API key 错误或缺失 | 检查 `.env.local` 中的 `XAI_API_KEY` |
+| `401 Unauthorized` | API key 错误或缺失 | 检查 `.env.local` 中的 `GOCLAW_XAI_API_KEY` |
 | `404 Not Found` | 模型名称错误 | 查看 [xAI 模型列表](https://docs.x.ai/docs/models) |
 | 模型无内容返回 | 上下文过长 | 减小 `max_tokens` 或缩短历史记录 |
 

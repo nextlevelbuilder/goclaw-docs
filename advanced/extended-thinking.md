@@ -12,7 +12,7 @@ GoClaw supports extended thinking across four provider families — Anthropic, O
 
 ## Configuration
 
-Set `thinking_level` in an agent's config:
+Set the top-level `thinking_level` field on an agent, in the dashboard or with `PUT /v1/agents/{id}` (it is not a `config.json` key):
 
 | Level | Behavior |
 |-------|----------|
@@ -36,7 +36,7 @@ flowchart TD
     CHECK -->|Yes| MAP{"Provider type?"}
 
     MAP -->|Anthropic| ANTH["budget_tokens: 10,000\nHeader: anthropic-beta\nStrip temperature"]
-    MAP -->|OpenAI-compat| OAI["reasoning_effort: medium"]
+    MAP -->|OpenAI-compat| OAI["reasoning_effort: medium\n(GPT-5, o-series)"]
     MAP -->|DashScope| DASH["enable_thinking: true\nbudget: 16,384\n⚠ No streaming when tools present"]
 
     ANTH --> SEND["Send to LLM"]
@@ -63,13 +63,15 @@ When thinking is active, GoClaw:
 
 ### OpenAI-Compatible (OpenAI, Groq, DeepSeek, etc.)
 
-Maps `thinking_level` directly to `reasoning_effort`:
+For GPT-5 and o-series models, GoClaw maps `thinking_level` directly to `reasoning_effort`:
 
 - `low` → `reasoning_effort: "low"`
 - `medium` → `reasoning_effort: "medium"`
 - `high` → `reasoning_effort: "high"`
 
-Reasoning content arrives in `reasoning_content` during streaming and does not require special passback handling between turns.
+For Gemini models, `low` and `high` pass through and `medium` is sent as `high`. For other OpenAI-compatible models (DeepSeek, Groq, Mistral, xAI, etc.), GoClaw does not send `reasoning_effort`, so `low`, `medium`, and `high` behave the same. For `deepseek-reasoner` and Kimi models, any level other than `off` keeps the model's reasoning; with `off`, GoClaw drops it.
+
+Reasoning content arrives in `reasoning_content` during streaming. For GPT-5, o-series, DeepSeek, and Kimi models, GoClaw sends captured reasoning back as `reasoning_content` on assistant messages in later requests.
 
 > **Kimi Coding (`kimi_coding`):** Kimi is OpenAI-compatible but has **server-side thinking on by default** for `kimi-k2-turbo-preview`. As a result, assistant tool-call messages replayed in history **must carry** a `reasoning_content` field — GoClaw auto-emits an empty string when none was captured, otherwise upstream returns `HTTP 400`. See the [Kimi Coding](/provider-kimi) page.
 
@@ -114,7 +116,7 @@ flowchart TD
 | DashScope | No streaming with tools (falls back to non-streaming) | Same |
 | Codex | `OutputTokensDetails.ReasoningTokens` tracked | Standard content |
 
-Thinking tokens are estimated as `character_count / 4` for context window tracking.
+For Anthropic, thinking tokens are estimated as `character_count / 4`. OpenAI-compatible and Codex providers use the reasoning token count that the API returns.
 
 > **Channel delivery is separate from provider streaming.** Whether a provider streams reasoning is one decision; whether a chat channel (e.g. Telegram) shows that reasoning to end users is another. Telegram exposes a `reasoning_delivery` setting for this — see the channel documentation for its modes.
 
@@ -134,7 +136,7 @@ flowchart TD
 
 **Anthropic**: Thinking blocks include cryptographic `signature` fields that must be echoed back exactly in subsequent turns. GoClaw accumulates raw content blocks during streaming (including `thinking` type blocks) and re-sends them on the next turn. Dropping or modifying these blocks causes the API to reject the request or produce degraded responses.
 
-**OpenAI-compatible**: Reasoning content is treated as metadata. Each turn's reasoning is independent — no passback is needed.
+**OpenAI-compatible**: For GPT-5, o-series, DeepSeek, and Kimi models, GoClaw echoes captured reasoning back as `reasoning_content` on the assistant messages in history. Other models get no passback, because many hosts reject the extra field.
 
 ---
 
@@ -155,11 +157,10 @@ flowchart TD
 
 ```json
 {
-  "agent": {
-    "key": "analyst",
-    "provider": "claude-opus-4-5",
-    "thinking_level": "medium"
-  }
+  "agent_key": "analyst",
+  "provider": "anthropic",
+  "model": "claude-opus-4-5",
+  "thinking_level": "medium"
 }
 ```
 
@@ -169,11 +170,10 @@ At `medium`, Anthropic gets `budget_tokens: 10,000`. The agent's visible reply i
 
 ```json
 {
-  "agent": {
-    "key": "researcher",
-    "provider": "claude-opus-4-5",
-    "thinking_level": "high"
-  }
+  "agent_key": "researcher",
+  "provider": "anthropic",
+  "model": "claude-opus-4-5",
+  "thinking_level": "high"
 }
 ```
 
@@ -183,11 +183,10 @@ This sets `budget_tokens: 32,000`. Use this for tasks that require deep multi-st
 
 ```json
 {
-  "agent": {
-    "key": "quick-reviewer",
-    "provider": "o4-mini",
-    "thinking_level": "low"
-  }
+  "agent_key": "quick-reviewer",
+  "provider": "openai",
+  "model": "o4-mini",
+  "thinking_level": "low"
 }
 ```
 
@@ -203,7 +202,7 @@ Maps to `reasoning_effort: "low"` on the OpenAI API.
 | DashScope agent slow with tools | Streaming always disabled when tools present | Expected — DashScope provider limitation; reduce tool count if latency matters |
 | High context usage | Thinking tokens fill the window | Use `low` or `medium` level; monitor context % in logs |
 | No visible thinking output | Thinking is internal by default | Reasoning chunks stream separately; check client WebSocket events |
-| Thinking has no effect | Provider doesn't support thinking | Check provider type — only Anthropic, OpenAI-compat, and DashScope are supported |
+| Thinking has no effect | Provider or model doesn't support thinking | Check provider type — only Anthropic, OpenAI-compat, DashScope, and Codex are supported, and OpenAI-compat sends an effort level only for GPT-5, o-series, and Gemini models |
 
 ---
 

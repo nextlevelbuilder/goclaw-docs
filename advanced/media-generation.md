@@ -6,6 +6,8 @@
 
 GoClaw includes three built-in media generation tools: `create_image`, `create_video`, and `create_audio`. Each tool uses a **provider chain** — a prioritized list of AI providers that GoClaw tries in order. If the first provider fails or times out, it automatically falls back to the next one.
 
+The `create_*` tools and the `read_*` analysis tools below are disabled by default. Enable each one you need on the dashboard's **Built-in Tools** page before agents can use it.
+
 Generated files are saved to `workspace/generated/{YYYY-MM-DD}/` and returned as `MEDIA:` paths that channels render natively (inline images, video players, audio messages).
 
 Generated files are verified after writing — if the file doesn't exist on disk, the tool reports an error instead of returning a broken path.
@@ -16,7 +18,7 @@ Generated files are verified after writing — if the file doesn't exist on disk
 
 **Tool:** `create_image`
 
-**Default provider chain:** OpenRouter → Gemini → OpenAI → MiniMax → DashScope
+**Default provider chain:** OpenRouter → Gemini → OpenAI → MiniMax → DashScope → BytePlus
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -29,9 +31,10 @@ Generated files are verified after writing — if the file doesn't exist on disk
 
 - **OpenRouter** — Default model: `google/gemini-2.5-flash-image` (via chat completions with image modalities)
 - **Gemini** — Default model: `gemini-2.5-flash-image` (native `generateContent` API)
-- **OpenAI** — Default model: `dall-e-3` (via `/images/generations` endpoint)
+- **OpenAI** — Default model: `gpt-image-1.5` (via `/images/generations` endpoint)
 - **MiniMax** — Default model: `image-01`, returns base64 directly
 - **DashScope** — Alibaba Cloud (Wanx), default model: `wan2.6-image`, async with polling
+- **BytePlus** — Default model: `seedream-5-0-260128`
 
 ---
 
@@ -39,9 +42,9 @@ Generated files are verified after writing — if the file doesn't exist on disk
 
 **Tool:** `create_video`
 
-**Default provider chain:** Gemini → MiniMax → OpenRouter
+**Default provider chain:** Gemini → MiniMax → OpenRouter → BytePlus
 
-**Default models:** Gemini `veo-3.1-lite-generate-preview`, MiniMax `MiniMax-Hailuo-2.3`, OpenRouter `google/veo-3.1-lite-generate-preview`
+**Default models:** Gemini `veo-3.1-lite-generate-preview`, MiniMax `MiniMax-Hailuo-2.3`, OpenRouter `google/veo-3.1-lite-generate-preview`, BytePlus `seedance-1-5-pro`
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -57,9 +60,9 @@ Provide an `image_path` to generate a video starting from a reference image. The
 
 **Example agent prompt:** *"Animate this product photo with a slow zoom and subtle lighting changes"* (with `image_path` pointing to a workspace image)
 
-> **Note:** Not all providers support image-to-video. Gemini (Veo 3.1 Lite) supports it natively. Unsupported providers in the chain are skipped automatically.
+> **Note:** Not all providers support image-to-video. Gemini (Veo 3.1 Lite) supports it natively. Other providers in the chain are not skipped: they ignore the image and generate a text-to-video result. To make sure the image is used, configure a chain with only Gemini.
 
-Video generation is slow — both Gemini and MiniMax poll up to ~6 minutes. The timeout per provider defaults to 120 seconds but can be increased via chain settings.
+Video generation is slow — both Gemini and MiniMax poll up to ~6 minutes. The timeout per provider defaults to 600 seconds and can be changed via chain settings.
 
 ---
 
@@ -67,7 +70,7 @@ Video generation is slow — both Gemini and MiniMax poll up to ~6 minutes. The 
 
 **Tool:** `create_audio`
 
-**Default provider:** MiniMax (music, model `music-2.5+`), ElevenLabs (sound effects)
+**Providers:** ElevenLabs (music and sound effects), MiniMax (music, default model `music-2.5+`)
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -76,26 +79,38 @@ Video generation is slow — both Gemini and MiniMax poll up to ~6 minutes. The 
 | `duration` | int | — | Duration in seconds — applies to sound effects only; music length is determined by lyrics length |
 | `lyrics` | string | — | Lyrics for music generation. Use `[Verse]`, `[Chorus]` tags |
 | `instrumental` | bool | `false` | Instrumental only (no vocals) |
-| `provider` | string | — | Force a specific provider (e.g. `minimax`) |
+| `filename_hint` | string | — | Short descriptive filename without extension (e.g. `rain-ambience`) |
 
 - **Sound effects** route directly to ElevenLabs (max 30 seconds)
-- **Music** uses MiniMax as the default provider with a 300-second timeout. Duration is controlled by lyrics length, not the `duration` parameter
+- **Music** tries ElevenLabs first when `tts.elevenlabs.api_key` is set, then MiniMax when `audio.music.api_key` is set, with a 300-second timeout. Duration is controlled by lyrics length, not the `duration` parameter
+
+MiniMax music has its own block in `config.json`; the key under `providers.minimax` is not used for it:
+
+```json
+{
+  "audio": {
+    "music": {
+      "api_key": "your-minimax-api-key",
+      "model": "music-2.5+"
+    }
+  }
+}
+```
 
 ---
 
 ## Native Image Generation (Codex + OpenAI-compat)
 
-Codex and OpenAI-compatible providers support **native** image generation — an `image_generation` tool object is attached directly to the LLM request rather than going through the `create_image` provider chain.
+The Codex provider supports **native** image generation — an `image_generation` tool object is attached directly to the LLM request rather than going through the `create_image` provider chain. OpenAI-compatible providers do not get this tool; use `create_image` with them.
 
-### Tri-Level Gate
+### Image Generation Gate
 
-All three conditions must be satisfied for `image_generation` to activate:
+Both conditions must be satisfied for `image_generation` to activate:
 
 | Gate | Source | Default |
 |------|--------|---------|
-| Provider capability (`ProviderCapabilities.ImageGeneration`) | Auto-set `true` for Codex and OpenAI-compat | — |
+| Provider capability (`ProviderCapabilities.ImageGeneration`) | `true` for Codex only | — |
 | `AgentConfig.AllowImageGeneration` | `other_config.allow_image_generation` in agent config | `true` |
-| Header opt-out | Client sends `x-goclaw-no-image-gen` to disable per-request | not sent = allowed |
 
 To disable native image generation for a specific agent:
 
@@ -105,12 +120,6 @@ To disable native image generation for a specific agent:
     "allow_image_generation": false
   }
 }
-```
-
-To opt out per-request, the client sends the header:
-
-```
-x-goclaw-no-image-gen: 1
 ```
 
 ### Partial-Image Streaming
@@ -138,29 +147,26 @@ When a Codex pool is configured, image generation requests go through the `creat
 
 ## Customizing the Provider Chain
 
-Override the default chain per agent via `builtin_tools.settings` in the agent config:
+Override the default chain in the tool's settings, on the dashboard's **Built-in Tools** page or through the API: `PUT /v1/tools/builtin/{name}` sets the global default, and `PUT /v1/tools/builtin/{name}/tenant-config` overrides it for one tenant. There is no per-agent override. For example, the body for `create_image`:
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "create_image": {
-        "providers": [
-          {
-            "provider": "openai",
-            "model": "gpt-image-1",
-            "enabled": true,
-            "timeout": 60,
-            "max_retries": 2
-          },
-          {
-            "provider": "minimax",
-            "enabled": true,
-            "timeout": 30
-          }
-        ]
+  "enabled": true,
+  "settings": {
+    "providers": [
+      {
+        "provider": "openai",
+        "model": "gpt-image-1",
+        "enabled": true,
+        "timeout": 300,
+        "max_retries": 2
+      },
+      {
+        "provider": "minimax",
+        "enabled": true,
+        "timeout": 120
       }
-    }
+    ]
   }
 }
 ```
@@ -171,9 +177,9 @@ Override the default chain per agent via `builtin_tools.settings` in the agent c
 |-------|---------|-------------|
 | `provider` | — | Provider name (must have API key configured) |
 | `model` | auto | Model override |
-| `enabled` | `true` | Skip this entry if `false` |
-| `timeout` | `120` | Timeout per attempt in seconds |
-| `max_retries` | `2` | Retries before moving to next provider |
+| `enabled` | `false` | Must be `true`, or the entry is skipped. If no entry is enabled, the built-in default chain is used |
+| `timeout` | `600` | Timeout per attempt in seconds |
+| `max_retries` | `1` | Total attempts before moving to next provider (`1` means no retry) |
 
 The chain executes sequentially — first success wins, last error is returned if all fail.
 
@@ -183,33 +189,27 @@ The chain executes sequentially — first success wins, last error is returned i
 
 The `read_image` tool can be configured with a dedicated vision provider chain. When configured, images are routed to the vision provider instead of being attached inline to the main LLM — useful when your main model lacks vision capability or you want a specialized model for image analysis.
 
-Supports the same chain format as `create_*` tools:
+Supports the same chain format as `create_*` tools, set through `PUT /v1/tools/builtin/read_image`:
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "read_image": {
-        "providers": [
-          { "provider": "gemini", "model": "gemini-2.5-flash", "enabled": true },
-          { "provider": "openai", "model": "gpt-4o", "enabled": true }
-        ]
-      }
-    }
+  "enabled": true,
+  "settings": {
+    "providers": [
+      { "provider": "gemini", "model": "gemini-2.5-flash", "enabled": true },
+      { "provider": "openai", "model": "gpt-4o", "enabled": true }
+    ]
   }
 }
 ```
 
-Also supports the legacy flat format:
+Global settings in the legacy flat format are converted to a one-entry chain when the gateway starts:
 
 ```json
 {
-  "builtin_tools": {
-    "settings": {
-      "read_image": {
-        "provider": "gemini"
-      }
-    }
+  "settings": {
+    "provider": "gemini",
+    "model": "gemini-2.5-flash"
   }
 }
 ```
@@ -246,7 +246,7 @@ The `read_video` tool analyzes video files using a video-capable provider chain 
 
 > **URL streaming:** For video URLs, GoClaw pipes the stream from the URL through the **Gemini File API** rather than downloading the whole file locally first. URLs are SSRF-validated and the resolved IP is pinned for the upload. At the provider layer, image and video parts are now distinct media-content types (`ImageContent` vs `VideoContent`).
 
-The same chain-override format as `create_*` and `read_image` applies under `builtin_tools.settings.read_video`.
+The same chain-override format as `create_*` and `read_image` applies to the `read_video` tool's settings.
 
 ---
 
@@ -290,16 +290,18 @@ Config is captured at startup (not hot-reloaded); binary availability is re-chec
 
 ## Required API Keys
 
-Media generation uses your existing provider API keys. Make sure the relevant providers are configured:
+Image and video generation use your existing provider API keys; audio has its own. Make sure the relevant providers are configured:
 
 | Provider | Used for | Config location |
 |----------|----------|-----------------|
 | OpenAI | Image, Video | `providers` section |
 | OpenRouter | Image, Video | `providers` section |
 | Gemini | Image, Video | `providers` section |
-| MiniMax | Image, Video, Audio | `providers` section |
+| MiniMax | Image, Video | `providers` section |
 | DashScope | Image | `providers` section |
-| ElevenLabs | Audio (sound effects) | `tts.providers.elevenlabs` |
+| BytePlus | Image, Video | `providers` section |
+| ElevenLabs | Audio (music, sound effects) | `tts.elevenlabs.api_key` or `GOCLAW_TTS_ELEVENLABS_API_KEY` |
+| MiniMax | Audio (music) | `audio.music.api_key` |
 
 ---
 
@@ -312,7 +314,7 @@ Downloaded media files are capped at **200 MB**. Files exceeding this limit will
 ## What's Next
 
 - [TTS & Voice](/tts-voice) — Text-to-speech for agent replies
-- [Custom Tools](/custom-tools) — Build your own tools
+- [Custom Tools](/custom-tools) — Extend agents with MCP servers, skills, and command-line tools
 - [Provider Overview](/providers-overview) — Configure API keys
 
 <!-- goclaw-source: fabe86b3 | updated: 2026-06-30 -->

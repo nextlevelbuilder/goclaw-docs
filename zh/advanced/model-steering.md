@@ -115,26 +115,29 @@ flowchart TD
 
     CH["Channel 格式化提示"] -.-> PH3
     SR["系统提示词提醒"] -.-> PH3
+    TN["团队任务提醒"] -.-> PH3
 
-    BH["预算提示（75%）"] -.-> PH4
+    BH["预算提示（70% / 90%）"] -.-> PH4
     OT["输出截断提示"] -.-> PH4
-    SE["Skill 提示（70% / 90%）"] -.-> PH4
-    TN["团队进度提示（每 6 次迭代）"] -.-> PH4
 
     SH["Sandbox 错误提示"] -.-> PH5
     TC["任务创建指引"] -.-> PH5
+
+    LOOP --> FR["最终回复"]
+    SE["Skill 提示"] -.-> FR
 ```
 
 ### 8 种 Hint 类型
 
 #### 1. 预算提示 — 防止无方向循环
 
-当模型耗尽迭代预算而未生成文字回复时触发：
+随着模型消耗迭代预算而触发，无论是否已生成文字：
 
 | 触发条件 | 注入消息 |
 |---------|-----------------|
-| 已用 75% 迭代次数，尚无文字回复 | "You've used 75% of your budget. Start synthesizing results." |
-| 达到最大迭代次数 | 循环停止并返回最终结果 |
+| 已用 70% 迭代次数 | "[System] You have used 70% of your iteration budget. Start wrapping up your work." |
+| 已用 90% 迭代次数 | "[System] URGENT: You are at 90% of your iteration budget. Wrap up immediately — deliver final results now." |
+| 最后一次迭代 | 移除工具，并要求模型总结已有发现后作答 |
 
 这对小型模型特别有效 — 不让它们无限循环，而是强制提前总结。
 
@@ -150,18 +153,17 @@ flowchart TD
 
 | 触发条件 | 内容 |
 |---------|---------|
-| 已用 70% 迭代预算 | 建议创建 skill 以复用当前工作流 |
-| 已用 90% 迭代预算 | 更强烈地提醒创建 skill |
+| `skill_evolve` 已开启，且本次运行至少执行了 `skill_nudge_interval` 次工具调用（默认 15） | 在最终回复末尾附言，提议将该流程保存为可复用的 skill |
 
-这些提示是**短暂的**（不持久化到会话历史）并支持 **i18n**（en/vi/zh）。
+与其他提示不同，此提示是用户可见回复的一部分。它支持 **i18n**（en/vi/zh）。
 
 #### 4. 团队进度提示 — 进度报告提醒
 
-当 agent 执行团队任务时，每 6 次迭代注入：
+当 agent 执行团队任务时，在首次 LLM 调用之前添加一次，置于用户消息前面：
 
-> `[System] You're at iteration 12/20 (~60% budget) for task #3: 'Implement auth module'. Report progress now: team_tasks(action="progress", percent=60, text="...")`
+> `[System] You are working on team task #3: "Implement auth module". Stay focused on this task. Your final response becomes the task result — make it clear and complete. For long tasks, report progress: team_tasks(action="progress", percent=50, text="status").`
 
-没有此提示，小型模型容易忘记调用进度报告 → 主 agent 不知道状态 → 瓶颈。
+团队的主 agent 会收到类似的提醒，其中列出团队待处理和进行中的任务。没有这些提醒，小型模型容易忘记调用进度报告 → 主 agent 不知道状态 → 瓶颈。
 
 #### 5. Sandbox 错误提示 — 解释环境错误
 
@@ -195,24 +197,25 @@ flowchart TD
 
 #### 8. 系统提示词提醒 — 近因区强化
 
-注入到系统提示词末尾（"近因区" — 模型最关注的部分）：
-- 回答前搜索记忆的提醒
+注入到系统提示词末尾（"近因区" — 模型最关注的部分），仅限 `full` prompt mode：
 - 如果 agent 有自定义身份则强化人格/角色
-- 新用户的引导提示
+- 提醒遵循 AGENTS.md 规则：保持沉默时使用 `NO_REPLY`，并使用与用户相同的语言
+
+记忆搜索指引和新用户引导说明位于提示词中更靠前的位置。
 
 ### Hint 摘要表
 
 | Hint | 触发条件 | 短暂？ | 注入点 |
 |------|---------|:----------:|-----------------|
-| 预算 75% | iteration == max×¾，尚无文字 | 是 | 消息列表（阶段 4） |
-| 输出截断 | `finish_reason == "length"` | 是 | 消息列表（阶段 4） |
-| Skill 提示 70% | iteration/max ≥ 0.70 | 是 | 消息列表（阶段 4） |
-| Skill 提示 90% | iteration/max ≥ 0.90 | 是 | 消息列表（阶段 4） |
-| 团队进度 | iteration % 6 == 0 且有 TeamTaskID | 是 | 消息列表（阶段 4） |
+| 预算 70% | iteration/max ≥ 0.70 | 否 | 消息列表（阶段 4） |
+| 预算 90% | iteration/max ≥ 0.90 | 否 | 消息列表（阶段 4） |
+| 输出截断 | `finish_reason == "length"` | 否 | 消息列表（阶段 4） |
+| Skill 提示 | `skill_evolve` 已开启且工具调用次数 ≥ `skill_nudge_interval` | 否 | 最终回复末尾 |
+| 团队任务 | 本次运行有 TeamTaskID，或 agent 领导的团队有活跃任务 | 是 | 用户消息前缀（阶段 3） |
 | Sandbox 错误 | stderr/退出码模式匹配 | 否 | 工具结果后缀（阶段 5） |
 | Channel 格式 | channel 类型 == "zalo" 等 | 否 | 系统提示词（阶段 3） |
 | 任务创建 | `team_tasks` 列出/搜索响应 | 否 | 工具结果 JSON（阶段 5） |
-| 记忆/人格 | 配置标志 | 否 | 系统提示词（阶段 3） |
+| 人格/AGENTS.md | `full` prompt mode | 否 | 系统提示词（阶段 3） |
 
 ---
 
@@ -239,7 +242,7 @@ flowchart TD
     TOOL -->|其他| SAFE[允许]
 
     subgraph SDG["层 2：Shell 拒绝组"]
-        SDG1["15 个类别，200+ 个模式"]
+        SDG1["15 个类别，100+ 个模式"]
         SDG2["按 agent 覆盖"]
     end
 
@@ -367,11 +370,9 @@ flowchart TD
     subgraph HINT["HINT"]
         HINT_INJECT["Sandbox 提示"]
         HINT_INJECT --> BUDGET["预算 / 截断提示"]
-        BUDGET --> PROGRESS["进度提示"]
-        PROGRESS --> SKILL_EVO["Skill 进化提示"]
     end
 
-    SKILL_EVO --> LLM([LLM 继续迭代])
+    BUDGET --> LLM([LLM 继续迭代])
     LLM --> TOOL_CALL
 ```
 
@@ -396,9 +397,9 @@ flowchart TD
 | Mode | 适用对象 | 包含的部分 |
 |------|---------|-----------|
 | `full` | 直接面向用户的 agent | 全部——persona、skills、MCP、memory、spawn guidance |
-| `task` | 企业自动化 agent | 精简但功能完整——execution bias、skills search、safety slim |
-| `minimal` | 通过 `spawn` 创建的子 agent | 缩减——tooling、safety、workspace |
-| `none` | 仅 identity（罕见） | 仅 identity 行 |
+| `task` | 企业自动化 agent；子 agent 和 cron 会话 | 精简但功能完整——execution bias、skills search、memory slim、safety slim |
+| `minimal` | Heartbeat 会话和 memory flush | 缩减——tooling、safety、workspace，仅 pinned skills |
+| `none` | 需要最小 prompt 的 agent（罕见） | Identity 行、tooling、safety slim、pinned skills、MCP tool search、workspace、project context 文件、runtime |
 
 **优先级解析**（最高优先级优先）：runtime override → 自动检测 → agent config → 默认（`full`）。
 
@@ -436,13 +437,13 @@ flowchart TD
 | Shell 命令静默被拒绝 | 命中了某个拒绝组 | 检查 agent 日志中的 `shell_deny` 阻止；管理员可以在需要时添加按 agent 覆盖 |
 | SKILL.md 写入因 guard 错误失败 | 内容匹配了某条安全规则 | 检查 SKILL.md 中的混淆命令、凭据引用或路径遍历 |
 | 日志中出现提示注入警告 | 用户消息匹配了 `injection_action: warn` 模式 | 预期行为；如果需要硬拒绝则升级为 `block` |
-| 小型模型忘记报告团队进度 | 团队进度提示需要设置 `TeamTaskID` | 确保任务是通过 `team_tasks` 工具分配的 |
+| 小型模型忘记报告团队进度 | 团队任务提醒需要设置 `TeamTaskID`，且每次运行只发送一次 | 确保任务是通过 `team_tasks` 工具分配的 |
 
 ---
 
 ## Model Fallback
 
-当 provider 调用因不可恢复的错误而失败时，GoClaw 可以自动将同一请求重试到不同的 provider 和 model。此功能通过 `model_fallback` 字段按 agent 进行配置。
+当 provider 调用因可识别的错误（见下表）而失败时，GoClaw 可以自动将同一请求重试到不同的 provider 和 model。此功能通过 `model_fallback` 字段按 agent 进行配置。
 
 ### 工作原理
 
@@ -456,7 +457,7 @@ flowchart TD
     SKIP --> NEXT
     NEXT -->|成功| RESP
     NEXT -->|永久错误\n(billing, model_not_found, auth_permanent, format)| NEXTMODEL["跳至下一个 candidate"]
-    NEXT -->|context_overflow| ABORT([返回错误 — 不 fallback])
+    NEXT -->|context_overflow 或 unknown| ABORT([返回错误 — 不 fallback])
     NEXTMODEL --> NEXT
     NEXT -->|所有 candidate 耗尽| ERR([FailoverSummaryError])
 ```
@@ -473,13 +474,16 @@ flowchart TD
 | Auth（永久） | 401 / 403 含 revoked/deactivated | 尝试下一个 candidate |
 | Model 未找到 | 404 含 model 模式 | 尝试下一个 candidate |
 | 格式无效 | 400 `tool_call`/`invalid_request` | 尝试下一个 candidate |
+| 服务器错误 | 其他任何 5xx | 尝试下一个 candidate |
+| 内容策略 | 安全拒绝模式 | 尝试下一个 candidate |
 | Context overflow | context/token 限制模式 | **停止 — 不 fallback** |
+| 未知 | 以上均不匹配的错误 | **停止 — 不 fallback** |
 
 **流式安全：** 一旦流式响应开始输出内容，GoClaw 不会 fallback——已有的部分输出将原样返回，不会被丢弃。
 
 ### 冷却跟踪
 
-当 `cooldown_enabled` 为 `true`（默认值）时，失败的 provider 进入冷却窗口。后续请求会跳过冷却中的 candidate。冷却到期后会发送探测请求以测试恢复情况。
+当 `cooldown_enabled` 为 `true`（默认值）时，失败的 provider 进入冷却窗口。后续请求会跳过冷却中的 candidate，但每个 candidate 最多每 30 秒会放行一个探测请求以测试恢复情况。某个 candidate 首次失败后的第一个请求会作为探测请求放行。冷却到期后，该 candidate 直接恢复可用；任何时候只要成功一次，冷却即被清除。
 
 | 失败原因 | 冷却时长 |
 |---------|:-------:|
@@ -491,7 +495,9 @@ flowchart TD
 | Billing | 5 分钟 |
 | Model 未找到 | 1 小时 |
 | 格式错误 | 5 分钟 |
-| 未知 | 30 秒 |
+| 服务器错误、内容策略、未知 | 30 秒 |
+
+连续发生超过 5 次 overloaded 失败后，overloaded 冷却时长翻倍至 120 秒。
 
 冷却状态**仅保存在内存中**，gateway 重启后不会保留。
 
@@ -522,7 +528,7 @@ flowchart TD
 | `strategy` | string | `"priority_order"` | Fallback 策略。仅支持 `"priority_order"`——按列表顺序依次尝试 candidate。 |
 | `candidates` | array | `[]` | 主 provider 失败后按顺序尝试的 `{provider, model}` 对列表。重复项会被去重。空数组 → 即使 `enabled: true` 也不激活。 |
 | `max_attempts` | integer | `0` | 最大尝试次数（主 + fallback）。`0` 表示不限制。 |
-| `cooldown_enabled` | boolean | `true` | 在内存中追踪失败的 provider，在冷却窗口内跳过它们。 |
+| `cooldown_enabled` | boolean | `true` | 在内存中追踪失败的 provider，在冷却窗口内跳过它们（定期探测除外）。 |
 
 **语义说明：**
 - agent 配置的 `provider` + `model` 始终作为主选（第 0 位）。

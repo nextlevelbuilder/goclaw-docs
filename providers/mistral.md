@@ -17,8 +17,7 @@ GoClaw connects to Mistral AI using the generic `OpenAIProvider` pointed at Mist
 {
   "providers": {
     "mistral": {
-      "api_key": "...",
-      "api_base": "https://api.mistral.ai/v1"
+      "api_key": "..."
     }
   }
 }
@@ -26,7 +25,7 @@ GoClaw connects to Mistral AI using the generic `OpenAIProvider` pointed at Mist
 
 ## Dashboard Setup
 
-Go to **Settings → Providers → Mistral** in the dashboard and enter your API key and base URL. Stored encrypted with AES-256-GCM.
+Go to **Settings → Providers → Mistral** in the dashboard and enter your API key and base URL. The API key is stored encrypted with AES-256-GCM.
 
 ## Supported Models
 

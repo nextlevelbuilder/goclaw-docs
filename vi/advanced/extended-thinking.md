@@ -14,7 +14,7 @@ GoClaw hỗ trợ extended thinking trên bốn họ provider — Anthropic, Ope
 
 ## Cấu hình
 
-Đặt `thinking_level` trong config của agent:
+Đặt trường `thinking_level` ở cấp cao nhất của agent, trong dashboard hoặc bằng `PUT /v1/agents/{id}` (đây không phải là key của `config.json`):
 
 | Mức độ | Hành vi |
 |-------|----------|
@@ -38,7 +38,7 @@ flowchart TD
     CHECK -->|Yes| MAP{"Provider type?"}
 
     MAP -->|Anthropic| ANTH["budget_tokens: 10,000\nHeader: anthropic-beta\nStrip temperature"]
-    MAP -->|OpenAI-compat| OAI["reasoning_effort: medium"]
+    MAP -->|OpenAI-compat| OAI["reasoning_effort: medium\n(GPT-5, o-series)"]
     MAP -->|DashScope| DASH["enable_thinking: true\nbudget: 16,384\n⚠ No streaming when tools present"]
 
     ANTH --> SEND["Send to LLM"]
@@ -65,13 +65,15 @@ Khi thinking hoạt động, GoClaw:
 
 ### OpenAI-Compatible (OpenAI, Groq, DeepSeek, v.v.)
 
-Ánh xạ `thinking_level` trực tiếp sang `reasoning_effort`:
+Với các model GPT-5 và o-series, GoClaw ánh xạ `thinking_level` trực tiếp sang `reasoning_effort`:
 
 - `low` → `reasoning_effort: "low"`
 - `medium` → `reasoning_effort: "medium"`
 - `high` → `reasoning_effort: "high"`
 
-Nội dung suy luận đến trong `reasoning_content` trong quá trình streaming và không yêu cầu xử lý passback đặc biệt giữa các turn.
+Với các model Gemini, `low` và `high` được giữ nguyên còn `medium` được gửi thành `high`. Với các model tương thích OpenAI khác (DeepSeek, Groq, Mistral, xAI, v.v.), GoClaw không gửi `reasoning_effort`, nên `low`, `medium` và `high` hoạt động như nhau. Với `deepseek-reasoner` và các model Kimi, mọi mức khác `off` đều giữ lại phần suy luận của model; với `off`, GoClaw bỏ phần này.
+
+Nội dung suy luận đến trong `reasoning_content` trong quá trình streaming. Với các model GPT-5, o-series, DeepSeek và Kimi, GoClaw gửi lại phần suy luận đã ghi nhận dưới dạng `reasoning_content` trên các assistant message trong những request sau.
 
 > **Kimi Coding (`kimi_coding`):** Kimi tương thích OpenAI nhưng có **thinking phía máy chủ bật mặc định** cho `kimi-k2-turbo-preview`. Do đó, các assistant message chứa tool call khi replay trong history **bắt buộc phải mang** trường `reasoning_content` — GoClaw tự phát ra một chuỗi rỗng khi không có giá trị nào được ghi lại, nếu không upstream trả về `HTTP 400`. Xem trang [Kimi Coding](/provider-kimi).
 
@@ -116,7 +118,7 @@ flowchart TD
 | DashScope | Không stream với tools (fallback sang non-streaming) | Như vậy |
 | Codex | `OutputTokensDetails.ReasoningTokens` được theo dõi | Content tiêu chuẩn |
 
-Token thinking được ước tính là `character_count / 4` để theo dõi context window.
+Với Anthropic, token thinking được ước tính là `character_count / 4`. Provider tương thích OpenAI và Codex dùng số token suy luận mà API trả về.
 
 > **Phân phối qua channel tách biệt với streaming của provider.** Việc một provider có stream reasoning hay không là một quyết định; việc một channel chat (ví dụ Telegram) có hiển thị reasoning đó cho người dùng cuối hay không là quyết định khác. Telegram cung cấp cài đặt `reasoning_delivery` cho việc này — xem tài liệu channel để biết các chế độ.
 
@@ -136,7 +138,7 @@ flowchart TD
 
 **Anthropic**: Thinking block bao gồm trường `signature` mật mã phải được echo lại chính xác trong các turn tiếp theo. GoClaw tích lũy raw content block trong quá trình streaming (bao gồm cả block loại `thinking`) và gửi lại chúng ở turn tiếp theo. Xóa hoặc sửa đổi các block này khiến API từ chối request hoặc tạo ra phản hồi kém chất lượng.
 
-**OpenAI-compatible**: Nội dung suy luận được coi là metadata. Suy luận của mỗi turn là độc lập — không cần passback.
+**OpenAI-compatible**: Với các model GPT-5, o-series, DeepSeek và Kimi, GoClaw echo lại phần suy luận đã ghi nhận dưới dạng `reasoning_content` trên các assistant message trong history. Các model khác không có passback, vì nhiều host từ chối trường thừa này.
 
 ---
 
@@ -157,11 +159,10 @@ flowchart TD
 
 ```json
 {
-  "agent": {
-    "key": "analyst",
-    "provider": "claude-opus-4-5",
-    "thinking_level": "medium"
-  }
+  "agent_key": "analyst",
+  "provider": "anthropic",
+  "model": "claude-opus-4-5",
+  "thinking_level": "medium"
 }
 ```
 
@@ -171,11 +172,10 @@ flowchart TD
 
 ```json
 {
-  "agent": {
-    "key": "researcher",
-    "provider": "claude-opus-4-5",
-    "thinking_level": "high"
-  }
+  "agent_key": "researcher",
+  "provider": "anthropic",
+  "model": "claude-opus-4-5",
+  "thinking_level": "high"
 }
 ```
 
@@ -185,11 +185,10 @@ Cài đặt này đặt `budget_tokens: 32,000`. Dùng cho các tác vụ yêu c
 
 ```json
 {
-  "agent": {
-    "key": "quick-reviewer",
-    "provider": "o4-mini",
-    "thinking_level": "low"
-  }
+  "agent_key": "quick-reviewer",
+  "provider": "openai",
+  "model": "o4-mini",
+  "thinking_level": "low"
 }
 ```
 
@@ -205,7 +204,7 @@ Cài đặt này đặt `budget_tokens: 32,000`. Dùng cho các tác vụ yêu c
 | Agent DashScope chậm với tools | Streaming luôn bị tắt khi có tools | Bình thường — giới hạn provider DashScope; giảm số tool nếu cần giảm độ trễ |
 | Sử dụng context cao | Token thinking lấp đầy cửa sổ | Dùng mức `low` hoặc `medium`; theo dõi % context trong log |
 | Không thấy đầu ra thinking | Thinking là nội bộ theo mặc định | Reasoning chunk được stream riêng; kiểm tra sự kiện WebSocket phía client |
-| Thinking không có tác dụng | Provider không hỗ trợ thinking | Kiểm tra loại provider — chỉ Anthropic, OpenAI-compat, và DashScope được hỗ trợ |
+| Thinking không có tác dụng | Provider hoặc model không hỗ trợ thinking | Kiểm tra loại provider — chỉ Anthropic, OpenAI-compat, DashScope và Codex được hỗ trợ, và OpenAI-compat chỉ gửi mức effort cho các model GPT-5, o-series và Gemini |
 
 ---
 

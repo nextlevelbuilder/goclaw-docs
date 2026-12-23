@@ -32,7 +32,7 @@ Then point an agent at it:
 }
 ```
 
-> Use the **name** you gave the provider when you created it (e.g. `kimi`) as the agent's `provider` value. The `provider_type` (`kimi_coding`) is the immutable type selected from the dropdown.
+> Use the **name** you gave the provider when you created it (e.g. `kimi`) as the agent's `provider` value. The `provider_type` (`kimi_coding`) is the type you selected from the dropdown.
 
 ## Models
 

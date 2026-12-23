@@ -24,7 +24,7 @@ The `internal/providerresolve/` package provides a unified **credential resolver
 2. For `chatgpt_oauth` (Codex) providers, resolves pool routing configuration from both provider-level defaults and agent-level overrides
 3. Returns the correct `Provider` (or a `ChatGPTOAuthRouter` for pool strategies)
 
-Credentials are stored encrypted (AES-256-GCM) in the `llm_providers` PostgreSQL table and decrypted at load time — never stored in memory as plaintext beyond the initial load.
+API keys are stored encrypted (AES-256-GCM) in the `llm_providers` PostgreSQL table and decrypted at load time. Encryption uses `GOCLAW_ENCRYPTION_KEY`; without that key, GoClaw logs a warning at startup and stores API keys as plain text.
 
 ## Provider Interface
 
@@ -45,7 +45,7 @@ Providers that support extended thinking also implement `SupportsThinking() bool
 |----------|------|---------------|
 | **anthropic** | Native HTTP + SSE | `claude-sonnet-4-5-20250929` |
 | **claude_cli** | stdio subprocess + MCP | `sonnet` |
-| **codex** / **chatgpt_oauth** | OAuth Responses API | `gpt-5.3-codex` |
+| **codex** / **chatgpt_oauth** | OAuth Responses API | `gpt-5.5` |
 | **acp** | JSON-RPC 2.0 subagents | `claude` |
 | **dashscope** | OpenAI-compat wrapper | `qwen3-max` |
 | **vertex** | OpenAI-compat (OAuth2) | `google/gemini-2.0-flash-001` |
@@ -93,13 +93,13 @@ Add your API key under `providers.<name>`:
 }
 ```
 
-The `api_base` field is optional — each provider has a built-in default endpoint.
+The `api_base` field is optional — each provider has a built-in default endpoint. The `openrouter`, `groq`, `deepseek`, `gemini`, `mistral`, `xai`, `minimax`, `cohere`, and `perplexity` blocks always use that endpoint, whatever `api_base` says; to send one of them through a proxy, add the provider from the dashboard with its own API base.
 
 ### Dashboard (llm_providers table)
 
 Providers can also be stored in the `llm_providers` PostgreSQL table. API keys are encrypted at rest using AES-256-GCM. You can add, edit, or remove providers from the dashboard without restarting GoClaw. Changes take effect on the next request.
 
-> **Note:** `provider_type` is immutable after creation — it cannot be changed via the API or dashboard. To switch provider types, delete and recreate the provider.
+> **Note:** The dashboard does not let you change `provider_type` after creation. The API accepts a new `provider_type` in `PUT /v1/providers/{id}`, but the other fields keep their values, so deleting and recreating the provider is usually simpler.
 
 ## Provider Architecture
 
@@ -123,7 +123,7 @@ graph TD
 
 ## Retry Logic
 
-All providers share the same retry behavior via `RetryDo()`:
+The HTTP providers (Anthropic, OpenAI-compatible, DashScope) share the same retry behavior via `RetryDo()`. For streaming calls, only the connection phase is retried. Codex applies the same limits in its own [stream-aware retry loop](/provider-codex). Claude CLI and ACP calls are not retried.
 
 | Setting | Value |
 |---|---|
@@ -138,14 +138,14 @@ When the API returns a `Retry-After` header (common on 429 responses), GoClaw us
 
 ## BytePlus Media Generation (Seedream & Seedance)
 
-The `byteplus` provider supports two async media generation capabilities via the BytePlus ModelArk platform:
+The `byteplus` provider supports media generation via the BytePlus ModelArk platform. It is the last entry in the default provider chains of two built-in tools:
 
-| Tool | Model | Capability |
+| Tool | Default BytePlus model | Capability |
 |------|-------|-----------|
-| `create_image_byteplus` | Seedream (e.g. `seedream-3-0`) | Async image generation — submits a job and polls for the result |
-| `create_video_byteplus` | Seedance (e.g. `seedance-1-0`) | Async video generation — submits a job and polls `/text-to-video-pro/status/{id}` |
+| `create_image` | Seedream (`seedream-5-0-260128`) | Image generation — the result comes back in the same request |
+| `create_video` | Seedance (`seedance-1-5-pro`) | Async video generation — submits a job and polls `/text-to-video-pro/status/{id}` |
 
-Both tools are automatically available when a `byteplus` provider is configured. They share the same API key and `api_base` as the text provider; media endpoints are derived automatically (always `/api/v3`, not `/api/coding/v3`).
+Both tools are disabled by default; enable them on the dashboard's **Built-in Tools** page (see [Media Generation](/media-generation)). They share the same API key and `api_base` as the text provider; media endpoints are derived automatically (always `/api/v3`, not `/api/coding/v3`).
 
 ## ACP Provider (Claude Code, Codex CLI, Gemini CLI)
 
@@ -161,7 +161,7 @@ For GPT-5 and o-series models, use `max_completion_tokens` instead of `max_token
 
 ## Anthropic Prompt Caching
 
-Anthropic prompt caching is applied via the `CacheMiddleware` in the request middleware pipeline. Model aliases are resolved before the cache key is computed — e.g., `sonnet` resolves to the full model name before the request is sent.
+Anthropic prompt caching uses `cache_control` breakpoints that the Anthropic provider sets on the stable part of the system prompt and on the last tool definition. Model aliases are resolved before the request is built — e.g., `sonnet` resolves to the full model name before the request is sent.
 
 ## Codex OAuth Pool Routing
 
@@ -184,13 +184,13 @@ When multiple `chatgpt_oauth` provider aliases are configured, GoClaw can route 
 |----------|----------|
 | `round_robin` | Rotates requests across the preferred account plus all extra accounts |
 | `priority_order` | Tries the preferred account first, then drains extra accounts in order |
-| `primary_first` | Keeps the preferred account fixed (disables pool for that agent) |
+| `primary_first` | Legacy value, shown as `priority_order` by the API. Prefers healthy accounts, starting with the preferred one, and still fails over to the extra accounts |
 
 Retryable upstream failures fall through to the next eligible account in the same request. Pool activity per-agent is visible at `GET /v1/agents/{id}/codex-pool-activity`.
 
 ## Provider-Level `reasoning_defaults`
 
-Providers (currently `chatgpt_oauth`) can store reusable reasoning defaults in `settings.reasoning_defaults`. Agents inherit them via `reasoning.override_mode: "inherit"` or override with `"custom"`. See [OpenAI provider](/provider-openai) for full details.
+Providers (currently `chatgpt_oauth`) can store reusable reasoning defaults in `settings.reasoning_defaults`. Agents inherit them via `reasoning_config.override_mode: "inherit"` or override with `"custom"`. See [OpenAI provider](/provider-openai) for full details.
 
 ## Capability-Aware Reasoning Effort
 

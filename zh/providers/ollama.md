@@ -16,16 +16,17 @@ Ollama 让你在自己的机器上运行大型语言模型。GoClaw 通过 Ollam
 {
   "providers": {
     "ollama": {
-      "provider_type": "ollama",
-      "api_base": "http://localhost:11434/v1"
+      "host": "http://localhost:11434"
     }
   }
 }
 ```
 
+`host` 是不带 `/v1` 的 Ollama 服务器 URL；GoClaw 会自行添加该后缀。也可以改用 `GOCLAW_OLLAMA_HOST` 环境变量设置。
+
 ## Docker 部署
 
-在 Docker 内运行 GoClaw 时，provider URL 中的 `localhost` 和 `127.0.0.1` 会自动重写为 `host.docker.internal`，使容器能访问宿主机上运行的 Ollama，无需手动配置。
+在 Docker 内运行 GoClaw 时，从控制台添加的 Ollama provider 的 URL 中的 `localhost` 和 `127.0.0.1` 会自动重写为 `host.docker.internal`，使容器能访问宿主机上运行的 Ollama。`config.json` 的 `host` 值和 `GOCLAW_OLLAMA_HOST` 按原样使用，因此请自行将它们设为 `http://host.docker.internal:11434`。
 
 若 Ollama 运行在其他主机上，显式设置完整 URL：
 
@@ -33,8 +34,7 @@ Ollama 让你在自己的机器上运行大型语言模型。GoClaw 通过 Ollam
 {
   "providers": {
     "ollama": {
-      "provider_type": "ollama",
-      "api_base": "http://my-ollama-server:11434/v1"
+      "host": "http://my-ollama-server:11434"
     }
   }
 }

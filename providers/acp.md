@@ -50,16 +50,16 @@ Add an `acp` entry under `providers` in `config.json`:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `binary` | string | `"claude"` | Agent binary name or absolute path (e.g. `"claude"`, `"codex"`, `"gemini"`) |
+| `binary` | string | required | Agent binary name or absolute path (e.g. `"claude"`, `"codex"`, `"gemini"`). Without it, the provider is not registered |
 | `args` | `[]string` | `[]` | Extra spawn arguments appended to every subprocess launch |
 | `model` | string | `"claude"` | Default model/agent name reported to callers |
-| `work_dir` | string | required | Base workspace directory — all file operations are scoped here |
+| `work_dir` | string | `<data dir>/acp-workspaces` | Base workspace directory — all file operations are scoped here |
 | `idle_ttl` | string | `"5m"` | Duration after which idle subprocesses are reaped (Go duration string) |
 | `perm_mode` | string | `"approve-all"` | Permission policy: `approve-all`, `approve-reads`, or `deny-all` |
 
 ### Database Registration
 
-Providers can also be registered dynamically via the `llm_providers` table:
+Providers can also be registered via a row in the `llm_providers` table. The dashboard and `POST /v1/providers` accept only an `http` or `https` URL in `api_base`, so they reject a binary name; use `config.json` unless you write the row directly:
 
 | Column | Value |
 |--------|-------|
@@ -111,11 +111,11 @@ When the agent subprocess needs to read a file, run a command, or request a perm
 |--------|-------------|
 | `fs/readTextFile` | Read a file within the workspace sandbox |
 | `fs/writeTextFile` | Write a file within the workspace sandbox |
-| `terminal/createTerminal` | Spawn a terminal subprocess |
-| `terminal/terminalOutput` | Fetch terminal output and exit status |
-| `terminal/waitForTerminalExit` | Block until terminal exits |
-| `terminal/releaseTerminal` | Release terminal resources |
-| `terminal/killTerminal` | Force-terminate a terminal |
+| `terminal/create` | Spawn a terminal subprocess |
+| `terminal/output` | Fetch terminal output and exit status |
+| `terminal/waitForExit` | Block until terminal exits |
+| `terminal/release` | Release terminal resources |
+| `terminal/kill` | Force-terminate a terminal |
 | `permission/request` | Request user approval for an action |
 
 Every ToolBridge call is validated through:
@@ -139,15 +139,7 @@ The session ID is stored per-process in `ACPProcess.sessionID` and included in e
 
 ## Session Sequencing
 
-Concurrent requests to the same session would risk corrupting file state. ACP serializes per-session requests via a `sessionMu` mutex:
-
-```go
-unlock := p.lockSession(sessionKey)
-defer unlock()
-// Chat or ChatStream executes with guaranteed serial access
-```
-
-This means requests to different sessions run in parallel, but requests to the same session are queued.
+A per-session mutex (`sessionMu`) makes sure that concurrent requests don't create the same ACP session twice. Ordering within a session comes from the gateway's [per-session queue](/model-steering), which runs direct messages one at a time and allows up to 3 parallel runs in group chats.
 
 ---
 
@@ -189,8 +181,10 @@ Patterns are evaluated against the resolved absolute path. Any match causes the 
 | Mode | Behavior |
 |------|----------|
 | `approve-all` | All `permission/request` calls are auto-approved (default) |
-| `approve-reads` | Read operations are approved; filesystem writes are denied |
-| `deny-all` | All `permission/request` calls are denied |
+| `approve-reads` | Read operations are approved; filesystem writes and terminal creation are denied |
+| `deny-all` | All `permission/request` calls are denied, along with file reads, file writes, and terminal creation |
+
+Where terminal creation is allowed, `terminal/create` still accepts only commands on a built-in list of allowed binaries, such as `git`, `node`, `python`, `go`, and `npm`.
 
 ---
 

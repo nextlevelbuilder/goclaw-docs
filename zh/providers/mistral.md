@@ -19,8 +19,7 @@ GoClaw 使用通用 `OpenAIProvider` 连接 Mistral AI，指向 Mistral 的 Open
 {
   "providers": {
     "mistral": {
-      "api_key": "...",
-      "api_base": "https://api.mistral.ai/v1"
+      "api_key": "..."
     }
   }
 }
@@ -28,7 +27,7 @@ GoClaw 使用通用 `OpenAIProvider` 连接 Mistral AI，指向 Mistral 的 Open
 
 ## 控制台配置
 
-在控制台进入 **Settings → Providers → Mistral**，输入 API key 和 base URL。使用 AES-256-GCM 加密存储。
+在控制台进入 **Settings → Providers → Mistral**，输入 API key 和 base URL。API key 使用 AES-256-GCM 加密存储。
 
 ## 支持的模型
 

@@ -12,15 +12,15 @@ YesScale 是一个云 AI 平台，通过 OpenAI 兼容 API 提供多种语言模
 
 ## Provider 类型
 
+YesScale 没有 `config.json` 配置块。请从控制台（**Settings → Providers**）添加，API base 会自动预填；或通过 `POST /v1/providers` 添加：
+
 ```json
 {
-  "providers": {
-    "yescale": {
-      "provider_type": "yescale",
-      "api_key": "your-yescale-api-key",
-      "api_base": "https://api.yescale.io/v1"
-    }
-  }
+  "name": "yescale",
+  "provider_type": "yescale",
+  "api_key": "your-yescale-api-key",
+  "api_base": "https://api.yescale.one/v1",
+  "enabled": true
 }
 ```
 

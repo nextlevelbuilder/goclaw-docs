@@ -64,7 +64,7 @@ GoClaw hỗ trợ cấu hình reasoning hai tầng: provider-level defaults áp 
 ```json
 {
   "name": "openai",
-  "provider_type": "openai",
+  "provider_type": "openai_compat",
   "settings": {
     "reasoning_defaults": {
       "effort": "high",
@@ -78,15 +78,13 @@ Nếu provider chưa cấu hình `reasoning_defaults`, chế độ `inherit` s�
 
 ### Override ở cấp agent
 
-Agent có thể override hoặc kế thừa provider default qua `reasoning.override_mode` trong `other_config`:
+Agent có thể override hoặc kế thừa provider default qua `override_mode` trong trường `reasoning_config` ở cấp cao nhất của agent (dashboard hoặc `PUT /v1/agents/{id}`):
 
 ```json
 {
   "provider": "openai",
-  "other_config": {
-    "reasoning": {
-      "override_mode": "inherit"
-    }
+  "reasoning_config": {
+    "override_mode": "inherit"
   }
 }
 ```
@@ -94,12 +92,10 @@ Agent có thể override hoặc kế thừa provider default qua `reasoning.over
 ```json
 {
   "provider": "openai",
-  "other_config": {
-    "reasoning": {
-      "override_mode": "custom",
-      "effort": "medium",
-      "fallback": "off"
-    }
+  "reasoning_config": {
+    "override_mode": "custom",
+    "effort": "medium",
+    "fallback": "off"
   }
 }
 ```
@@ -109,7 +105,7 @@ Agent có thể override hoặc kế thừa provider default qua `reasoning.over
 | `inherit` | Dùng `reasoning_defaults` của provider |
 | `custom` | Dùng chính sách reasoning của agent |
 
-Agent không có `override_mode` sẽ hoạt động như `custom` (tương thích ngược).
+Agent không có cài đặt reasoning nào sẽ hoạt động như `inherit`. Agent đặt `reasoning_config` mà không có `override_mode`, hoặc chỉ đặt `thinking_level`, sẽ hoạt động như `custom` (tương thích ngược).
 
 ### Các mức effort và fallback policy
 
@@ -142,17 +138,15 @@ Với model chưa biết (ví dụ: bản phát hành mới), effort yêu cầu 
 
 ### Legacy `thinking_level` (tương thích ngược)
 
-Key `options.thinking_level` cũ vẫn hoạt động như cách viết tắt cho reasoning API:
+Trường `thinking_level` ở cấp cao nhất của agent vẫn hoạt động như cách viết tắt cho reasoning API:
 
 ```json
 {
-  "options": {
-    "thinking_level": "high"
-  }
+  "thinking_level": "high"
 }
 ```
 
-Đây là một shim — GoClaw ánh xạ nó sang `reasoning_effort` nội bộ. Cấu hình mới nên dùng `reasoning.override_mode` với `effort`. Lượng token reasoning được theo dõi tại `Usage.ThinkingTokens` từ `completion_tokens_details.reasoning_tokens`.
+Đây là một shim — GoClaw ánh xạ nó sang `reasoning_effort` nội bộ. Cấu hình mới nên dùng `reasoning_config` với `override_mode` và `effort`. Lượng token reasoning được theo dõi tại `Usage.ThinkingTokens` từ `completion_tokens_details.reasoning_tokens`.
 
 ## Vision
 
@@ -177,15 +171,9 @@ OpenAI function calling hoạt động ngay mà không cần cấu hình thêm. 
 
 ## Sinh ảnh native (OpenAI-compat)
 
-Các provider tương thích OpenAI hỗ trợ sinh ảnh trực tiếp qua tool object trong request:
+GoClaw không đính kèm tool native `image_generation` vào request cho các provider tương thích OpenAI; chỉ provider [Codex](/provider-codex) có tool này. Để tạo ảnh với OpenAI, dùng tool `create_image` (xem [Tạo Media](/media-generation)).
 
-```json
-{
-  "tools": [{ "type": "image_generation" }]
-}
-```
-
-GoClaw đọc kết quả từ `choices[0].message.images[]` (hoặc `choices[0].delta.images[]` khi streaming) — mỗi phần tử là data URL của ảnh sinh ra. Ảnh được lưu tại `{workspace}/media/{sha256}.{ext}` kèm metadata PNG nhúng (model, prompt, timestamp). Streaming-aware: partial image event được surface dưới dạng URL cuối cùng khi chunk hoàn tất.
+Nếu model vẫn trả về ảnh trong câu trả lời, GoClaw đọc chúng từ `choices[0].message.images[]` (hoặc `choices[0].delta.images[]` khi streaming) — mỗi phần tử là data URL của ảnh sinh ra. Ảnh được lưu tại `{workspace}/media/{sha256}.{ext}`; file PNG được nhúng metadata `Description` (prompt) và `Software` (`goclaw`). Streaming-aware: partial image event được surface dưới dạng URL cuối cùng khi chunk hoàn tất.
 
 ## Lỗi thường gặp
 

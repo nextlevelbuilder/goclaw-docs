@@ -34,7 +34,7 @@ Kimi Coding 从**控制台**添加（它没有静态的 `config.json` provider �
 }
 ```
 
-> 在 agent 的 `provider` 值中使用你创建 provider 时所取的**名称**（如 `kimi`）。`provider_type`（`kimi_coding`）是从下拉框选定的不可变类型。
+> 在 agent 的 `provider` 值中使用你创建 provider 时所取的**名称**（如 `kimi`）。`provider_type`（`kimi_coding`）是你从下拉框选定的类型。
 
 ## 模型
 

@@ -10,7 +10,9 @@ GoClaw also automatically cleans tool schemas for providers that don't accept ce
 
 ## Setup
 
-Custom providers are registered via the HTTP API or configured at the database level — there's no static config key for arbitrary names. However, you can use any of the built-in named slots with a custom `api_base` to point at a different server:
+Custom providers are registered via the HTTP API or configured at the database level — there's no static config key for arbitrary names. Through the HTTP API or dashboard, use `provider_type: "openai_compat"`. The API rejects an `api_base` that resolves to `localhost` or a private address unless GoClaw runs with `GOCLAW_ALLOW_PRIVATE_PROVIDER_URLS=true`; only the `ollama` type accepts `localhost` without it.
+
+From `config.json`, you can use the built-in `openai` slot with a custom `api_base` to point at a different server, including a local one:
 
 ```json
 {
@@ -29,7 +31,7 @@ Custom providers are registered via the HTTP API or configured at the database l
 }
 ```
 
-This works because GoClaw only cares about the API base and key — the provider name is just a label for routing.
+This works because GoClaw only cares about the API base and key — the provider name is mostly a label for routing. It can also affect [schema cleaning](#schema-cleaning).
 
 ## Local Ollama
 
@@ -96,7 +98,7 @@ litellm --model ollama/llama3.2 --port 4000
 {
   "providers": {
     "openai": {
-      "api_key": "$LITELLM_KEY",
+      "api_key": "sk-your-litellm-key",
       "api_base": "http://localhost:4000/v1"
     }
   },
@@ -111,15 +113,17 @@ litellm --model ollama/llama3.2 --port 4000
 
 ## Schema Cleaning
 
-GoClaw automatically strips unsupported JSON Schema fields from tool definitions based on the provider name. This happens in `CleanToolSchemas`:
+GoClaw automatically normalizes the JSON Schema in tool definitions for every provider, based on the provider's type or, when GoClaw doesn't have the type at hand, its name. The name is used for `config.json` providers, and for most dashboard providers until the next gateway restart. `$ref` pointers are always resolved inline. This happens in `CleanToolSchemas`:
 
-| Provider | Removed fields |
-|---|---|
-| `gemini` / `gemini-*` | `$ref`, `$defs`, `additionalProperties`, `examples`, `default` |
-| `anthropic` | `$ref`, `$defs` |
-| All others | Nothing removed |
+| Provider | Removed fields | Other changes |
+|---|---|---|
+| `gemini` / `gemini-*` | `$ref`, `$defs`, `definitions`, `$schema`, `$id`, `additionalProperties`, `patternProperties`, `examples`, `default`, `pattern`, `format`, and all length, item, property, and numeric limits | `anyOf`/`oneOf` flattened, `const` turned into `enum` |
+| `anthropic` | `$ref`, `$defs`, `definitions` | None |
+| `xai` / `xai-*` | `minLength`, `maxLength`, `minItems`, `maxItems`, `minContains`, `maxContains` | `anyOf`/`oneOf` flattened, missing `type: "object"` added |
+| `openai`, Codex | `$ref`, `$defs`, `definitions` | `anyOf`/`oneOf` flattened, missing `type: "object"` added, strict mode for most tools |
+| All others | `$ref`, `$defs`, `definitions` | `anyOf`/`oneOf` flattened, missing `type: "object"` added |
 
-For custom providers using a non-standard name, no schema cleaning is applied. If your local model rejects certain schema fields, use a provider name that triggers the right cleaning (e.g. name your provider `gemini` to strip Gemini-incompatible fields).
+A server configured through the `openai` slot gets strict mode. If your local model rejects strict schemas, register it as an `openai_compat` provider with its own name instead. Don't name a non-Gemini provider `gemini` to get more fields removed: that name also switches on Gemini-specific message handling, which folds past tool calls and results into plain text.
 
 ## Tool Format Differences
 
@@ -178,7 +182,7 @@ If tool calls fail, try disabling tools for that provider and falling back to pl
 | `connection refused` | Local server not running | Start Ollama/vLLM/LiteLLM before GoClaw |
 | `model not found` | Wrong model name for your server | Check the server's model list (`GET /v1/models`) |
 | Tool calls cause errors | Server doesn't support tools | Disable tools in agent config or switch to a tool-capable model |
-| Schema validation errors | Server rejects `additionalProperties` or `$ref` | Use a provider name that triggers schema cleaning, or sanitize tool schemas upstream |
+| Schema validation errors | Server rejects `additionalProperties` or `$ref` | `$ref` is already resolved for you. Strict mode in the `openai` slot adds `additionalProperties: false`; register the server as an `openai_compat` provider with its own name instead, or sanitize tool schemas upstream |
 | Streaming not working | Server doesn't implement SSE correctly | Try with streaming disabled; some local servers have SSE bugs |
 
 ## What's Next

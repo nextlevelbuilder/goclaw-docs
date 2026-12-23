@@ -6,7 +6,7 @@ Chạy Claude Code (binary `claude` CLI) như một GoClaw provider — cấp ch
 
 ## Tổng quan
 
-Claude CLI provider khác hoàn toàn so với các provider khác trong GoClaw. Thay vì gửi HTTP request đến một API, nó shell out đến binary `claude` được cài trên máy. GoClaw chuyển tiếp message của người dùng đến CLI, và CLI quản lý mọi thứ còn lại: lịch sử session, thực thi tool (Bash, sửa file, tìm kiếm web, v.v.), tích hợp MCP, và context.
+Claude CLI provider khác hoàn toàn so với các provider khác trong GoClaw. Thay vì gửi HTTP request đến một API, nó shell out đến binary `claude` được cài trên máy. GoClaw chuyển tiếp message của người dùng đến CLI, và CLI quản lý agent loop: lịch sử session, tool call, và context. Bản thân các tool (lệnh shell, sửa file, tìm kiếm web, v.v.) đến từ GoClaw qua một MCP bridge; các phiên bản có sẵn của chúng trong CLI bị tắt.
 
 Nghĩa là agent của bạn có thể chạy lệnh terminal thật, sửa file, duyệt web, và dùng bất kỳ MCP server nào — tất cả qua subscription Claude hiện có, không cần API key riêng.
 
@@ -36,7 +36,7 @@ Cấu hình CLI provider trong `config.json`:
     "claude_cli": {
       "cli_path": "claude",
       "model": "sonnet",
-      "base_work_dir": "~/.goclaw/cli-workspaces",
+      "base_work_dir": "/var/goclaw/cli-workspaces",
       "perm_mode": "bypassPermissions"
     }
   },
@@ -49,13 +49,13 @@ Cấu hình CLI provider trong `config.json`:
 }
 ```
 
-Tất cả field đều là tùy chọn — giá trị mặc định phù hợp với hầu hết cài đặt:
+`cli_path` là bắt buộc: nếu thiếu nó (hoặc biến môi trường `GOCLAW_CLAUDE_CLI_PATH`), provider không được đăng ký. Các field khác là tùy chọn:
 
 | Field | Mặc định | Mô tả |
 |---|---|---|
-| `cli_path` | `"claude"` | Đường dẫn đến binary `claude` (dùng đường dẫn đầy đủ nếu không có trong `$PATH`) |
+| `cli_path` | bắt buộc | `claude`, hoặc đường dẫn đến binary `claude` (dùng đường dẫn đầy đủ nếu không có trong `$PATH`) |
 | `model` | `"sonnet"` | Alias model: `sonnet`, `opus`, hoặc `haiku` |
-| `base_work_dir` | `~/.goclaw/cli-workspaces` | Thư mục gốc cho workspace theo session |
+| `base_work_dir` | `<data dir>/cli-workspaces` (`~/.goclaw/data/cli-workspaces` trừ khi đặt `GOCLAW_DATA_DIR`) | Thư mục gốc cho workspace theo session. Dùng đường dẫn tuyệt đối; `~` không được mở rộng |
 | `perm_mode` | `"bypassPermissions"` | Chế độ quyền CLI (xem bên dưới) |
 
 ## Models
@@ -90,6 +90,7 @@ Chế độ quyền mặc định là `bypassPermissions`, cho phép CLI chạy 
 {
   "providers": {
     "claude_cli": {
+      "cli_path": "claude",
       "perm_mode": "default"
     }
   }
@@ -104,19 +105,11 @@ GoClaw có thể inject security hook vào CLI để áp đặt shell deny patte
 
 ## MCP Config Passthrough
 
-Nếu bạn cấu hình MCP server trong GoClaw, provider sẽ tạo file MCP config và truyền cho CLI qua `--mcp-config`. Khi có MCP config, GoClaw tắt các built-in tool của CLI (Bash, Edit, Read, Write, v.v.) để toàn bộ thực thi tool đi qua MCP bridge được kiểm soát.
+Provider tạo file MCP config gồm MCP bridge của chính GoClaw cộng với các MCP server bạn cấu hình, và truyền cho CLI qua `--mcp-config`. Khi có MCP config, GoClaw tắt các built-in tool của CLI (Bash, Edit, Read, Write, v.v.) để toàn bộ thực thi tool đi qua MCP bridge được kiểm soát. Vì bridge là một phần của config, điều này cũng áp dụng khi bạn không cấu hình MCP server nào của riêng mình.
 
 ## Tắt Built-in Tools
 
-Đặt `disable_tools: true` trong options để tắt toàn bộ CLI tool. Hữu ích cho tác vụ sinh text thuần túy không muốn CLI chạy lệnh nào:
-
-```json
-{
-  "options": {
-    "disable_tools": true
-  }
-}
-```
+Không có gì cần cấu hình ở đây: các chat request vốn đã chạy với các built-in tool về shell, file và web của CLI bị tắt, như mô tả ở trên. GoClaw không có cài đặt nào cho việc này ở agent hay provider.
 
 ## Debug
 
@@ -135,7 +128,9 @@ Lệnh này ghi file `cli-debug.log` trong workspace directory của mỗi sessi
 ```json
 {
   "providers": {
-    "claude_cli": {}
+    "claude_cli": {
+      "cli_path": "claude"
+    }
   },
   "agents": {
     "defaults": {
@@ -175,7 +170,7 @@ Lệnh này ghi file `cli-debug.log` trong workspace directory của mỗi sessi
 | Session không resume được | Session file thiếu hoặc workdir thay đổi | Kiểm tra `~/.claude/projects/` xem có session file; đảm bảo `base_work_dir` ổn định |
 | CLI hỏi xác nhận tương tác | `perm_mode` chưa đặt thành `bypassPermissions` | Đặt `perm_mode: "bypassPermissions"` trong config |
 | Response đầu tiên chậm | CLI cold start + kiểm tra auth | Bình thường ở lần chạy đầu; các call tiếp trong cùng session nhanh hơn |
-| Biến môi trường `CLAUDE_*` gây xung đột | Phát hiện nested CLI session | GoClaw lọc bỏ toàn bộ biến `CLAUDE_*` trước khi spawn subprocess |
+| Biến môi trường `CLAUDE_*` gây xung đột | Phát hiện nested CLI session | GoClaw lọc bỏ các biến `CLAUDE*` trước khi spawn subprocess, trừ `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_EFFORT_LEVEL` và `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` |
 
 ## Tiếp theo
 

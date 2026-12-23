@@ -62,7 +62,7 @@ Set reusable reasoning defaults on the provider itself using `settings.reasoning
 ```json
 {
   "name": "openai",
-  "provider_type": "openai",
+  "provider_type": "openai_compat",
   "settings": {
     "reasoning_defaults": {
       "effort": "high",
@@ -76,15 +76,13 @@ If no `reasoning_defaults` is configured on the provider, `inherit` resolves to 
 
 ### Agent-Level Overrides
 
-Agents can override or inherit the provider default using `reasoning.override_mode` in `other_config`:
+Agents can override or inherit the provider default using `override_mode` in the top-level `reasoning_config` field of the agent (dashboard or `PUT /v1/agents/{id}`):
 
 ```json
 {
   "provider": "openai",
-  "other_config": {
-    "reasoning": {
-      "override_mode": "inherit"
-    }
+  "reasoning_config": {
+    "override_mode": "inherit"
   }
 }
 ```
@@ -92,12 +90,10 @@ Agents can override or inherit the provider default using `reasoning.override_mo
 ```json
 {
   "provider": "openai",
-  "other_config": {
-    "reasoning": {
-      "override_mode": "custom",
-      "effort": "medium",
-      "fallback": "off"
-    }
+  "reasoning_config": {
+    "override_mode": "custom",
+    "effort": "medium",
+    "fallback": "off"
   }
 }
 ```
@@ -107,7 +103,7 @@ Agents can override or inherit the provider default using `reasoning.override_mo
 | `inherit` | Uses the provider's `reasoning_defaults` |
 | `custom` | Uses the agent's own reasoning policy |
 
-Agents without `override_mode` behave as `custom` (backward compatible).
+Agents with no reasoning settings at all behave as `inherit`. Agents that set `reasoning_config` without `override_mode`, or only `thinking_level`, behave as `custom` (backward compatible).
 
 ### Effort Levels and Fallback Policy
 
@@ -140,17 +136,15 @@ For unknown models (e.g. new releases), the requested effort is passed through a
 
 ### Legacy `thinking_level` (Backward Compat)
 
-The earlier `options.thinking_level` key still works as a shorthand for the reasoning API:
+The top-level `thinking_level` field on the agent still works as a shorthand for the reasoning API:
 
 ```json
 {
-  "options": {
-    "thinking_level": "high"
-  }
+  "thinking_level": "high"
 }
 ```
 
-This is a shim — GoClaw maps it to `reasoning_effort` internally. New configurations should use `reasoning.override_mode` with `effort` instead. Reasoning token usage is tracked in `Usage.ThinkingTokens` from `completion_tokens_details.reasoning_tokens`.
+This is a shim — GoClaw maps it to `reasoning_effort` internally. New configurations should use `reasoning_config` with `override_mode` and `effort` instead. Reasoning token usage is tracked in `Usage.ThinkingTokens` from `completion_tokens_details.reasoning_tokens`.
 
 ## Vision
 
@@ -175,15 +169,9 @@ OpenAI function calling works out of the box. GoClaw converts internal tool defi
 
 ## Native Image Generation (OpenAI-compat)
 
-OpenAI-compatible providers support native image generation directly via a tool object in the request:
+GoClaw does not attach a native `image_generation` tool to requests for OpenAI-compatible providers; only the [Codex](/provider-codex) provider gets it. To generate images with OpenAI, use the `create_image` tool (see [Media Generation](/media-generation)).
 
-```json
-{
-  "tools": [{ "type": "image_generation" }]
-}
-```
-
-GoClaw reads results from `choices[0].message.images[]` (or `choices[0].delta.images[]` when streaming) — each element is a data URL of the generated image. Images are saved to `{workspace}/media/{sha256}.{ext}` with embedded PNG metadata (model, prompt, timestamp). Streaming-aware: partial image events are surfaced as the final URL once the chunk is complete.
+If a model returns images in its reply anyway, GoClaw reads them from `choices[0].message.images[]` (or `choices[0].delta.images[]` when streaming) — each element is a data URL of the generated image. Images are saved to `{workspace}/media/{sha256}.{ext}`; PNG files get `Description` (the prompt) and `Software` (`goclaw`) metadata. Streaming-aware: partial image events are surfaced as the final URL once the chunk is complete.
 
 ## Common Issues
 

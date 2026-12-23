@@ -26,7 +26,7 @@ SSEScanner
 2. 对于 `chatgpt_oauth`（Codex）provider，从 provider 级别默认值和 agent 级别覆盖中解析 pool 路由配置
 3. 返回正确的 `Provider`（或用于 pool 策略的 `ChatGPTOAuthRouter`）
 
-凭据以加密方式（AES-256-GCM）存储在 `llm_providers` PostgreSQL 表中，加载时解密——初始加载后不以明文形式存储在内存中。
+API key 以加密方式（AES-256-GCM）存储在 `llm_providers` PostgreSQL 表中，加载时解密。加密使用 `GOCLAW_ENCRYPTION_KEY`；若没有该密钥，GoClaw 会在启动时记录警告，并以明文存储 API key。
 
 ## Provider 接口
 
@@ -47,7 +47,7 @@ Name()        — 返回 provider 标识符（如 "anthropic"、"openai"）
 |----------|------|---------|
 | **anthropic** | 原生 HTTP + SSE | `claude-sonnet-4-5-20250929` |
 | **claude_cli** | stdio 子进程 + MCP | `sonnet` |
-| **codex** / **chatgpt_oauth** | OAuth Responses API | `gpt-5.3-codex` |
+| **codex** / **chatgpt_oauth** | OAuth Responses API | `gpt-5.5` |
 | **acp** | JSON-RPC 2.0 子 agent | `claude` |
 | **dashscope** | OpenAI 兼容封装 | `qwen3-max` |
 | **vertex** | OpenAI 兼容（OAuth2） | `google/gemini-2.0-flash-001` |
@@ -95,13 +95,13 @@ Name()        — 返回 provider 标识符（如 "anthropic"、"openai"）
 }
 ```
 
-`api_base` 字段可选——每个 provider 都有内置的默认端点。
+`api_base` 字段可选——每个 provider 都有内置的默认端点。`openrouter`、`groq`、`deepseek`、`gemini`、`mistral`、`xai`、`minimax`、`cohere` 和 `perplexity` 配置块始终使用该端点，无论 `api_base` 如何设置；若要让其中某个 provider 通过代理，请在控制台中添加该 provider 并设置其自己的 API base。
 
 ### 控制台（llm_providers 表）
 
 Provider 也可存储在 `llm_providers` PostgreSQL 表中。API key 使用 AES-256-GCM 加密存储。可以在控制台中添加、编辑或删除 provider，无需重启 GoClaw，修改在下一次请求时生效。
 
-> **注意：** `provider_type` 创建后不可更改——无法通过 API 或控制台修改。如需切换 provider 类型，请删除后重新创建。
+> **注意：** 控制台不允许在创建后更改 `provider_type`。API 的 `PUT /v1/providers/{id}` 接受新的 `provider_type`，但其他字段会保留原值，因此删除后重新创建 provider 通常更简单。
 
 ## Provider 架构
 
@@ -125,7 +125,7 @@ graph TD
 
 ## 重试逻辑
 
-所有 provider 通过 `RetryDo()` 共享相同的重试行为：
+HTTP provider（Anthropic、OpenAI 兼容、DashScope）通过 `RetryDo()` 共享相同的重试行为。对于流式调用，仅重试连接阶段。Codex 在自己的[流感知重试循环](/provider-codex)中应用相同的限制。Claude CLI 和 ACP 调用不会重试。
 
 | 设置 | 值 |
 |---|---|
@@ -140,14 +140,14 @@ graph TD
 
 ## BytePlus 媒体生成（Seedream 和 Seedance）
 
-`byteplus` provider 通过 BytePlus ModelArk 平台支持两种异步媒体生成能力：
+`byteplus` provider 通过 BytePlus ModelArk 平台支持媒体生成。它是两个内置工具默认 provider 链中的最后一项：
 
-| 工具 | 模型 | 功能 |
+| 工具 | 默认 BytePlus 模型 | 功能 |
 |------|------|------|
-| `create_image_byteplus` | Seedream（如 `seedream-3-0`） | 异步图片生成——提交任务并轮询结果 |
-| `create_video_byteplus` | Seedance（如 `seedance-1-0`） | 异步视频生成——提交任务并轮询 `/text-to-video-pro/status/{id}` |
+| `create_image` | Seedream（`seedream-5-0-260128`） | 图片生成——结果在同一请求中返回 |
+| `create_video` | Seedance（`seedance-1-5-pro`） | 异步视频生成——提交任务并轮询 `/text-to-video-pro/status/{id}` |
 
-配置 `byteplus` provider 后，两个工具均自动可用。它们与文本 provider 共享同一 API key 和 `api_base`；媒体端点自动推导（始终为 `/api/v3`，而非 `/api/coding/v3`）。
+两个工具默认均禁用；请在控制台的 **Built-in Tools** 页面启用（参见[媒体生成](/media-generation)）。它们与文本 provider 共享同一 API key 和 `api_base`；媒体端点自动推导（始终为 `/api/v3`，而非 `/api/coding/v3`）。
 
 ## ACP Provider（Claude Code、Codex CLI、Gemini CLI）
 
@@ -163,7 +163,7 @@ graph TD
 
 ## Anthropic 提示词缓存
 
-Anthropic 提示词缓存通过请求中间件管道中的 `CacheMiddleware` 应用。模型别名在计算缓存键之前解析——例如 `sonnet` 在发送请求前解析为完整模型名称。
+Anthropic 提示词缓存使用 `cache_control` 断点，由 Anthropic provider 设置在系统提示的稳定部分和最后一个工具定义上。模型别名在构建请求之前解析——例如 `sonnet` 在发送请求前解析为完整模型名称。
 
 ## Codex OAuth Pool 路由
 
@@ -186,13 +186,13 @@ Anthropic 提示词缓存通过请求中间件管道中的 `CacheMiddleware` 应
 |------|------|
 | `round_robin` | 在首选账号和所有额外账号之间轮询请求 |
 | `priority_order` | 优先尝试首选账号，然后按顺序依次使用额外账号 |
-| `primary_first` | 固定使用首选账号（禁用该 agent 的 pool） |
+| `primary_first` | 旧值，API 中显示为 `priority_order`。优先使用健康的账号，从首选账号开始，失败时仍会转移到额外账号 |
 
 可重试的上游失败会在同一请求中转移到下一个可用账号。每 agent 的 pool 活动可在 `GET /v1/agents/{id}/codex-pool-activity` 查看。
 
 ## Provider 级别的 `reasoning_defaults`
 
-Provider（目前为 `chatgpt_oauth`）可在 `settings.reasoning_defaults` 中存储可复用的推理默认值。Agent 通过 `reasoning.override_mode: "inherit"` 继承，或通过 `"custom"` 覆盖。完整详情见 [OpenAI provider](/provider-openai)。
+Provider（目前为 `chatgpt_oauth`）可在 `settings.reasoning_defaults` 中存储可复用的推理默认值。Agent 通过 `reasoning_config.override_mode: "inherit"` 继承，或通过 `"custom"` 覆盖。完整详情见 [OpenAI provider](/provider-openai)。
 
 ## 基于模型能力的 Reasoning Effort 控制
 

@@ -8,15 +8,10 @@ Perplexity models combine language model generation with live web search, making
 
 ## Setup
 
-Add your Perplexity API key to `config.json`:
+Select the provider in `config.json`:
 
 ```json
 {
-  "providers": {
-    "perplexity": {
-      "api_key": "$PERPLEXITY_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "perplexity",
@@ -29,8 +24,10 @@ Add your Perplexity API key to `config.json`:
 Store your key in `.env.local`:
 
 ```bash
-PERPLEXITY_API_KEY=pplx-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_PERPLEXITY_API_KEY=pplx-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
+
+GoClaw reads this variable at startup; `$VAR` references inside `config.json` are not expanded.
 
 The default API base is `https://api.perplexity.ai`. GoClaw routes requests to `/chat/completions` as usual.
 
@@ -51,11 +48,6 @@ Perplexity's `sonar` models automatically perform web searches before answering.
 
 ```json
 {
-  "providers": {
-    "perplexity": {
-      "api_key": "$PERPLEXITY_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "perplexity",
@@ -68,12 +60,10 @@ Perplexity's `sonar` models automatically perform web searches before answering.
 
 **Use Perplexity only for a specific agent while others use a different provider:**
 
+Set both `GOCLAW_ANTHROPIC_API_KEY` and `GOCLAW_PERPLEXITY_API_KEY` in `.env.local`, then:
+
 ```json
 {
-  "providers": {
-    "anthropic": { "api_key": "$ANTHROPIC_API_KEY" },
-    "perplexity": { "api_key": "$PERPLEXITY_API_KEY" }
-  },
   "agents": {
     "defaults": {
       "provider": "anthropic",
@@ -93,7 +83,7 @@ Perplexity's `sonar` models automatically perform web searches before answering.
 
 | Problem | Cause | Fix |
 |---|---|---|
-| `401 Unauthorized` | Invalid API key | Verify `PERPLEXITY_API_KEY` in `.env.local` |
+| `401 Unauthorized` | Invalid API key | Verify `GOCLAW_PERPLEXITY_API_KEY` in `.env.local` |
 | Search results seem stale | Using a non-sonar model | Switch to a `sonar` variant for live web search |
 | High latency | Search adds round-trip time | Expected behavior; `sonar` is faster than `sonar-pro` |
 | Tool calls not supported | Perplexity sonar models don't support function calling | Use Perplexity for research tasks; handle tool calls with a different provider |

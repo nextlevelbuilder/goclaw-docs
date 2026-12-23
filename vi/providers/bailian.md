@@ -12,15 +12,10 @@ Bailian là nền tảng mô hình AI của Alibaba Cloud. GoClaw kết nối t�
 
 ## Cấu hình
 
-Thêm API key Bailian của bạn vào `config.json` trong block provider `bailian`:
+Chọn provider trong `config.json`:
 
 ```json
 {
-  "providers": {
-    "bailian": {
-      "api_key": "$GOCLAW_BAILIAN_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "bailian",
@@ -33,10 +28,10 @@ Thêm API key Bailian của bạn vào `config.json` trong block provider `baili
 Lưu key trong `.env.local`:
 
 ```bash
-GOCLAW_BAILIAN_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_BAILIAN_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-Trường `api_base` là tùy chọn — mặc định là `https://coding-intl.dashscope.aliyuncs.com/v1`. Bạn cũng có thể thêm Bailian từ dashboard (**Settings → Providers**); key được mã hóa AES-256-GCM khi lưu.
+Trường `api_base` trong block `providers.bailian` là tùy chọn — mặc định là `https://coding-intl.dashscope.aliyuncs.com/v1`. Bạn cũng có thể thêm Bailian từ dashboard (**Settings → Providers**); key được mã hóa AES-256-GCM khi lưu.
 
 ## Models
 
@@ -63,7 +58,7 @@ Cả hai đều kết nối tới hạ tầng Alibaba, nhưng là các provider 
 |---|---|---|
 | Endpoint | `https://coding-intl.dashscope.aliyuncs.com/v1` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` |
 | Model mặc định | `qwen3.5-plus` | `qwen3-max` |
-| Liệt kê model | Catalog cố định (không có `/v1/models`) | Liệt kê trực tiếp |
+| Liệt kê model | Catalog cố định (không có `/v1/models`) | Catalog cố định |
 | Tiêm thinking | Không (tương thích OpenAI thuần túy) | `enable_thinking` + `thinking_budget` |
 
 Nếu bạn muốn extended thinking kiểu DashScope, hãy dùng provider [DashScope](/provider-dashscope) thay thế.

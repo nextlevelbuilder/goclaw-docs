@@ -47,26 +47,22 @@ The Codex provider supports models available through the Responses API:
 | Model | Notes |
 |---|---|
 | `gpt-5.5` | **Default**; latest ChatGPT subscription model |
-| `gpt-5.3-codex` | Alternative; optimized for agentic coding tasks |
-| `o3` | Strong reasoning model |
-| `o4-mini` | Faster reasoning, lower cost |
-| `gpt-4o` | General-purpose, multimodal |
+| `gpt-5.4`, `gpt-5.4-mini` | Previous generation; `mini` is the smaller variant |
+| `gpt-5.3-codex`, `gpt-5.3-codex-spark` | Optimized for agentic coding tasks |
+| `gpt-5.2`, `gpt-5.2-codex` | Older generation |
+| `gpt-5.1`, `gpt-5.1-codex`, `gpt-5.1-codex-max`, `gpt-5.1-codex-mini` | Older generation |
 
-Pass the model name in the `model` field of your agent config or per-request.
+Pass the model name in the `model` field of your agent config or per-request. GoClaw forwards any other model name as-is, and the upstream API decides whether to accept it.
 
 ## Thinking / Reasoning
 
-For reasoning models (like `o3`, `o4-mini`), set `thinking_level` to control reasoning effort:
+Set `thinking_level` on the agent, in the dashboard or with `PUT /v1/agents/{id}`, to control reasoning effort. It is not a `config.json` key:
 
 ```json
 {
-  "agents": {
-    "defaults": {
-      "provider": "openai-codex",
-      "model": "o3",
-      "thinking_level": "medium"
-    }
-  }
+  "provider": "openai-codex",
+  "model": "gpt-5.5",
+  "thinking_level": "medium"
 }
 ```
 
@@ -111,19 +107,13 @@ This replay guard is specific to Codex Responses streaming. It is separate from:
 }
 ```
 
-**Use reasoning with o3:**
+**Use high reasoning effort for one agent** (body for `PUT /v1/agents/{id}`):
 
 ```json
 {
-  "agents": {
-    "list": {
-      "reasoning-agent": {
-        "provider": "openai-codex",
-        "model": "o3",
-        "thinking_level": "high"
-      }
-    }
-  }
+  "provider": "openai-codex",
+  "model": "gpt-5.3-codex",
+  "thinking_level": "high"
 }
 ```
 
@@ -165,15 +155,13 @@ When creating or updating a provider via `POST /v1/providers`, set the `settings
 
 ### Agent-level override
 
-Individual agents can override the pool behavior via `chatgpt_oauth_routing` in their `other_config`:
+Individual agents can override the pool behavior via the top-level `chatgpt_oauth_routing` field on the agent:
 
 ```json
 {
-  "other_config": {
-    "chatgpt_oauth_routing": {
-      "override_mode": "custom",
-      "strategy": "priority_order"
-    }
+  "chatgpt_oauth_routing": {
+    "override_mode": "custom",
+    "strategy": "priority_order"
   }
 }
 ```

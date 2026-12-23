@@ -11,7 +11,7 @@ GoClaw kết nối với Google Gemini thông qua OpenAI-compatible API của n�
 ## Điều kiện tiên quyết
 
 - Một Google AI Studio API key từ [aistudio.google.com](https://aistudio.google.com)
-- Hoặc một Google Cloud project với Vertex AI được bật (dùng Vertex endpoint làm `api_base`)
+- Hoặc một Google Cloud project với Vertex AI được bật (dùng provider [Vertex AI](/provider-vertex) riêng)
 
 ## Cấu hình config.json
 
@@ -19,8 +19,7 @@ GoClaw kết nối với Google Gemini thông qua OpenAI-compatible API của n�
 {
   "providers": {
     "gemini": {
-      "api_key": "AIza...",
-      "api_base": "https://generativelanguage.googleapis.com/v1beta/openai/"
+      "api_key": "AIza..."
     }
   }
 }
@@ -28,7 +27,7 @@ GoClaw kết nối với Google Gemini thông qua OpenAI-compatible API của n�
 
 ## Cấu hình qua Dashboard
 
-Vào **Settings → Providers → Gemini** trong dashboard và nhập API key và base URL. Cả hai đều được lưu mã hóa AES-256-GCM.
+Vào **Settings → Providers → Gemini** trong dashboard và nhập API key và base URL. API key được lưu mã hóa AES-256-GCM.
 
 ## Các Model Được Hỗ Trợ
 
@@ -60,17 +59,15 @@ Gemini từ chối assistant message có `content` rỗng khi có tool calls. Go
 
 ## Thinking / Reasoning
 
-Gemini 2.5 hỗ trợ extended thinking. Đặt `thinking_level` trong options của agent:
+Gemini 2.5 hỗ trợ extended thinking. Đặt `thinking_level` trên agent, trong dashboard hoặc bằng `PUT /v1/agents/{id}`:
 
 ```json
 {
-  "options": {
-    "thinking_level": "medium"
-  }
+  "thinking_level": "high"
 }
 ```
 
-GoClaw ánh xạ sang `reasoning_effort` trong request. Thinking tokens được theo dõi tại `Usage.ThinkingTokens`.
+GoClaw ánh xạ sang `reasoning_effort` trong request: `minimal`, `low` và `high` được giữ nguyên, còn `medium` được gửi thành `high`. Các mức khác (`auto`, `none`, `xhigh`) không gửi gì, nên Gemini áp dụng mặc định của chính nó. Thinking tokens được theo dõi tại `Usage.ThinkingTokens`.
 
 ## Lỗi thường gặp
 

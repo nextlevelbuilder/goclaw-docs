@@ -10,15 +10,10 @@ Perplexity 模型将语言模型生成与实时网络搜索结合，非常适合
 
 ## 配置
 
-在 `config.json` 中添加 Perplexity API key：
+在 `config.json` 中选择该 provider：
 
 ```json
 {
-  "providers": {
-    "perplexity": {
-      "api_key": "$PERPLEXITY_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "perplexity",
@@ -31,8 +26,10 @@ Perplexity 模型将语言模型生成与实时网络搜索结合，非常适合
 将 key 存储在 `.env.local` 中：
 
 ```bash
-PERPLEXITY_API_KEY=pplx-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_PERPLEXITY_API_KEY=pplx-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
+
+GoClaw 在启动时读取此变量；`config.json` 中的 `$VAR` 引用不会被展开。
 
 默认 API base 为 `https://api.perplexity.ai`，GoClaw 照常将请求路由到 `/chat/completions`。
 
@@ -53,11 +50,6 @@ Perplexity 的 `sonar` 模型在回答前自动执行网络搜索，无需单独
 
 ```json
 {
-  "providers": {
-    "perplexity": {
-      "api_key": "$PERPLEXITY_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "perplexity",
@@ -70,12 +62,10 @@ Perplexity 的 `sonar` 模型在回答前自动执行网络搜索，无需单独
 
 **仅对特定 agent 使用 Perplexity，其他 agent 使用不同 provider：**
 
+在 `.env.local` 中同时设置 `GOCLAW_ANTHROPIC_API_KEY` 和 `GOCLAW_PERPLEXITY_API_KEY`，然后：
+
 ```json
 {
-  "providers": {
-    "anthropic": { "api_key": "$ANTHROPIC_API_KEY" },
-    "perplexity": { "api_key": "$PERPLEXITY_API_KEY" }
-  },
   "agents": {
     "defaults": {
       "provider": "anthropic",
@@ -95,7 +85,7 @@ Perplexity 的 `sonar` 模型在回答前自动执行网络搜索，无需单独
 
 | 问题 | 原因 | 解决方案 |
 |---|---|---|
-| `401 Unauthorized` | API key 无效 | 在 `.env.local` 中验证 `PERPLEXITY_API_KEY` |
+| `401 Unauthorized` | API key 无效 | 在 `.env.local` 中验证 `GOCLAW_PERPLEXITY_API_KEY` |
 | 搜索结果过时 | 使用了非 sonar 模型 | 切换到 `sonar` 系列以获得实时网络搜索 |
 | 延迟高 | 搜索增加了往返时间 | 这是预期行为；`sonar` 比 `sonar-pro` 更快 |
 | 工具调用不支持 | Perplexity sonar 模型不支持 function calling | 将 Perplexity 用于研究任务；工具调用交由其他 provider 处理 |

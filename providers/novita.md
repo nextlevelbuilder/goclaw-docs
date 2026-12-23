@@ -29,9 +29,7 @@ The `api_base` defaults to `https://api.novita.ai/openai` — omit it unless you
 
 ### Environment variable
 
-```
-GOCLAW_NOVITA_API_KEY=your-novita-api-key
-```
+Novita has no dedicated environment variable. Set the key in `config.json` or in the dashboard.
 
 ### Dashboard (llm_providers table)
 

@@ -49,26 +49,22 @@ Codex provider hỗ trợ các model có trên Responses API:
 | Model | Ghi chú |
 |---|---|
 | `gpt-5.5` | **Mặc định**; model ChatGPT subscription mới nhất |
-| `gpt-5.3-codex` | Tuỳ chọn thay thế; tối ưu cho tác vụ coding agentic |
-| `o3` | Reasoning model mạnh |
-| `o4-mini` | Reasoning nhanh hơn, chi phí thấp hơn |
-| `gpt-4o` | Đa năng, multimodal |
+| `gpt-5.4`, `gpt-5.4-mini` | Thế hệ trước; `mini` là biến thể nhỏ hơn |
+| `gpt-5.3-codex`, `gpt-5.3-codex-spark` | Tối ưu cho tác vụ coding agentic |
+| `gpt-5.2`, `gpt-5.2-codex` | Thế hệ cũ hơn |
+| `gpt-5.1`, `gpt-5.1-codex`, `gpt-5.1-codex-max`, `gpt-5.1-codex-mini` | Thế hệ cũ hơn |
 
-Truyền tên model trong field `model` của agent config hoặc theo từng request.
+Truyền tên model trong field `model` của agent config hoặc theo từng request. GoClaw chuyển tiếp nguyên trạng mọi tên model khác, và API upstream quyết định có chấp nhận hay không.
 
 ## Thinking / Reasoning
 
-Với các reasoning model (như `o3`, `o4-mini`), đặt `thinking_level` để kiểm soát mức độ reasoning:
+Đặt `thinking_level` trên agent, trong dashboard hoặc bằng `PUT /v1/agents/{id}`, để kiểm soát mức độ reasoning. Đây không phải là key của `config.json`:
 
 ```json
 {
-  "agents": {
-    "defaults": {
-      "provider": "openai-codex",
-      "model": "o3",
-      "thinking_level": "medium"
-    }
-  }
+  "provider": "openai-codex",
+  "model": "gpt-5.5",
+  "thinking_level": "medium"
 }
 ```
 
@@ -113,19 +109,13 @@ Replay guard này chỉ dành cho Codex Responses streaming. Nó tách biệt v�
 }
 ```
 
-**Dùng reasoning với o3:**
+**Dùng mức reasoning cao cho một agent** (body cho `PUT /v1/agents/{id}`):
 
 ```json
 {
-  "agents": {
-    "list": {
-      "reasoning-agent": {
-        "provider": "openai-codex",
-        "model": "o3",
-        "thinking_level": "high"
-      }
-    }
-  }
+  "provider": "openai-codex",
+  "model": "gpt-5.3-codex",
+  "thinking_level": "high"
 }
 ```
 
@@ -167,15 +157,13 @@ Khi tạo hoặc cập nhật provider qua `POST /v1/providers`, đặt field `s
 
 ### Override ở cấp agent
 
-Từng agent có thể override hành vi pool qua `chatgpt_oauth_routing` trong `other_config`:
+Từng agent có thể override hành vi pool qua trường `chatgpt_oauth_routing` ở cấp cao nhất của agent:
 
 ```json
 {
-  "other_config": {
-    "chatgpt_oauth_routing": {
-      "override_mode": "custom",
-      "strategy": "priority_order"
-    }
+  "chatgpt_oauth_routing": {
+    "override_mode": "custom",
+    "strategy": "priority_order"
   }
 }
 ```

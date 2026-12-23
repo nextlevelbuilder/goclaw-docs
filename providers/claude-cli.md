@@ -4,7 +4,7 @@ Run Claude Code (the `claude` CLI binary) as a GoClaw provider — giving your a
 
 ## Overview
 
-The Claude CLI provider is unlike any other provider in GoClaw. Instead of making HTTP requests to an API, it shells out to the `claude` binary installed on your machine. GoClaw forwards the user's message to the CLI, and the CLI manages everything else: session history, tool execution (Bash, file edits, web search, etc.), MCP integrations, and context.
+The Claude CLI provider is unlike any other provider in GoClaw. Instead of making HTTP requests to an API, it shells out to the `claude` binary installed on your machine. GoClaw forwards the user's message to the CLI, and the CLI manages the agent loop: session history, tool calls, and context. The tools themselves (shell commands, file edits, web search, etc.) come from GoClaw through an MCP bridge; the CLI's own versions of them are turned off.
 
 This means your agent can run real terminal commands, edit files, browse the web, and use any MCP server — all through your existing Claude subscription, with no API key required.
 
@@ -34,7 +34,7 @@ Configure the CLI provider in `config.json`:
     "claude_cli": {
       "cli_path": "claude",
       "model": "sonnet",
-      "base_work_dir": "~/.goclaw/cli-workspaces",
+      "base_work_dir": "/var/goclaw/cli-workspaces",
       "perm_mode": "bypassPermissions"
     }
   },
@@ -47,13 +47,13 @@ Configure the CLI provider in `config.json`:
 }
 ```
 
-All fields are optional — defaults work for most setups:
+`cli_path` is required: without it (or the `GOCLAW_CLAUDE_CLI_PATH` environment variable) the provider is not registered. The other fields are optional:
 
 | Field | Default | Description |
 |---|---|---|
-| `cli_path` | `"claude"` | Path to the `claude` binary (use full path if not on `$PATH`) |
+| `cli_path` | required | `claude`, or the path to the `claude` binary (use full path if not on `$PATH`) |
 | `model` | `"sonnet"` | Model alias: `sonnet`, `opus`, or `haiku` |
-| `base_work_dir` | `~/.goclaw/cli-workspaces` | Base directory for per-session workspaces |
+| `base_work_dir` | `<data dir>/cli-workspaces` (`~/.goclaw/data/cli-workspaces` unless `GOCLAW_DATA_DIR` is set) | Base directory for per-session workspaces. Use an absolute path; `~` is not expanded |
 | `perm_mode` | `"bypassPermissions"` | CLI permission mode (see below) |
 
 ## Models
@@ -88,6 +88,7 @@ The default permission mode is `bypassPermissions`, which lets the CLI run tools
 {
   "providers": {
     "claude_cli": {
+      "cli_path": "claude",
       "perm_mode": "default"
     }
   }
@@ -102,19 +103,11 @@ GoClaw can inject security hooks into the CLI to enforce shell deny patterns and
 
 ## MCP Config Passthrough
 
-If you configure MCP servers in GoClaw, the provider builds an MCP config file and passes it to the CLI via `--mcp-config`. When an MCP config is present, GoClaw disables the CLI's built-in tools (Bash, Edit, Read, Write, etc.) so all tool execution routes through GoClaw's controlled MCP bridge.
+The provider builds an MCP config file with GoClaw's own MCP bridge plus any MCP servers you configure, and passes it to the CLI via `--mcp-config`. When an MCP config is present, GoClaw disables the CLI's built-in tools (Bash, Edit, Read, Write, etc.) so all tool execution routes through GoClaw's controlled MCP bridge. Since the bridge is part of the config, this also applies when you configure no MCP servers of your own.
 
 ## Disabling Built-in Tools
 
-Set `disable_tools: true` in the options to disable all CLI tools. This is useful for pure text generation tasks where you don't want the CLI to run any commands:
-
-```json
-{
-  "options": {
-    "disable_tools": true
-  }
-}
-```
+There is nothing to configure here: chat requests already run with the CLI's built-in shell, file, and web tools disabled, as described above. GoClaw has no agent or provider setting for this.
 
 ## Debugging
 
@@ -133,7 +126,9 @@ This writes a `cli-debug.log` file in each session's workspace directory with th
 ```json
 {
   "providers": {
-    "claude_cli": {}
+    "claude_cli": {
+      "cli_path": "claude"
+    }
   },
   "agents": {
     "defaults": {
@@ -173,7 +168,7 @@ This writes a `cli-debug.log` file in each session's workspace directory with th
 | Session doesn't resume | Session file missing or workdir changed | Check `~/.claude/projects/` for session files; ensure `base_work_dir` is stable |
 | CLI asks for confirmation interactively | `perm_mode` not set to `bypassPermissions` | Set `perm_mode: "bypassPermissions"` in config |
 | Slow first response | CLI cold start + auth check | Expected on first run; subsequent calls in same session are faster |
-| `CLAUDE_*` env vars causing conflicts | Nested CLI session detection | GoClaw filters out all `CLAUDE_*` env vars before spawning the subprocess |
+| `CLAUDE_*` env vars causing conflicts | Nested CLI session detection | GoClaw filters out `CLAUDE*` env vars before spawning the subprocess, except `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_EFFORT_LEVEL`, and `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` |
 
 ## What's Next
 

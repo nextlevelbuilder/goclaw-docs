@@ -15,14 +15,14 @@ Ollama Cloud cung cấp inference hosted cho các mô hình tương thích Ollam
 ```json
 {
   "providers": {
-    "ollama-cloud": {
-      "provider_type": "ollama-cloud",
-      "api_key": "your-ollama-cloud-api-key",
-      "api_base": "https://api.ollama.ai/v1"
+    "ollama_cloud": {
+      "api_key": "your-ollama-cloud-api-key"
     }
   }
 }
 ```
+
+Config key và `provider_type` là `ollama_cloud`, còn block này đăng ký một provider tên `ollama-cloud`, nên hãy dùng tên đó làm `provider` của agent. Bạn cũng có thể đặt key bằng `GOCLAW_OLLAMA_CLOUD_API_KEY`. `api_base` mặc định là `https://ollama.com/v1`.
 
 ## Tiếp theo
 

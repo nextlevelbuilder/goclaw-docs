@@ -78,19 +78,17 @@ Anthropic provider 实现 `SupportsThinking() bool` 并返回 `true`。当请求
 - 若当前 `max_tokens` 不足，自动提升至 `budget + 8192`
 - 思考块被保留并在工具调用循环中回传
 
-启用思考的 agent 配置示例：
+要启用思考，在控制台中或通过 `PUT /v1/agents/{id}` 设置 agent 的顶层字段 `thinking_level`：
 
 ```json
 {
-  "options": {
-    "thinking_level": "medium"
-  }
+  "thinking_level": "medium"
 }
 ```
 
 ## Prompt 缓存
 
-Prompt 缓存始终启用。GoClaw 在每次请求体中设置 `cache_control: ephemeral`。`Usage` 响应包含 `cache_creation_input_tokens` 和 `cache_read_input_tokens`，可在追踪中监控缓存命中率。
+Prompt 缓存始终启用。GoClaw 在系统提示的稳定部分（缓存边界以上的全部内容）和最后一个工具定义上设置 `cache_control: ephemeral`。对话消息不带缓存断点。`Usage` 响应包含 `cache_creation_input_tokens` 和 `cache_read_input_tokens`，可在追踪中监控缓存命中率。
 
 ## 模型别名解析
 
@@ -110,7 +108,7 @@ Anthropic 使用与 OpenAI 不同的工具 schema 格式，GoClaw 自动转换�
 | `HTTP 401` | API key 无效 | 检查 key 是否以 `sk-ant-` 开头 |
 | 思考时出现 `HTTP 400` | temperature 与思考同时设置 | GoClaw 自动移除 temperature；不要在原始请求中硬编码 |
 | 4.6+ 模型上出现提及 temperature 的 `HTTP 400` | Claude Opus/Sonnet 4.6+ / Opus 4.7+ 拒绝采样参数 | GoClaw 自动移除 `temperature`/`top_p`/`top_k`；不要硬编码采样参数 |
-| `HTTP 529` | Anthropic 过载 | 重试逻辑会处理；等待后重试 |
+| `HTTP 529` | Anthropic 过载 | GoClaw 不会重试此状态码。等待后再试，或在 agent 上配置 [model fallback](/model-steering) |
 | 思考块未出现 | 模型不支持思考 | 使用 claude-sonnet-4-5 或 claude-opus-4-5 |
 | token 成本高 | 缓存未命中 | 确保系统提示在各请求间保持稳定 |
 

@@ -19,8 +19,7 @@ Groq 提供 OpenAI 兼容 API，token 生成速度比基于 GPU 的 provider 快
 {
   "providers": {
     "groq": {
-      "api_key": "gsk_...",
-      "api_base": "https://api.groq.com/openai/v1"
+      "api_key": "gsk_..."
     }
   }
 }
@@ -28,7 +27,7 @@ Groq 提供 OpenAI 兼容 API，token 生成速度比基于 GPU 的 provider 快
 
 ## 控制台配置
 
-在控制台进入 **Settings → Providers → Groq**，输入 API key 和 base URL。使用 AES-256-GCM 加密存储。
+在控制台进入 **Settings → Providers → Groq**，输入 API key 和 base URL。API key 使用 AES-256-GCM 加密存储。
 
 ## 支持的模型
 

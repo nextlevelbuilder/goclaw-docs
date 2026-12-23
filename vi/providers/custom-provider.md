@@ -12,7 +12,9 @@ GoClaw cũng tự động làm sạch tool schema cho các provider không chấ
 
 ## Cài đặt
 
-Custom provider được đăng ký qua HTTP API hoặc cấu hình ở cấp database — không có config key tĩnh cho tên tùy ý. Tuy nhiên, bạn có thể dùng bất kỳ slot tên có sẵn nào với `api_base` tùy chỉnh để trỏ đến server khác:
+Custom provider được đăng ký qua HTTP API hoặc cấu hình ở cấp database — không có config key tĩnh cho tên tùy ý. Qua HTTP API hoặc dashboard, dùng `provider_type: "openai_compat"`. API từ chối `api_base` trỏ tới `localhost` hoặc địa chỉ private trừ khi GoClaw chạy với `GOCLAW_ALLOW_PRIVATE_PROVIDER_URLS=true`; chỉ loại `ollama` chấp nhận `localhost` mà không cần biến này.
+
+Từ `config.json`, bạn có thể dùng slot `openai` có sẵn với `api_base` tùy chỉnh để trỏ đến server khác, kể cả server local:
 
 ```json
 {
@@ -31,7 +33,7 @@ Custom provider được đăng ký qua HTTP API hoặc cấu hình ở cấp da
 }
 ```
 
-Cách này hoạt động vì GoClaw chỉ quan tâm đến API base và key — tên provider chỉ là nhãn để định tuyến.
+Cách này hoạt động vì GoClaw chỉ quan tâm đến API base và key — tên provider chủ yếu là nhãn để định tuyến. Nó cũng có thể ảnh hưởng đến [schema cleaning](#schema-cleaning).
 
 ## Local Ollama
 
@@ -98,7 +100,7 @@ litellm --model ollama/llama3.2 --port 4000
 {
   "providers": {
     "openai": {
-      "api_key": "$LITELLM_KEY",
+      "api_key": "sk-your-litellm-key",
       "api_base": "http://localhost:4000/v1"
     }
   },
@@ -113,15 +115,17 @@ litellm --model ollama/llama3.2 --port 4000
 
 ## Schema Cleaning
 
-GoClaw tự động loại bỏ các JSON Schema field không được hỗ trợ khỏi tool definitions dựa trên tên provider. Xử lý trong `CleanToolSchemas`:
+GoClaw tự động chuẩn hóa JSON Schema trong tool definitions cho mọi provider, dựa trên loại của provider hoặc, khi GoClaw không có sẵn loại, dựa trên tên. Tên được dùng cho các provider trong `config.json`, và cho hầu hết provider từ dashboard đến lần restart gateway tiếp theo. Con trỏ `$ref` luôn được resolve inline. Xử lý trong `CleanToolSchemas`:
 
-| Provider | Field bị loại bỏ |
-|---|---|
-| `gemini` / `gemini-*` | `$ref`, `$defs`, `additionalProperties`, `examples`, `default` |
-| `anthropic` | `$ref`, `$defs` |
-| Các provider khác | Không loại bỏ gì |
+| Provider | Field bị loại bỏ | Thay đổi khác |
+|---|---|---|
+| `gemini` / `gemini-*` | `$ref`, `$defs`, `definitions`, `$schema`, `$id`, `additionalProperties`, `patternProperties`, `examples`, `default`, `pattern`, `format`, và mọi giới hạn về độ dài, item, property và số | `anyOf`/`oneOf` được làm phẳng, `const` chuyển thành `enum` |
+| `anthropic` | `$ref`, `$defs`, `definitions` | Không có |
+| `xai` / `xai-*` | `minLength`, `maxLength`, `minItems`, `maxItems`, `minContains`, `maxContains` | `anyOf`/`oneOf` được làm phẳng, thêm `type: "object"` nếu thiếu |
+| `openai`, Codex | `$ref`, `$defs`, `definitions` | `anyOf`/`oneOf` được làm phẳng, thêm `type: "object"` nếu thiếu, strict mode cho hầu hết tool |
+| Các provider khác | `$ref`, `$defs`, `definitions` | `anyOf`/`oneOf` được làm phẳng, thêm `type: "object"` nếu thiếu |
 
-Với custom provider dùng tên không chuẩn, không có schema cleaning nào được áp dụng. Nếu model local của bạn từ chối một số schema field, hãy dùng tên provider kích hoạt đúng cleaning (ví dụ: đặt tên provider là `gemini` để strip các field không tương thích Gemini).
+Server được cấu hình qua slot `openai` sẽ dùng strict mode. Nếu model local của bạn từ chối strict schema, hãy đăng ký nó như một provider `openai_compat` với tên riêng. Đừng đặt tên `gemini` cho một provider không phải Gemini để loại bỏ thêm field: tên đó cũng bật cách xử lý message riêng của Gemini, vốn gộp các tool call và kết quả trước đó thành plain text.
 
 ## Khác biệt về Tool Format
 
@@ -180,7 +184,7 @@ Nếu tool call thất bại, thử tắt tool cho provider đó và fallback sa
 | `connection refused` | Server local chưa chạy | Khởi động Ollama/vLLM/LiteLLM trước GoClaw |
 | `model not found` | Sai tên model cho server | Kiểm tra danh sách model của server (`GET /v1/models`) |
 | Tool call gây lỗi | Server không hỗ trợ tool | Tắt tool trong agent config hoặc chuyển sang model hỗ trợ tool |
-| Lỗi schema validation | Server từ chối `additionalProperties` hoặc `$ref` | Dùng tên provider kích hoạt schema cleaning, hoặc sanitize tool schema ở upstream |
+| Lỗi schema validation | Server từ chối `additionalProperties` hoặc `$ref` | `$ref` đã được resolve sẵn cho bạn. Strict mode ở slot `openai` thêm `additionalProperties: false`; hãy đăng ký server như một provider `openai_compat` với tên riêng, hoặc sanitize tool schema ở upstream |
 | Streaming không hoạt động | Server không triển khai SSE đúng cách | Thử tắt streaming; một số server local có lỗi SSE |
 
 ## Tiếp theo

@@ -10,15 +10,10 @@ MiniMax cung cấp OpenAI-compatible API, nhưng đường dẫn endpoint native
 
 ## Cài đặt
 
-Thêm MiniMax API key vào `config.json`:
+Chọn provider trong `config.json`:
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "minimax",
@@ -31,23 +26,24 @@ Thêm MiniMax API key vào `config.json`:
 Lưu key trong `.env.local`:
 
 ```bash
-MINIMAX_API_KEY=your-minimax-api-key
+export GOCLAW_MINIMAX_API_KEY=your-minimax-api-key
 ```
 
-API base mặc định là `https://api.minimax.chat/v1` và GoClaw tự động định tuyến đến `/text/chatcompletion_v2` thay vì `/chat/completions` chuẩn. Bạn không cần cấu hình điều này thủ công.
+GoClaw đọc biến này khi khởi động; tham chiếu `$VAR` bên trong `config.json` không được mở rộng.
+
+API base mặc định là `https://api.minimax.io/v1` và GoClaw tự động định tuyến đến `/text/chatcompletion_v2` thay vì `/chat/completions` chuẩn. Bạn không cần cấu hình điều này thủ công.
 
 ## Custom API Base
 
-Nếu bạn dùng endpoint quốc tế của MiniMax:
+Block `minimax` trong `config.json` luôn dùng endpoint có sẵn. Để dùng endpoint MiniMax khác hoặc proxy, thêm một provider từ dashboard hoặc bằng `POST /v1/providers`, rồi dùng tên của nó làm `provider` của agent:
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY",
-      "api_base": "https://api.minimaxi.chat/v1"
-    }
-  }
+  "name": "minimax-custom",
+  "provider_type": "minimax_native",
+  "api_key": "your-minimax-api-key",
+  "api_base": "https://api.minimaxi.chat/v1",
+  "enabled": true
 }
 ```
 
@@ -65,17 +61,11 @@ Nếu bạn dùng endpoint quốc tế của MiniMax:
 
 ```json
 {
-  "providers": {
-    "minimax": {
-      "api_key": "$MINIMAX_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "minimax",
       "model": "MiniMax-Text-01",
-      "max_tokens": 4096,
-      "temperature": 0.7
+      "max_tokens": 4096
     }
   }
 }
@@ -85,7 +75,7 @@ Nếu bạn dùng endpoint quốc tế của MiniMax:
 
 | Vấn đề | Nguyên nhân | Cách xử lý |
 |---|---|---|
-| `401 Unauthorized` | API key không hợp lệ | Xác minh `MINIMAX_API_KEY` trong `.env.local` |
+| `401 Unauthorized` | API key không hợp lệ | Xác minh `GOCLAW_MINIMAX_API_KEY` trong `.env.local` |
 | `404` trên chat endpoint | Sai `api_base` khu vực | Dùng đúng endpoint MiniMax cho khu vực của bạn |
 | Response rỗng | Sai tên model | Kiểm tra tài liệu MiniMax để lấy model ID chính xác |
 | Tool call thất bại | Schema không tương thích | MiniMax theo định dạng OpenAI tool; đảm bảo tool schema của bạn là JSON Schema hợp lệ |

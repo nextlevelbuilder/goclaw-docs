@@ -12,15 +12,10 @@ Bailian is Alibaba Cloud's AI model platform. GoClaw connects to its **Coding** 
 
 ## Setup
 
-Add your Bailian API key to `config.json` under the `bailian` provider block:
+Select the provider in `config.json`:
 
 ```json
 {
-  "providers": {
-    "bailian": {
-      "api_key": "$GOCLAW_BAILIAN_API_KEY"
-    }
-  },
   "agents": {
     "defaults": {
       "provider": "bailian",
@@ -33,10 +28,10 @@ Add your Bailian API key to `config.json` under the `bailian` provider block:
 Store your key in `.env.local`:
 
 ```bash
-GOCLAW_BAILIAN_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+export GOCLAW_BAILIAN_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-The `api_base` field is optional — it defaults to `https://coding-intl.dashscope.aliyuncs.com/v1`. You can also add Bailian from the dashboard (**Settings → Providers**); keys are encrypted with AES-256-GCM at rest.
+The `api_base` field in the `providers.bailian` block is optional — it defaults to `https://coding-intl.dashscope.aliyuncs.com/v1`. You can also add Bailian from the dashboard (**Settings → Providers**); keys are encrypted with AES-256-GCM at rest.
 
 ## Models
 
@@ -63,7 +58,7 @@ Both connect to Alibaba infrastructure, but they are different providers:
 |---|---|---|
 | Endpoint | `https://coding-intl.dashscope.aliyuncs.com/v1` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` |
 | Default model | `qwen3.5-plus` | `qwen3-max` |
-| Model listing | Hardcoded catalog (no `/v1/models`) | Live listing |
+| Model listing | Hardcoded catalog (no `/v1/models`) | Hardcoded catalog |
 | Thinking injection | None (plain OpenAI-compatible) | `enable_thinking` + `thinking_budget` |
 
 If you want DashScope-style extended thinking, use the [DashScope](/provider-dashscope) provider instead.
