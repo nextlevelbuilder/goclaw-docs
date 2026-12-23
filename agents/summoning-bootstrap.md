@@ -6,7 +6,7 @@
 
 GoClaw uses two mechanisms to populate context files:
 
-1. **Summoning** — LLM generates personality files (SOUL.md, IDENTITY.md) from a natural language description when you create a predefined agent
+1. **Summoning** — LLM generates personality files (SOUL.md, IDENTITY.md, CAPABILITIES.md) from a natural language description when you create a predefined agent
 2. **Bootstrap** — First-run ritual where an open agent asks "who am I?" and gets personalized
 
 This page covers both, with emphasis on the mechanics and what happens under the hood.
@@ -23,9 +23,7 @@ curl -X POST /v1/agents \
     "agent_type": "predefined",
     "provider": "anthropic",
     "model": "claude-sonnet-4-6",
-    "other_config": {
-      "description": "A patient support agent that helps customers troubleshoot product issues. Warm, clear, escalates complex problems. Answers in customer'\''s language."
-    }
+    "agent_description": "A patient support agent that helps customers troubleshoot product issues. Warm, clear, escalates complex problems. Answers in customer'\''s language."
   }'
 ```
 
@@ -33,11 +31,12 @@ The system:
 
 1. Creates the agent with status `"summoning"`
 2. Starts background LLM calls to generate:
-   - **SOUL.md** — personality (tone, boundaries, expertise, style)
+   - **SOUL.md** — personality (tone, boundaries, style)
+   - **CAPABILITIES.md** — domain expertise and technical skills
    - **IDENTITY.md** — name, creature, emoji, purpose
    - **USER_PREDEFINED.md** (optional) — user handling rules if description mentions owner/creator info
 
-3. Polls the agent status via WebSocket events until status becomes `"active"` (or `"summon_failed"`)
+3. Sends progress events over WebSocket and sets the status to `"active"` when done (or `"summon_failed"`)
 
 ### Timeouts
 
@@ -51,15 +50,15 @@ If the single call times out, the remaining budget is used for the fallback 2-ca
 
 Summoning tries an optimistic single LLM call first (300s timeout). If it times out, it falls back to sequential calls within the 600s total budget:
 
-**Phase 1: Generate SOUL.md**
-- Receives description + SOUL.md template
-- Outputs personalized SOUL.md with expertise summary
+**Phase 1: Generate SOUL.md + CAPABILITIES.md**
+- Receives description + SOUL.md and CAPABILITIES.md templates
+- Outputs personalized SOUL.md, CAPABILITIES.md with the domain expertise, and a short expertise summary (stored as `frontmatter`)
 
 **Phase 2: Generate IDENTITY.md + USER_PREDEFINED.md**
 - Receives description + generated SOUL.md context
 - Outputs IDENTITY.md and optionally USER_PREDEFINED.md
 
-If the single call succeeds: both files generated in one request.
+If the single call succeeds: all files generated in one request.
 If timeout: fallback handles each phase separately.
 
 ### What Gets Generated
@@ -68,7 +67,7 @@ Summoning generates up to four files:
 
 | File | Generated? | Content |
 |------|:----------:|---------|
-| `SOUL.md` | Always | Personality, tone, boundaries, expertise |
+| `SOUL.md` | Always | Personality, tone, boundaries |
 | `IDENTITY.md` | Always | Name, creature, emoji, purpose |
 | `CAPABILITIES.md` | Always | Domain expertise and technical skills (v3) |
 | `USER_PREDEFINED.md` | If description mentions users/policies | Baseline user-handling rules |
@@ -91,10 +90,9 @@ Summoning generates up to four files:
 - Humor: (level determined by personality)
 - Emoji: (frequency based on vibe)
 ...
-
-## Expertise
-(domain-specific knowledge extracted from description)
 ```
+
+Domain expertise never goes into SOUL.md — it is written to CAPABILITIES.md.
 
 **IDENTITY.md:**
 ```markdown
@@ -120,9 +118,9 @@ These are two distinct operations — do not confuse them:
 | | `regenerate` | `resummon` |
 |---|---|---|
 | **Endpoint** | `POST /v1/agents/{id}/regenerate` | `POST /v1/agents/{id}/resummon` |
-| **Purpose** | Edit personality with new instructions | Retry summoning from scratch |
-| **Requires** | `"prompt"` field (required) | Original `description` in `other_config` |
-| **Use when** | You want to change the agent's personality | Initial summoning failed or produced bad results |
+| **Purpose** | Edit personality with new instructions | Retry a summoning that failed |
+| **Requires** | `"prompt"` field (required) | Stored `agent_description` |
+| **Use when** | You want to change the agent's personality, or the generated files are poor | Initial summoning failed before the files were generated |
 
 #### Regenerate: Edit Personality
 
@@ -137,30 +135,32 @@ curl -X POST /v1/agents/{agent-id}/regenerate \
 ```
 
 The system:
-1. Reads current SOUL.md, IDENTITY.md, USER_PREDEFINED.md
-2. Sends them + edit instructions to LLM
-3. Regenerates only files that changed
-4. Updates display_name and frontmatter if IDENTITY.md was regenerated
+1. Reads current SOUL.md, IDENTITY.md, CAPABILITIES.md, USER_PREDEFINED.md
+2. Sends all of them + edit instructions to LLM
+3. Stores the files the LLM returns — it is told to leave out files that need no change
+4. Updates the frontmatter summary if the LLM returned one, and sets display_name from IDENTITY.md if the agent has none
 5. Sets status to `"active"` when done
 
-Files not mentioned in prompt aren't sent to LLM, avoiding unnecessary regeneration.
+Files the LLM leaves out keep their current content.
 
 #### Resummon: Retry from Original Description
 
-Use `resummon` when initial summoning failed (e.g. wrong model, timeout) and you want to retry from the original description:
+Use `resummon` when initial summoning failed (e.g. wrong model, timeout) and you want to retry with the stored description:
 
 ```bash
 curl -X POST /v1/agents/{agent-id}/resummon \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-No request body needed. The system re-reads the original `description` from `other_config` and runs full summoning again.
+No request body needed. The system re-reads the agent's `agent_description` and runs summoning again.
 
-> **Prerequisite:** `resummon` will fail with an error if the agent has no `description` in `other_config`. Make sure the agent was created with a description field.
+If SOUL.md and IDENTITY.md both already differ from the templates, resummon does not call the LLM: it keeps the files and sets the status back to `"active"`. If either one is still the template, it generates the files again. To change files that were already generated, use `regenerate`.
+
+> **Prerequisite:** `resummon` returns a 400 error if the agent has no `agent_description`. Set it when you create the agent, or add it later with `PUT /v1/agents/{id}`.
 
 ## Bootstrap: First-Run Ritual for Open Agents
 
-When a new user starts a chat with an **open agent** (for the first time):
+New agents are always created as predefined, so this applies only to agents that are already open or were imported as open. When a new user starts a chat with an **open agent** (for the first time):
 
 1. System seeds BOOTSTRAP.md from template:
    ```markdown
@@ -177,14 +177,14 @@ When a new user starts a chat with an **open agent** (for the first time):
 3. User and agent collaborate to fill in:
    - **IDENTITY.md** — agent's name, creature, purpose, vibe, emoji
    - **USER.md** — user's name, timezone, language, notes
-   - **SOUL.md** — personality, tone, boundaries, expertise
+   - **SOUL.md** — personality, tone, boundaries
 
-4. User marks bootstrap complete by writing empty content:
+4. The agent marks bootstrap complete by writing empty content:
    ```go
    write_file("BOOTSTRAP.md", "")
    ```
 
-5. On next chat, BOOTSTRAP.md is skipped (empty), and personality is locked in.
+5. This deletes the user's BOOTSTRAP.md, so on next chat the ritual is gone and personality is locked in.
 
 ### Bootstrap vs. Summoning
 
@@ -193,7 +193,7 @@ When a new user starts a chat with an **open agent** (for the first time):
 | **Trigger** | First chat with new user | Agent creation with description |
 | **Who decides personality** | User (in conversation) | LLM from description |
 | **File scope** | Per-user | Agent-level |
-| **Files generated** | SOUL.md, IDENTITY.md, USER.md | SOUL.md, IDENTITY.md, USER_PREDEFINED.md |
+| **Files generated** | SOUL.md, IDENTITY.md, USER.md | SOUL.md, IDENTITY.md, CAPABILITIES.md, USER_PREDEFINED.md (optional) |
 | **Time** | Takes 1-2 chats (user-paced) | Background, 1-2 minutes (LLM-paced) |
 | **Result** | Unique personality per user | Consistent personality across users |
 
@@ -204,7 +204,7 @@ When a new user starts a chat with an **open agent** (for the first time):
 Create predefined agent with LLM summoning:
 
 ```bash
-curl -X POST http://localhost:8080/v1/agents \
+curl -X POST http://localhost:18790/v1/agents \
   -H "Authorization: Bearer token" \
   -H "X-GoClaw-User-Id: admin" \
   -d '{
@@ -212,24 +212,24 @@ curl -X POST http://localhost:8080/v1/agents \
     "agent_type": "predefined",
     "provider": "anthropic",
     "model": "claude-sonnet-4-6",
-    "other_config": {
-      "description": "Research assistant that helps users gather and synthesize information from multiple sources. Bold, opinioned, tries novel connections. Prefers academic sources. Answers in the user'\''s language."
-    }
+    "agent_description": "Research assistant that helps users gather and synthesize information from multiple sources. Bold, opinioned, tries novel connections. Prefers academic sources. Answers in the user'\''s language."
   }'
 ```
 
 **Timeline:**
 - T=0: Agent created, status → `"summoning"`
-- T=0-2s: AGENTS.md and TOOLS.md templates seeded to agent_context_files
-- T=1-10s: LLM generates SOUL.md (first call)
-- T=1-15s: LLM generates IDENTITY.md + USER_PREDEFINED.md (second call or part of first)
+- T=0-2s: AGENTS.md and the other templates seeded to agent_context_files
+- T=1-15s: LLM generates SOUL.md, IDENTITY.md, CAPABILITIES.md and, if relevant, USER_PREDEFINED.md (one call, or two if the first times out)
 - T=15s: Files stored, status → `"active"`, event broadcast
 
 **Result:**
 ```
 agent_context_files:
 ├── AGENTS.md (template)
-├── SOUL.md (generated: "Bold, opinioned, academic focus")
+├── AGENTS_CORE.md (template)
+├── AGENTS_TASK.md (template)
+├── SOUL.md (generated: "Bold, opinioned")
+├── CAPABILITIES.md (generated: "Academic research, source synthesis")
 ├── IDENTITY.md (generated: "Name: Researcher, Emoji: 🔍")
 ├── USER_PREDEFINED.md (generated: "Prefer academic sources")
 ```
@@ -238,26 +238,14 @@ First user to chat gets USER.md seeded to user_context_files, and the agent's pe
 
 ### Example 2: Bootstrap an Open Personal Assistant
 
-Create open agent (no summoning):
-
-```bash
-curl -X POST http://localhost:8080/v1/agents \
-  -H "Authorization: Bearer token" \
-  -H "X-GoClaw-User-Id: alice" \
-  -d '{
-    "agent_key": "alice-assistant",
-    "agent_type": "open",
-    "provider": "anthropic",
-    "model": "claude-sonnet-4-6"
-  }'
-```
+You cannot create a new open agent, so this example assumes `alice-assistant` is an open agent that already exists or was imported.
 
 **First chat (alice):**
 - Agent: "Hey. I just came online. Who am I? Who are you?"
 - Alice: "You're my research assistant. I'm Alice. I like concise answers and bold opinions."
 - Agent: Updates IDENTITY.md, SOUL.md, USER.md
-- Alice: Types `write_file("BOOTSTRAP.md", "")`
-- Bootstrap complete — BOOTSTRAP.md now empty/skipped on next chat
+- Agent: Calls `write_file("BOOTSTRAP.md", "")`
+- Bootstrap complete — BOOTSTRAP.md is deleted and does not appear on next chat
 
 **Second user (bob):**
 - Separate BOOTSTRAP.md, SOUL.md, IDENTITY.md, USER.md
@@ -269,7 +257,7 @@ curl -X POST http://localhost:8080/v1/agents \
 After summoning, you realize the agent should be more formal. Use `regenerate` (not `resummon`) — you're editing personality, not retrying a failed summon:
 
 ```bash
-curl -X POST http://localhost:8080/v1/agents/{agent-id}/regenerate \
+curl -X POST http://localhost:18790/v1/agents/{agent-id}/regenerate \
   -H "Authorization: Bearer token" \
   -d '{
     "prompt": "Make the tone formal and professional. Remove humor. Add expertise in technical support."
@@ -278,7 +266,7 @@ curl -X POST http://localhost:8080/v1/agents/{agent-id}/regenerate \
 
 **Flow:**
 1. Status → `"summoning"`
-2. LLM reads current SOUL.md, IDENTITY.md
+2. LLM reads current SOUL.md, IDENTITY.md, CAPABILITIES.md, USER_PREDEFINED.md
 3. LLM applies edit instructions
 4. Files updated, status → `"active"`
 5. Existing users' USER.md files preserved (not regenerated)
@@ -288,9 +276,6 @@ curl -X POST http://localhost:8080/v1/agents/{agent-id}/regenerate \
 ### Status Flow
 
 ```
-open agent:
-create → "active"
-
 predefined agent (no description):
 create → "active"
 
@@ -300,8 +285,8 @@ create → "summoning" → (LLM calls) → "active" | "summon_failed"
 regenerate (edit with prompt):
 "active" → "summoning" → (LLM calls) → "active" | "summon_failed"
 
-resummon (retry from original description):
-"active" → "summoning" → (LLM calls) → "active" | "summon_failed"
+resummon (retry with the stored description):
+"summon_failed" → "summoning" → (LLM calls) → "active" | "summon_failed"
 ```
 
 ### Events Broadcast
@@ -343,10 +328,10 @@ Both summoning and bootstrap rely on `SeedUserFiles()` and `SeedToStore()`:
 
 **On agent creation:**
 - Open: Nothing seeded yet (lazy-seeded on first user chat)
-- Predefined: AGENTS.md, SOUL.md (template), IDENTITY.md (template), etc. → agent_context_files
+- Predefined: AGENTS.md, SOUL.md, IDENTITY.md, CAPABILITIES.md, AGENTS_CORE.md, AGENTS_TASK.md, USER_PREDEFINED.md (all from templates) → agent_context_files. TOOLS.md is not seeded
 
 **On first user chat:**
-- Open: All templates → user_context_files (SOUL.md, IDENTITY.md, USER.md, BOOTSTRAP.md, AGENTS.md, AGENTS_CORE.md, AGENTS_TASK.md, CAPABILITIES.md, TOOLS.md)
+- Open: All templates → user_context_files (SOUL.md, IDENTITY.md, USER.md, BOOTSTRAP.md, AGENTS.md, AGENTS_CORE.md, AGENTS_TASK.md, CAPABILITIES.md)
 - Predefined: USER.md + `BOOTSTRAP_PREDEFINED.md` → user_context_files
 
 `BOOTSTRAP_PREDEFINED.md` is a user-focused onboarding script for predefined agents (different from the open agent's `BOOTSTRAP.md` — it's more restrained since the agent's personality is already set at the agent level).
@@ -360,8 +345,8 @@ If you manually set USER.md at agent level before the first user chats, it's use
 | Problem | Solution |
 |---------|----------|
 | Summoning times out repeatedly | Check provider connectivity and model availability. Fallback (2-call approach) should still complete. |
-| Generated SOUL.md is generic | Description was too vague. Re-summon with more specific details: domain, tone, use case. |
-| User can't customize (predefined agent) | By design — only USER.md is per-user. Edit SOUL.md/IDENTITY.md at agent level using re-summon or manual edits. |
+| Generated SOUL.md is generic | Description was too vague. Use `regenerate` with a prompt that gives more specific details: domain, tone, use case. |
+| User can't customize (predefined agent) | By design — only USER.md is per-user. Edit SOUL.md/IDENTITY.md at agent level using `regenerate` or manual edits in the dashboard. |
 | Bootstrap doesn't start | Check that BOOTSTRAP.md was seeded. For open agents, it's only seeded on first user chat. |
 | Wrong personality after bootstrap | User may have skipped SOUL.md customization. SOUL.md defaults to English template. Regenerate or manually edit. |
 

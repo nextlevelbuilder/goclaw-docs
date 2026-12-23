@@ -41,7 +41,7 @@ Each row represents one user's access to one agent.
 | **user** | Basic access (default when no role specified) | Stored only |
 
 **What IS enforced today:**
-- Owner can share, revoke, and list shares; non-owners cannot
+- Owner can share, revoke, and list shares; non-owners cannot. Sharing and revoking also require the `admin` role on the gateway
 - Any user with a share row can access the agent (regardless of role value)
 - Default agents (`is_default = true`) are accessible by everyone
 
@@ -85,7 +85,7 @@ When you try to access an agent, GoClaw checks in this order:
 
 ## Predefined Agents via Channel Instances
 
-Predefined agents can also be accessible through `channel_instances`. If a predefined agent has an enabled channel instance whose `allow_from` list includes your user ID, you can access that agent even without a direct share or default flag.
+Predefined agents can also be listed through `channel_instances`. If a predefined agent has an enabled channel instance whose `allow_from` list includes your user ID, the agent appears in your agent list (`GET /v1/agents`) even without a direct share or default flag. It does not count as a share: `GET /v1/agents/:id` still returns 403 unless you own the agent, it is a default agent, or it is shared with you.
 
 ## First-Setup-Agent Gateway Operator Access
 
@@ -99,7 +99,7 @@ If you answer **yes**, that agent is granted **revocable SecureCLI access** to r
 
 ## Sharing an Agent via HTTP API
 
-Use `POST /v1/agents/:id/shares` to share an agent. Only the owner (or a gateway owner-level user) can share.
+Use `POST /v1/agents/:id/shares` to share an agent. The caller must have the `admin` role and be the agent's owner (or a gateway owner-level user). An owner with a lower role is rejected.
 
 **Request:**
 ```http
@@ -122,7 +122,7 @@ If `role` is omitted, it defaults to `"user"`.
 
 ## Revoking Access
 
-Use `DELETE /v1/agents/:id/shares/:userID` to remove a share immediately.
+Use `DELETE /v1/agents/:id/shares/:userID` to remove a share immediately. It has the same requirements as sharing: `admin` role plus agent ownership (or a gateway owner-level user).
 
 **Request:**
 ```http
@@ -201,7 +201,7 @@ agents, err := agentStore.ListAccessible(ctx, userID)
 // - All agents owned by userID
 // - All default agents
 // - All agents explicitly shared with userID
-// - Predefined agents accessible via channel_instances
+// - Predefined agents whose channel instance lists userID in allow_from
 ```
 
 This powers the "My Agents" list in the Dashboard.

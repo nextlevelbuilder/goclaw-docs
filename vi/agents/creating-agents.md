@@ -6,7 +6,7 @@
 
 ## Tổng quan
 
-Bạn có thể tạo agent theo ba cách: dùng wizard tương tác trên CLI, qua web dashboard, hoặc gọi HTTP trực tiếp. Mỗi agent cần một key duy nhất, tên hiển thị, LLM provider, và model. Các trường tuỳ chọn bao gồm context window, số lần tool iteration tối đa, vị trí workspace, và cấu hình tool.
+Bạn có thể tạo agent theo ba cách: dùng wizard tương tác trên CLI, qua web dashboard, hoặc gọi HTTP trực tiếp. Mỗi agent cần một key duy nhất. Thông thường bạn cũng đặt tên hiển thị, LLM provider, và model. Các trường tuỳ chọn bao gồm context window, số lần tool iteration tối đa, vị trí workspace, và cấu hình tool.
 
 ## Vòng đời trạng thái Agent
 
@@ -14,11 +14,13 @@ Khi predefined agent có mô tả được tạo ra, nó sẽ qua các trạng t
 
 | Trạng thái | Mô tả |
 |--------|-------------|
-| `summoning` | LLM đang tạo file personality (SOUL.md, IDENTITY.md, USER_PREDEFINED.md) |
+| `summoning` | LLM đang tạo file personality (SOUL.md, IDENTITY.md, CAPABILITIES.md, và tuỳ chọn USER_PREDEFINED.md) |
 | `active` | Agent sẵn sàng sử dụng |
 | `summon_failed` | Tạo LLM thất bại; dùng template file làm fallback |
 
-Open agent được tạo với trạng thái `active` ngay lập tức — không có bước summoning.
+Agent không có mô tả được tạo với trạng thái `active` ngay lập tức — không có bước summoning.
+
+> **Loại agent:** Agent mới luôn được tạo là `predefined`. Open agent đã deprecated: các lệnh tạo qua HTTP và WebSocket chuyển `"open"` (hoặc loại để trống) thành `predefined`, và CLI tạo agent qua HTTP. Các open agent đã có vẫn hoạt động, và việc import agent giữ nguyên loại của nó.
 
 ## CLI: Wizard tương tác
 
@@ -30,17 +32,16 @@ Cách đơn giản nhất để bắt đầu:
 
 Lệnh này mở một wizard từng bước. Bạn sẽ được hỏi:
 
-1. **Tên agent** — dùng để tạo ID chuẩn hoá (chữ thường, dấu gạch ngang). Ví dụ: "coder" → `coder`
+1. **Agent key** — slug chữ thường (chữ cái, số, dấu gạch ngang). Ví dụ: `coder`
 2. **Tên hiển thị** — hiển thị trên dashboard. Có thể là "Code Assistant" cho cùng agent `coder`
-3. **Provider** — LLM provider (tuỳ chọn: kế thừa từ mặc định, hoặc chọn OpenRouter, Anthropic, OpenAI, Groq, DeepSeek, Gemini, Mistral)
-4. **Model** — tên model (tuỳ chọn: kế thừa từ mặc định, hoặc chỉ định như `claude-sonnet-4-6`)
-5. **Thư mục workspace** — nơi lưu context file. Mặc định là `~/.goclaw/workspace-{agent-id}`
+3. **Loại agent** — "Open" hoặc "Predefined". Cả hai đều tạo predefined agent (xem lưu ý ở trên)
+4. **Provider** — chọn từ các provider đã cấu hình trên gateway. Nếu danh sách trống, hãy thêm provider trước bằng `./goclaw providers add`
+5. **Model** — chọn từ danh sách model của provider, hoặc tự nhập nếu provider không liệt kê model
 
-Sau khi tạo xong, khởi động lại gateway để kích hoạt agent:
+Wizard cần gateway đang chạy, vì nó tạo agent qua HTTP API của gateway. Agent sẵn sàng ngay lập tức — không cần khởi động lại:
 
 ```bash
 ./goclaw agent list          # xem danh sách agent
-./goclaw gateway             # khởi động lại để kích hoạt
 ```
 
 ## Dashboard: Giao diện web
@@ -51,31 +52,30 @@ Từ trang agents trên web dashboard:
 2. Điền vào form:
    - **Agent key** — slug chữ thường (chỉ chữ cái, số, dấu gạch ngang)
    - **Display name** — tên dễ đọc
-   - **Agent type** — "Open" (context theo từng user) hoặc "Predefined" (context dùng chung)
+   - **Description** — agent nên như thế nào (dùng cho summoning)
    - **Provider** — LLM provider
    - **Model** — model cụ thể
    - **Các trường khác** — context window, max iterations, v.v.
 3. Click **Save**
 
-Nếu bạn tạo **predefined agent có mô tả**, hệ thống sẽ tự động bắt đầu quá trình "summoning" dựa trên LLM — tạo ra SOUL.md, IDENTITY.md, và tuỳ chọn USER_PREDEFINED.md từ mô tả của bạn.
+Nếu bạn tạo **predefined agent có mô tả**, hệ thống sẽ tự động bắt đầu quá trình "summoning" dựa trên LLM — tạo ra SOUL.md, IDENTITY.md, CAPABILITIES.md, và tuỳ chọn USER_PREDEFINED.md từ mô tả của bạn.
 
 ## HTTP API
 
 Bạn cũng có thể tạo agent qua HTTP API:
 
 ```bash
-curl -X POST http://localhost:8080/v1/agents \
+curl -X POST http://localhost:18790/v1/agents \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "X-GoClaw-User-Id: user123" \
   -H "Content-Type: application/json" \
   -d '{
     "agent_key": "research",
     "display_name": "Research Assistant",
-    "agent_type": "open",
     "provider": "anthropic",
     "model": "claude-sonnet-4-6",
     "context_window": 200000,
-    "max_tool_iterations": 20,
+    "max_tool_iterations": 30,
     "workspace": "~/.goclaw/research-workspace",
     "model_fallback": {
       "enabled": true,
@@ -88,16 +88,19 @@ curl -X POST http://localhost:8080/v1/agents \
 
 **Trường bắt buộc:**
 - `agent_key` — định danh duy nhất (dạng slug)
-- `display_name` — tên dễ đọc
-- `provider` — tên LLM provider
-- `model` — định danh model
+
+Header `X-GoClaw-User-Id` cũng bắt buộc; nó xác định chủ sở hữu của agent.
 
 **Trường tuỳ chọn:**
-- `agent_type` — `"open"` (mặc định) hoặc `"predefined"`
+- `display_name` — tên dễ đọc
+- `provider` — tên LLM provider (khuyến nghị; xem lưu ý bên dưới)
+- `model` — định danh model (khuyến nghị)
+- `agent_description` — mô tả agent; kích hoạt summoning
+- `agent_type` — `"predefined"` (mặc định). `"open"` được chấp nhận nhưng chuyển thành `"predefined"`
 - `context_window` — số token context tối đa (mặc định: 200,000)
-- `max_tool_iterations` — số lần gọi tool tối đa mỗi lần chạy (mặc định: 20)
-- `workspace` — đường dẫn thư mục chứa file agent (mặc định: `~/.goclaw/{agent-key}-workspace`)
-- `other_config` — JSON object với các trường tuỳ chỉnh (ví dụ: `{"description": "..."}` để kích hoạt summoning)
+- `max_tool_iterations` — số lần gọi tool tối đa mỗi lần chạy (mặc định: 30)
+- `workspace` — đường dẫn thư mục chứa file agent (mặc định: `{default workspace}/{agent_key}`, ví dụ `~/.goclaw/workspace/research`)
+- `other_config` — JSON object với các trường tuỳ chỉnh (ví dụ: `{"prompt_mode": "task"}`)
 
 **Response:** Trả về object agent đã tạo với ID duy nhất và trạng thái.
 
@@ -106,19 +109,20 @@ curl -X POST http://localhost:8080/v1/agents \
 | Trường | Kiểu | Mô tả | Ví dụ |
 |-------|------|-------------|---------|
 | `agent_key` | string | Slug duy nhất (chữ thường, chữ và số, dấu gạch ngang) | `code-bot`, `faq-helper` |
-| `display_name` | string | Tên hiển thị trên giao diện | `Code Assistant` |
-| `provider` | string | LLM provider (ghi đè mặc định) | `anthropic`, `openrouter` |
-| `model` | string | Định danh model (ghi đè mặc định) | `claude-sonnet-4-6` |
 
 ## Tham chiếu trường tuỳ chọn
 
 | Trường | Kiểu | Mặc định | Mô tả |
 |-------|------|---------|-------------|
-| `agent_type` | string | `open` | `open` (context theo user) hoặc `predefined` (dùng chung) |
+| `display_name` | string | — | Tên hiển thị trên giao diện, ví dụ `Code Assistant` |
+| `provider` | string | — | LLM provider, ví dụ `anthropic`, `openrouter` |
+| `model` | string | — | Định danh model, ví dụ `claude-sonnet-4-6` |
+| `agent_description` | string | — | Mô tả dùng cho summoning |
+| `agent_type` | string | `predefined` | Agent mới luôn là `predefined` (context dùng chung, `USER.md` theo từng user) |
 | `context_window` | integer | 200,000 | Số token tối đa trong context |
-| `max_tool_iterations` | integer | 20 | Số lần gọi tool tối đa mỗi request |
-| `workspace` | string | `~/.goclaw/{key}-workspace` | Thư mục chứa context file |
-| `other_config` | JSON | `{}` | Trường tuỳ chỉnh (ví dụ: `description` để kích hoạt summoning) |
+| `max_tool_iterations` | integer | 30 | Số lần gọi tool tối đa mỗi request |
+| `workspace` | string | `{default workspace}/{agent_key}` | Thư mục làm việc cho file của agent. Agent tạo qua WebSocket (`agents.create`) dùng `{default workspace}/agents/{id}` |
+| `other_config` | JSON | `{}` | Trường tuỳ chỉnh (ví dụ: `prompt_mode`) |
 | `model_fallback` | JSON | `{}` | Danh sách provider/model fallback theo thứ tự ưu tiên. Xem [Model Fallback](../advanced/model-steering.md#model-fallback). |
 
 ### `model_fallback` — Fallback Provider khi Lỗi
@@ -160,7 +164,7 @@ Trường `other_config` cũng chấp nhận các cài đặt workspace sharing 
 | `share_knowledge_graph` | boolean | `false` | Chia sẻ knowledge graph cho tất cả user của agent này |
 | `share_sessions` | boolean | `false` | Cho phép cron job của agent có phạm vi group đọc session từ các group khác. Tắt theo mặc định để ngăn rò rỉ dữ liệu session giữa các group khi thực thi cron job |
 
-> **Trường frontmatter:** Sau summoning, GoClaw lưu một tóm tắt chuyên môn ngắn (trích xuất tự động từ SOUL.md) vào trường `frontmatter` của agent. Trường này dùng cho agent discovery và delegation — bạn không cần đặt trực tiếp.
+> **Trường frontmatter:** Sau summoning, GoClaw lưu một tóm tắt chuyên môn ngắn (do LLM viết trong quá trình summoning) vào trường `frontmatter` của agent. Trường này dùng cho agent discovery và delegation — bạn không cần đặt trực tiếp.
 
 ## Ví dụ
 
@@ -171,25 +175,21 @@ $ ./goclaw agent add
 
 ── Add New Agent ──
 
-Agent name: researcher
+Agent key (slug): researcher
 Display name: Research Assistant
-Provider: (inherit: openrouter)
-Model: (inherit: claude-sonnet-4-6)
-Workspace directory: ~/.goclaw/workspace-researcher
+Agent type: Predefined (shared context)
+Provider: anthropic (anthropic_native)
+Model: claude-sonnet-4-6
 
 Agent "researcher" created successfully.
-  Display name: Research Assistant
-  Provider: (inherit: openrouter)
-  Model: (inherit: claude-sonnet-4-6)
-  Workspace: ~/.goclaw/workspace-researcher
-
-Restart the gateway to activate this agent.
+  Type:     predefined
+  Model:    claude-sonnet-4-6
 ```
 
 ### API: Tạo Predefined FAQ Bot với Summoning
 
 ```bash
-curl -X POST http://localhost:8080/v1/agents \
+curl -X POST http://localhost:18790/v1/agents \
   -H "Authorization: Bearer token123" \
   -H "X-GoClaw-User-Id: admin" \
   -H "Content-Type: application/json" \
@@ -199,15 +199,13 @@ curl -X POST http://localhost:8080/v1/agents \
     "agent_type": "predefined",
     "provider": "anthropic",
     "model": "claude-sonnet-4-6",
-    "other_config": {
-      "description": "A friendly FAQ bot that answers common questions about our product. Organized, helpful, patient. Answers in the user'\''s language."
-    }
+    "agent_description": "A friendly FAQ bot that answers common questions about our product. Organized, helpful, patient. Answers in the user'\''s language."
   }'
 ```
 
 Hệ thống sẽ kích hoạt summoning bằng LLM ở nền để tạo ra các file personality. Theo dõi trạng thái agent để biết khi nào nó chuyển từ `summoning` sang `active`. Nếu summoning thất bại, trạng thái sẽ là `summon_failed` và template file được dùng làm fallback.
 
-> **Lưu ý:** Các trường `provider` và `model` trong HTTP request đặt LLM mặc định cho agent. Nếu đã cấu hình global default trong `GOCLAW_CONFIG`, các trường này có thể bị ghi đè lúc runtime. Bản thân summoning sử dụng provider/model global default trừ khi agent có cài đặt riêng.
+> **Lưu ý:** Các trường `provider` và `model` đặt LLM mà agent này dùng, cho cả chat lẫn summoning. Global default trong `GOCLAW_CONFIG` không ghi đè chúng. Nếu provider được chỉ định không tồn tại trên gateway, GoClaw sẽ fallback sang một provider khác đang có.
 >
 > **Summoner service:** Summoning của predefined agent yêu cầu summoner service phải đang chạy. Nếu không, agent được tạo với trạng thái `active` dùng template file trực tiếp (không có LLM generation).
 
@@ -217,9 +215,9 @@ Hệ thống sẽ kích hoạt summoning bằng LLM ở nền để tạo ra cá
 |---------|----------|
 | "Agent key must be a valid slug" | Chỉ dùng chữ thường, số, và dấu gạch ngang. Không có khoảng trắng hay ký tự đặc biệt. |
 | "An agent with key already exists" | Chọn key khác. Dùng `./goclaw agent list` để xem các agent hiện có. |
-| "Agent created but not showing up" | Khởi động lại gateway: `./goclaw`. Agent mới chỉ được load khi khởi động. |
+| "Agent created but not showing up" | Làm mới danh sách bằng `./goclaw agent list`. Agent mới dùng được ngay mà không cần khởi động lại; hãy kiểm tra lệnh tạo đã thành công và bạn đang dùng đúng gateway đó. |
 | Summoning mất quá lâu hoặc thất bại | Kiểm tra kết nối tới LLM provider và sự khả dụng của model. Summoning thất bại sẽ dùng template file làm fallback. |
-| Provider hoặc model không được nhận dạng | Đảm bảo provider đã được cấu hình trong `GOCLAW_CONFIG`. Kiểm tra tài liệu provider để biết tên model đúng. |
+| Provider hoặc model không được nhận dạng | Đảm bảo provider đã được cấu hình trên gateway (`./goclaw providers list`). Kiểm tra tài liệu provider để biết tên model đúng. |
 
 ## Template Bootstrap
 
@@ -233,12 +231,17 @@ Khi tạo agent, GoClaw seed các file context từ template tích hợp sẵn. 
 | `IDENTITY.md` | Template `IDENTITY.md` | Tên, creature, emoji |
 | `USER.md` | Template `USER.md` | Context user (tên, ngôn ngữ, múi giờ) |
 | `BOOTSTRAP.md` | Template `BOOTSTRAP.md` | Script hội thoại lần đầu |
+| `AGENTS.md` | Template `AGENTS.md` | Quy tắc vận hành (phong cách, memory, group chat) |
 | `AGENTS_CORE.md` | Template `AGENTS_CORE.md` | Quy tắc vận hành cốt lõi |
 | `AGENTS_TASK.md` | Template `AGENTS_TASK.md` | Quy tắc tác vụ/tự động hóa |
 | `CAPABILITIES.md` | Template `CAPABILITIES.md` | Placeholder chuyên môn domain |
 
+**Predefined agents (khi tạo):**
+
+Các file tương tự được seed vào `agent_context_files` (cấp agent, dùng chung cho mọi user), trừ `USER.md` và `BOOTSTRAP.md` là file theo từng user, cộng thêm `USER_PREDEFINED.md` (quy tắc xử lý user cơ bản). User nhận `USER.md` + `BOOTSTRAP_PREDEFINED.md` ở lần chat đầu tiên.
+
 **Template mới trong v3:**
-- **`AGENTS_CORE.md`** — inject quy tắc vận hành cốt lõi vào tất cả agent (khớp ngôn ngữ, xử lý system message)
+- **`AGENTS_CORE.md`** — quy tắc vận hành cốt lõi (khớp ngôn ngữ, xử lý system message)
 - **`AGENTS_TASK.md`** — bổ sung quy tắc tác vụ/tự động hóa (memory, lập lịch)
 - **`CAPABILITIES.md`** — tách biệt chuyên môn domain khỏi persona (SOUL.md là *bạn là ai*; CAPABILITIES.md là *bạn biết gì*)
 

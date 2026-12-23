@@ -8,11 +8,11 @@
 
 `TOOLS.md` là **cheat sheet** của agent cho setup của bạn. Skills định nghĩa _cách_ tool hoạt động nói chung; file này lưu những đặc thù riêng của môi trường bạn.
 
-GoClaw load file này vào phần **Project Context** của system prompt. Nó cũng được load ở **minimal mode** (subagent, cron session) — vì vậy ghi chú ở đây cũng có sẵn cho các tác vụ tự động.
+GoClaw **không** load file này vào system prompt. Nó không được seed khi tạo agent, và không thể đặt qua dashboard hay `agents.files.set`. `TOOLS.md` trong workspace của agent là một file thông thường: agent chỉ thấy nó khi đọc bằng `read_file`.
 
-**Phạm vi:**
-- Open agent: per-user (đặc thù môi trường, riêng tư cho mỗi user)
-- Predefined agent: cấp agent (ghi chú chia sẻ về tool dùng chung cho tất cả user của agent đó)
+Để dùng các ghi chú này, chọn một trong hai cách:
+- **Luôn có trong prompt**: đặt chúng vào `AGENTS.md` hoặc `CAPABILITIES.md`, là các file được load làm context file
+- **Theo nhu cầu**: giữ `TOOLS.md` trong workspace và dặn agent trong `AGENTS.md` đọc nó khi cần chi tiết về môi trường
 
 File có dạng tự do có chủ ý — thêm bất cứ gì giúp agent làm việc tốt hơn.
 
@@ -111,14 +111,14 @@ TOOLS.md cho home automation agent:
 - **Giữ cập nhật** — thông tin cũ gây nhầm lẫn cho agent. Xóa thiết bị bạn không còn dùng.
 - **Cụ thể hóa** — "192.168.1.100, user: admin" hữu ích hơn "home server"
 - **Không đặt secrets ở đây** — SSH key, mật khẩu, API token thuộc về biến môi trường hoặc secrets manager, không phải file markdown thường
-- **Subagent cũng thấy file này** — ghi chú ở đây có sẵn trong cron job và spawned subagent, rất hữu ích cho tác vụ tự động
+- **Subagent và cron job** — chúng cũng không tự động thấy file này; hãy đưa các chi tiết cần thiết vào task hoặc cron message, hoặc dặn agent đọc file
 
 ---
 
 ## Tiếp theo
 
-- [Context Files](../../../agents/context-files.md) — tất cả 7 context file và thứ tự load
-- [System Prompt Anatomy](/system-prompt-anatomy) — vị trí của TOOLS.md trong prompt (bao gồm minimal mode)
+- [Context Files](../../../agents/context-files.md) — các context file và thứ tự load
+- [System Prompt Anatomy](/system-prompt-anatomy) — mỗi prompt mode load những context file nào
 - [AGENTS.md Template](/template-agents) — hướng dẫn vận hành tham chiếu tool
 
 <!-- goclaw-source: 050aafc9 | cập nhật: 2026-04-09 -->

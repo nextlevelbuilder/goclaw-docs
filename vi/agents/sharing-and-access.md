@@ -43,7 +43,7 @@ Mỗi hàng đại diện cho quyền truy cập của một user vào một age
 | **user** | Truy cập cơ bản (mặc định khi không chỉ định vai trò) | Chỉ lưu |
 
 **Những gì ĐANG được thực thi hiện nay:**
-- Owner có thể chia sẻ, thu hồi và liệt kê share; non-owner không thể
+- Owner có thể chia sẻ, thu hồi và liệt kê share; non-owner không thể. Chia sẻ và thu hồi còn yêu cầu vai trò `admin` trên gateway
 - Bất kỳ user nào có hàng share đều có thể truy cập agent (bất kể giá trị vai trò)
 - Default agent (`is_default = true`) có thể truy cập bởi tất cả mọi người
 
@@ -87,7 +87,7 @@ Khi bạn cố truy cập agent, GoClaw kiểm tra theo thứ tự:
 
 ## Predefined Agent qua Channel Instances
 
-Predefined agent cũng có thể truy cập được qua `channel_instances`. Nếu một predefined agent có channel instance đang bật với danh sách `allow_from` chứa user ID của bạn, bạn có thể truy cập agent đó ngay cả khi không có share trực tiếp hay cờ default.
+Predefined agent cũng có thể được liệt kê qua `channel_instances`. Nếu một predefined agent có channel instance đang bật với danh sách `allow_from` chứa user ID của bạn, agent đó xuất hiện trong danh sách agent của bạn (`GET /v1/agents`) ngay cả khi không có share trực tiếp hay cờ default. Điều này không được tính là share: `GET /v1/agents/:id` vẫn trả về 403 trừ khi bạn sở hữu agent, nó là default agent, hoặc nó được chia sẻ với bạn.
 
 ## Quyền gateway operator cho agent đầu tiên khi setup
 
@@ -101,7 +101,7 @@ Nếu bạn trả lời **yes**, agent đó được cấp **quyền SecureCLI c
 
 ## Chia sẻ Agent qua HTTP API
 
-Dùng `POST /v1/agents/:id/shares` để chia sẻ agent. Chỉ owner (hoặc gateway owner-level user) mới có thể chia sẻ.
+Dùng `POST /v1/agents/:id/shares` để chia sẻ agent. Người gọi phải có vai trò `admin` và là owner của agent (hoặc là gateway owner-level user). Owner có vai trò thấp hơn sẽ bị từ chối.
 
 **Request:**
 ```http
@@ -124,7 +124,7 @@ Nếu `role` bị bỏ qua, mặc định là `"user"`.
 
 ## Thu hồi quyền truy cập
 
-Dùng `DELETE /v1/agents/:id/shares/:userID` để xoá share ngay lập tức.
+Dùng `DELETE /v1/agents/:id/shares/:userID` để xoá share ngay lập tức. Yêu cầu giống như khi chia sẻ: vai trò `admin` cộng với quyền sở hữu agent (hoặc gateway owner-level user).
 
 **Request:**
 ```http
@@ -203,7 +203,7 @@ agents, err := agentStore.ListAccessible(ctx, userID)
 // - Tất cả agent owned bởi userID
 // - Tất cả default agent
 // - Tất cả agent được chia sẻ tường minh với userID
-// - Predefined agent có thể truy cập qua channel_instances
+// - Predefined agent có channel instance liệt kê userID trong allow_from
 ```
 
 Điều này cung cấp dữ liệu cho danh sách "My Agents" trên Dashboard.

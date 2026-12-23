@@ -6,7 +6,9 @@
 
 ## 概述
 
-GoClaw 支持两种 agent 类型，具有不同的 context 隔离模式。每个用户需要完整独立的 personality 和记忆时选择 **open**；希望共享 agent 配置、每用户单独维护 profile 时选择 **predefined**。
+GoClaw 支持两种 agent 类型，具有不同的 context 隔离模式。**Open** 为每个用户提供完整独立的 personality 和记忆。**Predefined** 使用共享的 agent 配置，每用户单独维护 profile。
+
+> **Open agent 已弃用。** 新 agent 始终创建为 predefined：HTTP 和 WebSocket 创建调用会将 `"open"` 转换为 `"predefined"`，CLI 和 dashboard 也使用这些调用。已经是 open 的 agent 继续按此处描述工作，导入 agent 时会保留其类型。
 
 ## 决策树
 
@@ -14,9 +16,8 @@ GoClaw 支持两种 agent 类型，具有不同的 context 隔离模式。每个
 每个用户是否需要：
 - 各自的 SOUL.md、IDENTITY.md、personality？
 - 独立的用户记忆？
-- 独立的 tool 配置？
           |
-          YES → Open Agent（每用户完全独立）
+          YES → Open Agent（每用户完全独立；仅限已存在或导入的 agent）
           |
           NO  → Predefined Agent（共享 context + 每用户仅有 USER.md）
 ```
@@ -25,17 +26,18 @@ GoClaw 支持两种 agent 类型，具有不同的 context 隔离模式。每个
 
 | 方面 | Open | Predefined |
 |------|------|-----------|
-| **Context 隔离** | 每用户：5 个初始文件 + MEMORY.md（独立） | Agent 级：5 个共享文件 + 每用户 USER.md + BOOTSTRAP.md |
+| **Context 隔离** | 每用户：8 个初始文件 + MEMORY.md（独立） | Agent 级：7 个共享文件 + 每用户 USER.md + BOOTSTRAP.md |
 | **SOUL.md** | 每用户（首次对话时从模板初始化） | Agent 级（所有用户共享） |
 | **IDENTITY.md** | 每用户（首次对话时从模板初始化） | Agent 级（所有用户共享） |
 | **USER.md** | 每用户（首次对话时从模板初始化） | 每用户（从 agent 级备用或模板初始化） |
 | **AGENTS.md** | 每用户（从模板初始化） | Agent 级（共享） |
-| **TOOLS.md** | 未初始化（运行时从 workspace 加载，若存在） | 未初始化（在 `SeedToStore` 中跳过） |
+| **CAPABILITIES.md、AGENTS_CORE.md、AGENTS_TASK.md** | 每用户（从模板初始化） | Agent 级（共享） |
+| **TOOLS.md** | 不初始化，不加载到 prompt | 不初始化，不加载到 prompt |
 | **MEMORY.md** | 每用户（独立持久化，不属于初始化流程） | 每用户（独立持久化，不属于初始化流程） |
 | **BOOTSTRAP.md** | 每用户（首次运行仪式，从模板初始化） | 每用户（用户向导变体 `BOOTSTRAP_PREDEFINED.md`） |
 | **USER_PREDEFINED.md** | 不适用 | Agent 级（基础用户处理规则） |
 | **适用场景** | 个人助理、每用户独立 agent | 共享服务：FAQ bot、支持 agent、共享工具 |
-| **扩展性** | N 用户 × 5 个初始文件 | 5 个 agent 文件 + N 用户 × 2 个文件 |
+| **扩展性** | N 用户 × 8 个初始文件 | 7 个 agent 文件 + N 用户 × 2 个文件 |
 | **自定义程度** | 用户可自定义一切 | 用户只能自定义 USER.md |
 | **Personality 一致性** | 每个用户有各自的 personality | 所有用户看到相同的 personality |
 
@@ -45,10 +47,10 @@ GoClaw 支持两种 agent 类型，具有不同的 context 隔离模式。每个
 
 新用户与 open agent 首次对话时：
 
-1. **AGENTS.md、SOUL.md、IDENTITY.md、USER.md、BOOTSTRAP.md** 从内嵌模板初始化到 `user_context_files`（TOOLS.md 不初始化——运行时从 workspace 加载，若存在）
+1. **AGENTS.md、SOUL.md、IDENTITY.md、USER.md、BOOTSTRAP.md、CAPABILITIES.md、AGENTS_CORE.md、AGENTS_TASK.md** 从内嵌模板初始化到 `user_context_files`（TOOLS.md 不初始化，也不加载到 prompt）
 2. **BOOTSTRAP.md** 作为首次运行仪式执行（通常询问"我是谁？"和"你是谁？"）
 3. 用户填写 **IDENTITY.md、SOUL.md、USER.md**
-4. 用户将 **BOOTSTRAP.md** 清空以标记完成
+4. Agent 向 **BOOTSTRAP.md** 写入空内容以标记完成，该文件随即被删除
 5. **MEMORY.md**（若存在）跨会话持久化
 
 Context 隔离：
@@ -62,9 +64,9 @@ Context 隔离：
 
 创建 predefined agent 时：
 
-1. **AGENTS.md、SOUL.md、IDENTITY.md** 初始化到 `agent_context_files`（USER.md 和 TOOLS.md 跳过——USER.md 仅限每用户，TOOLS.md 运行时加载）
+1. **AGENTS.md、SOUL.md、IDENTITY.md、CAPABILITIES.md、AGENTS_CORE.md、AGENTS_TASK.md** 初始化到 `agent_context_files`（USER.md 和 TOOLS.md 跳过——USER.md 仅限每用户，TOOLS.md 不用作 context 文件）
 2. **USER_PREDEFINED.md** 单独初始化（基础用户处理规则）
-3. 可选：LLM "summoning" 根据描述生成 **SOUL.md、IDENTITY.md、USER_PREDEFINED.md**。AGENTS.md 和 TOOLS.md 始终使用内嵌模板——不由 summoning 生成。
+3. 可选：LLM "summoning" 根据描述生成 **SOUL.md、IDENTITY.md、CAPABILITIES.md**，以及可选的 **USER_PREDEFINED.md**。AGENTS.md 始终使用内嵌模板——不由 summoning 生成。
 4. 所有用户看到相同的 personality 和指令
 
 新用户开始对话时：
@@ -116,10 +118,12 @@ User: Carol → USER.md: "Carol is a beta tester, gather feedback on new feature
 ## 如何选择
 
 ### 选择 Open，当：
+
+Open 仅适用于已经是 open 的 agent，或以 open 类型导入的 agent。
+
 - 构建个人助理（单用户单 agent）
 - 每个用户希望定制 agent personality
 - 需要每用户独立的记忆隔离
-- 各用户的 tool 访问权限差异较大
 - 希望用户自定义 SOUL.md 和 IDENTITY.md
 
 ### 选择 Predefined，当：
@@ -140,9 +144,12 @@ SOUL.md            — personality（首次对话时从模板初始化）
 IDENTITY.md        — 身份（首次对话时从模板初始化）
 USER.md            — 用户信息（首次对话时从模板初始化）
 BOOTSTRAP.md       — 首次运行仪式（清空后删除）
+CAPABILITIES.md    — 领域专业知识与技能
+AGENTS_CORE.md     — 核心操作规则，用于 minimal 模式
+AGENTS_TASK.md     — 任务/自动化规则，用于 task 模式
 ```
 
-**不初始化：** TOOLS.md（运行时从 workspace 加载），MEMORY.md（独立记忆系统）
+**不初始化：** TOOLS.md（不用作 context 文件），MEMORY.md（独立记忆系统）
 
 ### Predefined：Agent + 用户文件
 
@@ -152,6 +159,8 @@ AGENTS.md          — 操作方式
 SOUL.md            — personality（可选通过 summoning 生成）
 CAPABILITIES.md    — 领域专业知识与技能（从模板初始化；启动时为现有 agent 回填）
 IDENTITY.md        — 身份（可选通过 summoning 生成）
+AGENTS_CORE.md     — 核心操作规则，用于 minimal 模式
+AGENTS_TASK.md     — 任务/自动化规则，用于 task 模式
 USER_PREDEFINED.md — 基础用户处理规则（单独初始化）
 ```
 
@@ -165,17 +174,15 @@ BOOTSTRAP.md       — 用户向导（使用 BOOTSTRAP_PREDEFINED.md 模板）
 
 ## 迁移
 
-还没决定？从 **open** 开始。之后你可以：
-- 锁定 SOUL.md 和 IDENTITY.md，逐步转向 predefined 行为
-- 用 AGENTS.md 定义严格指令
-
-也可以在 agent 超出单用户场景时切换到 **predefined**。
+新 agent 都是 predefined，因此创建时无需做选择。若要让 predefined agent 更具个人化：
+- 让用户填写 USER.md，该文件每用户独立
+- 启用 `self_evolve`，让 agent 随时间优化 SOUL.md 和 CAPABILITIES.md（更改对所有用户生效）
 
 ## 常见问题
 
 | 问题 | 解决方案 |
 |------|----------|
-| 重启后用户编辑的内容消失 | 你使用的是 predefined 模式——用户对 SOUL.md 的修改会被覆盖。切换到 open 模式，或用 USER.md 进行每用户自定义 |
+| 用户无法在对话中修改 SOUL.md | 你使用的是 predefined 模式——共享文件无法通过对话编辑。请在 dashboard 中编辑，或用 USER.md 进行每用户自定义 |
 | 不同用户的 agent 行为不同 | open 模式预期行为——每个用户有各自的 context 文件。如需一致行为，使用 predefined |
 | 找不到磁盘上的 context 文件 | Context 文件存储在数据库（`agent_context_files` / `user_context_files`），不在文件系统中 |
 

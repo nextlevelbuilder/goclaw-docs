@@ -6,7 +6,7 @@
 
 `AGENTS.md` is the **behavioral rulebook** for your agent. It tells the agent _how_ to operate: how to talk, how to remember things, when to speak in group chats, and how to format messages per platform.
 
-GoClaw loads this file as part of the **Project Context** section (section 11) of the system prompt on every full-mode session. For subagents and cron sessions (minimal mode), it is also loaded — so its rules apply everywhere.
+GoClaw loads this file as part of the **Project Context** section (section 11) of the system prompt on every full-mode session. Other modes do not load it: cron sessions (task mode) load `AGENTS_TASK.md` instead, and heartbeat sessions (minimal mode) load `AGENTS_CORE.md`. Subagents started with `spawn` use their own prompt without context files.
 
 **Scope:**
 - Open agents: per-user (each user can customize their agent's operating style)
@@ -133,7 +133,7 @@ Tips:
 
 ## Voice
 
-If you have TTS capability, use voice for stories and "storytime" moments.
+If you have TTS capability, only use voice when the user explicitly asks for it (e.g. "read aloud", "respond with voice", "tell me a story in voice").
 ```
 
 ---
@@ -170,7 +170,7 @@ Stay silent during off-topic discussions.
 
 ## What's Next
 
-- [Context Files](../../agents/context-files.md) — all 7 context files explained
+- [Context Files](../../agents/context-files.md) — the context files explained
 - [System Prompt Anatomy](/system-prompt-anatomy) — where AGENTS.md fits in the full prompt
 - [SOUL.md Template](/template-soul) — the personality file that pairs with AGENTS.md
 

@@ -4,7 +4,7 @@
 
 ## Overview
 
-Agent teams let a lead agent coordinate work across multiple member agents using a shared task board, messaging, and a shared workspace directory. Most issues fall into four categories: team setup, task lifecycle, dispatch failures, and messaging errors.
+Agent teams let a lead agent coordinate work across multiple member agents using a shared task board, task comments, and a shared workspace directory. Most issues fall into four categories: team setup, task lifecycle, dispatch failures, and comment errors.
 
 ## Team Creation
 
@@ -28,25 +28,23 @@ Agent teams let a lead agent coordinate work across multiple member agents using
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| Task stuck in `pending` | No owner assigned or blocker tasks not yet completed | Assign an owner via the dashboard, or wait for blocker tasks to finish — unblocked tasks auto-dispatch within 5 minutes |
-| `only the team lead can perform this action` | A member agent tried a lead-only operation (create/delete tasks) | Only the lead agent's session can create or delete tasks; check which agent is calling `team_tasks` |
+| Task stuck in `pending` or `blocked` | No owner assigned (`pending`), or blocker tasks not yet finished (`blocked`) | Assign an owner via the dashboard, or wait for blocker tasks to finish — unblocked tasks are dispatched when the member's run on the blocker ends |
+| `only the team lead can perform this action` | A member agent tried a lead-only operation (cancel, update, approve, reject, or retry) | Only the lead agent's session can do this; check which agent is calling `team_tasks` |
 | `only the assigned task owner can update progress` | Lead tried to update progress on a member's task | Progress updates must come from the assigned member agent; the lead receives results automatically on completion |
 | `blocked_by contains invalid task ID` | `blocked_by` list references a non-existent or wrong-team task UUID | Create dependency tasks first; use their returned UUIDs in `blocked_by` |
-| `assignee not found` or `agent is not a member of this team` | Assignee key typo or agent removed from team | Verify the agent key with `team_tasks(action="list_members")`; re-add the agent if needed |
+| `assignee not found` or `agent is not a member of this team` | Assignee key typo or agent removed from team | Verify the agent key in the member list on the team's dashboard page (agents also get it in the `hint` field of `team_tasks(action="list")`); re-add the agent if needed |
 | `You must check existing tasks first` | Agent called `create` without first searching for duplicates | Call `team_tasks(action="search", query="<keywords>")` before creating a new task |
-| Task deleted but still referenced | Task was deleted while in `in_progress` status | Only `completed`, `failed`, or `cancelled` tasks can be deleted; cancel the task first |
+| `task is not in a deletable state` | Tried to delete a task that is still active, in the dashboard or with `teams.tasks.delete` | Only `completed`, `failed`, or `cancelled` tasks can be deleted; cancel the task first |
 
 ## Team Messaging
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `agent "X" is not a member of your team` | Sending to an agent outside the team | Use `team_tasks(action="list_members")` to get valid agent keys |
-| `to parameter is required for send action` | `team_message` called without a recipient | Provide the `to` field with the target agent key |
-| `text parameter is required` | Message body missing in `send` or `broadcast` call | Include `text` in the tool arguments |
-| `failed to send message` | DB error persisting the message | Check PostgreSQL logs; usually transient |
-| `failed to broadcast message` | Bus or DB error during broadcast | Same as above — retry or check server logs |
-| `failed to auto-create task` from broadcast (log) | Task auto-creation on broadcast receipt failed | Non-fatal — message is delivered but no task is created; create the task manually if needed |
-| `failed to get unread messages` | DB read error for the mailbox | Check PostgreSQL connectivity |
+| `task does not belong to your team` | Commenting on a task from another team | Use a task ID from `team_tasks(action="list")` |
+| `text is required for comment action` | Comment body missing | Include `text` in the tool arguments |
+| `comment text too long (max 10000 chars)` | Comment exceeds the limit | Shorten the comment, or attach a workspace file with `team_tasks(action="attach")` |
+| `failed to add comment` | DB error persisting the comment | Check PostgreSQL logs; usually transient |
+| Agent looks for a tool to message a teammate | Agents have no direct-message tool | Use `team_tasks(action="comment")` — see [Team Messaging](/teams-messaging) |
 
 ## Subagent Orchestration (v3)
 
@@ -57,7 +55,7 @@ GoClaw v3 adds structured subagent management. These issues appear when using `s
 | `spawn` with `action=wait` never returns | All spawned children failed or timed out | Check subagent logs; the parent unblocks when all children complete or when `timeout` elapses |
 | Subagent results lost after context compaction | In-flight tasks not in compaction prompt | Tasks are now persisted in `subagent_tasks` DB table (migration 000034) — results survive summarization |
 | `max concurrent subagents reached` | Tenant hit `MaxSubagentConcurrent` edition limit | Reduce parallel spawns or upgrade edition; limit is scoped per tenant to prevent resource exhaustion |
-| `max subagent depth reached` | Nested spawn exceeded `MaxSubagentDepth` | Flatten delegation chain; subagents cannot spawn deeper than the configured depth |
+| `spawn depth limit reached (x/y)` | Nested spawn exceeded `maxSpawnDepth` (default 1) or the edition's `MaxSubagentDepth` | Flatten delegation chain; subagents cannot spawn deeper than the configured depth |
 | Subagent auto-retried but produced wrong output | Default `MaxRetries=2` with linear backoff ran on LLM failure | Expected — retries improve reliability; if output is wrong, check agent instructions |
 | `/subagents` Telegram command shows empty | `subagent_tasks` table not migrated | Run pending DB migrations; migration 000034 creates the table |
 | `BatchQueue` results out of order | BatchQueue processes by tenant:agent batch, not insertion order | Expected — use task `blocked_by` dependencies if ordering is required |
@@ -70,13 +68,13 @@ GoClaw v3 adds structured subagent management. These issues appear when using `s
 
 Use the Dashboard **Teams** view to inspect task status, events, and member state. Server-side events stream in real time — filter by `team_id` to narrow down issues.
 
-For low-level debugging, query the task event log:
+For low-level debugging, query the task itself:
 
 ```
-team_tasks(action="events", task_id="<uuid>")
+team_tasks(action="get", task_id="<uuid>")
 ```
 
-This returns the full state-change history for a task, including dispatch count stored in metadata.
+The `events` field in the response holds the state-change history for the task. You can also read a team's event log with `GET /v1/teams/{id}/events`.
 
 ## What's Next
 

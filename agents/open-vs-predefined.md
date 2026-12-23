@@ -4,7 +4,9 @@
 
 ## Overview
 
-GoClaw supports two agent types with different context isolation models. Choose **open** when each user needs their own complete personality and memory. Choose **predefined** when you want a shared agent configuration with per-user profiles.
+GoClaw supports two agent types with different context isolation models. **Open** gives each user their own complete personality and memory. **Predefined** uses a shared agent configuration with per-user profiles.
+
+> **Open agents are deprecated.** New agents are always created as predefined: the HTTP and WebSocket create calls convert `"open"` to `"predefined"`, and the CLI and dashboard use those calls. Agents that are already open keep working as described here, and importing an agent keeps its type.
 
 ## Decision Tree
 
@@ -12,9 +14,8 @@ GoClaw supports two agent types with different context isolation models. Choose 
 Do you want each user to have:
 - Their own SOUL.md, IDENTITY.md, personality?
 - Separate memory per user?
-- Isolated tool configuration?
           |
-          YES → Open Agent (per-user everything)
+          YES → Open Agent (per-user everything; existing or imported agents only)
           |
           NO  → Predefined Agent (shared context + per-user USER.md only)
 ```
@@ -23,17 +24,18 @@ Do you want each user to have:
 
 | Aspect | Open | Predefined |
 |--------|------|-----------|
-| **Context isolation** | Per-user: 5 seeded files + MEMORY.md (separate) | Agent-level: 5 shared files + per-user USER.md + BOOTSTRAP.md |
+| **Context isolation** | Per-user: 8 seeded files + MEMORY.md (separate) | Agent-level: 7 shared files + per-user USER.md + BOOTSTRAP.md |
 | **SOUL.md** | Per-user (seeded from template on first chat) | Agent-level (shared by all users) |
 | **IDENTITY.md** | Per-user (seeded from template on first chat) | Agent-level (shared by all users) |
 | **USER.md** | Per-user (seeded from template on first chat) | Per-user (seeded from agent-level fallback or template) |
 | **AGENTS.md** | Per-user (seeded from template) | Agent-level (shared) |
-| **TOOLS.md** | Not seeded (loaded at runtime from workspace if present) | Not seeded (skipped in `SeedToStore`) |
+| **CAPABILITIES.md, AGENTS_CORE.md, AGENTS_TASK.md** | Per-user (seeded from template) | Agent-level (shared) |
+| **TOOLS.md** | Not seeded, not loaded into the prompt | Not seeded, not loaded into the prompt |
 | **MEMORY.md** | Per-user (persisted separately, not part of seeding) | Per-user (persisted separately, not part of seeding) |
 | **BOOTSTRAP.md** | Per-user (first-run ritual, seeded from template) | Per-user (user-focused variant `BOOTSTRAP_PREDEFINED.md`) |
 | **USER_PREDEFINED.md** | N/A | Agent-level (baseline user-handling rules) |
 | **Use case** | Personal assistants, per-user agents | Shared services: FAQ bots, support agents, shared tools |
-| **Scaling** | N users × 5 seeded files | 4 agent files + N users × 2 files |
+| **Scaling** | N users × 8 seeded files | 7 agent files + N users × 2 files |
 | **Customization** | User can customize everything | User can only customize USER.md |
 | **Personality consistency** | Each user gets their own personality | All users see the same personality |
 
@@ -43,10 +45,10 @@ Best for: personal assistants, per-user workspaces, experimental agents.
 
 When a new user starts a chat with an open agent:
 
-1. **AGENTS.md, SOUL.md, IDENTITY.md, USER.md, BOOTSTRAP.md** are seeded to `user_context_files` from embedded templates (TOOLS.md is not seeded — loaded from workspace at runtime if present)
+1. **AGENTS.md, SOUL.md, IDENTITY.md, USER.md, BOOTSTRAP.md, CAPABILITIES.md, AGENTS_CORE.md, AGENTS_TASK.md** are seeded to `user_context_files` from embedded templates (TOOLS.md is not seeded or loaded into the prompt)
 2. **BOOTSTRAP.md** runs as a first-run ritual (usually asks "who am I?" and "who are you?")
 3. User writes **IDENTITY.md, SOUL.md, USER.md** with their preferences
-4. User marks **BOOTSTRAP.md** empty to signal completion
+4. The agent writes empty content to **BOOTSTRAP.md** to signal completion, which deletes it
 5. **MEMORY.md** (if exists) is preserved across sessions
 
 Context isolation:
@@ -60,9 +62,9 @@ Best for: shared services, FAQ bots, company support agents, multi-tenant system
 
 When you create a predefined agent:
 
-1. **AGENTS.md, SOUL.md, IDENTITY.md** seeded to `agent_context_files` (USER.md and TOOLS.md are skipped — USER.md is per-user only, TOOLS.md is runtime-loaded)
+1. **AGENTS.md, SOUL.md, IDENTITY.md, CAPABILITIES.md, AGENTS_CORE.md, AGENTS_TASK.md** seeded to `agent_context_files` (USER.md and TOOLS.md are skipped — USER.md is per-user only, TOOLS.md is not used as a context file)
 2. **USER_PREDEFINED.md** seeded separately (baseline user-handling rules)
-3. Optionally: LLM-powered "summoning" generates **SOUL.md, IDENTITY.md, USER_PREDEFINED.md** from your description. AGENTS.md and TOOLS.md always use embedded templates — they are not generated by summoning.
+3. Optionally: LLM-powered "summoning" generates **SOUL.md, IDENTITY.md, CAPABILITIES.md**, and optionally **USER_PREDEFINED.md** from your description. AGENTS.md always uses the embedded template — it is not generated by summoning.
 4. All users see the same personality and instructions
 
 When a new user starts a chat:
@@ -114,10 +116,12 @@ Same agent personality, different per-user context. The agent tailors its respon
 ## When to Choose Each
 
 ### Choose Open if:
+
+Open is available only for agents that are already open, or that you import as open.
+
 - You're building a personal assistant (one user, one agent)
 - Each user wants to shape the agent's personality
 - You want per-user memory isolation
-- Tool access differs significantly by user
 - You want users to customize SOUL.md and IDENTITY.md
 
 ### Choose Predefined if:
@@ -138,9 +142,12 @@ SOUL.md            — personality (seeded from template on first chat)
 IDENTITY.md        — who you are (seeded from template on first chat)
 USER.md            — about the user (seeded from template on first chat)
 BOOTSTRAP.md       — first-run ritual (deleted when empty)
+CAPABILITIES.md    — domain expertise & skills
+AGENTS_CORE.md     — core operating rules, used in minimal mode
+AGENTS_TASK.md     — task/automation rules, used in task mode
 ```
 
-**Not seeded:** TOOLS.md (loaded from workspace at runtime), MEMORY.md (separate memory system)
+**Not seeded:** TOOLS.md (not used as a context file), MEMORY.md (separate memory system)
 
 ### Predefined: Agent + User Files
 
@@ -150,6 +157,8 @@ AGENTS.md          — how to operate
 SOUL.md            — personality (optionally generated via summoning)
 CAPABILITIES.md    — domain expertise & skills (seeded from template; backfilled at startup for existing agents)
 IDENTITY.md        — who you are (optionally generated via summoning)
+AGENTS_CORE.md     — core operating rules, used in minimal mode
+AGENTS_TASK.md     — task/automation rules, used in task mode
 USER_PREDEFINED.md — baseline user handling rules (seeded separately)
 ```
 
@@ -163,17 +172,15 @@ BOOTSTRAP.md       — user-focused onboarding (uses BOOTSTRAP_PREDEFINED.md tem
 
 ## Migration
 
-Can't decide? Start with **open**. You can always:
-- Lock down SOUL.md and IDENTITY.md to move toward predefined behavior
-- Use AGENTS.md to define rigid instructions
-
-Or switch to **predefined** later if the agent outgrows single-user use.
+New agents are predefined, so there is nothing to decide when you create one. To give a predefined agent a more personal feel:
+- Let users fill in USER.md, which is separate for each user
+- Enable `self_evolve` so the agent can refine SOUL.md and CAPABILITIES.md over time (the changes apply to all users)
 
 ## Common Issues
 
 | Problem | Solution |
 |---------|----------|
-| User edits disappear after restart | You're using predefined mode — user changes to SOUL.md are overwritten. Switch to open mode or use USER.md for per-user customization |
+| User can't change SOUL.md in chat | You're using predefined mode — shared files can't be edited through chat. Edit them in the dashboard, or use USER.md for per-user customization |
 | Agent behaves differently per user | Expected in open mode — each user has their own context files. Use predefined if you want consistent behavior |
 | Can't find context files on disk | Context files live in the database (`agent_context_files` / `user_context_files`), not on the filesystem |
 

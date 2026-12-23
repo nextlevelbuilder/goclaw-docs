@@ -6,12 +6,12 @@
 
 Your agent's personality emerges from two primary configuration files:
 
-- **SOUL.md**: Defines tone, values, boundaries, expertise, and operational style. This is the "who you are" file.
+- **SOUL.md**: Defines tone, values, boundaries, and operational style. This is the "who you are" file.
 - **IDENTITY.md**: Contains metadata like name, emoji, creature type, and avatar. This is the "what you look like" file.
 
 **AGENTS.md** also contributes to the overall persona — it defines conversational rules, memory usage, and group chat behavior. While less about "personality," it shapes how the agent expresses itself in practice. See [Context Files](../agents/context-files.md) for details.
 
-You can edit these files three ways: via the Dashboard UI, the WebSocket API, or directly on disk. Edits made through the UI or API are stored in the database.
+You can edit these files via the Dashboard UI or the WebSocket API. They are stored in the database and read from there; a copy on disk is not used, so editing files on the filesystem has no effect.
 
 ## SOUL.md — The Personality File
 
@@ -45,8 +45,7 @@ Overall energy: concise when appropriate, thorough when needed.
 - Length: Default short
 - Formality: Match the user
 
-## Expertise
-Optional domain-specific knowledge and specialized instructions.
+(For domain expertise and technical skills, see CAPABILITIES.md)
 
 ## Continuity
 Each session, read these files. They are your memory. Update them when you learn who you are.
@@ -74,9 +73,7 @@ To change your agent's personality:
    }
    ```
 
-3. **Filesystem** (development mode):
-   - Edit `~/.goclaw/agents/[agentId]/SOUL.md` directly
-   - Changes are picked up on next session start
+3. **In chat**: an open agent, or a predefined agent with `self_evolve` enabled, can rewrite its own SOUL.md with `write_file`. The write goes to the database.
 
 ### Example: From Corporate to Casual
 
@@ -132,7 +129,7 @@ IDENTITY.md stores the facts about who your agent *is*:
 | **Emoji** | Badge in UI/messages | "🔮" or "🤖" |
 | **Avatar** | Profile picture URL or path | "https://example.com/sage.png" or "avatars/sage.png" |
 
-> **Note on parsed fields:** The system only extracts **Name**, **Emoji**, **Avatar**, and **Description** from IDENTITY.md. The `Vibe`, `Creature`, and `Purpose` fields are part of the template for the agent's own reference — they shape how the agent understands itself in the system prompt, but are not parsed by GoClaw for display purposes.
+> **Note on parsed fields:** The `agent.identity.get` method only extracts **Name**, **Emoji**, **Avatar**, and **Description** from IDENTITY.md, and only from plain `Field: value` lines such as `Emoji: 🔮`. It does not read values from the template's `- **Emoji:** 🔮` list style; with that style it returns only the agent's display name. The `Vibe`, `Creature`, and `Purpose` fields are part of the template for the agent's own reference — they shape how the agent understands itself in the system prompt, but are not parsed by GoClaw for display purposes.
 
 ### Editing IDENTITY.md
 
@@ -148,15 +145,9 @@ IDENTITY.md stores the facts about who your agent *is*:
      "params": {
        "agentId": "default",
        "name": "IDENTITY.md",
-       "content": "# IDENTITY.md - Who Am I?\n\n- **Name:** Sage\n- **Emoji:** 🔮\n- **Avatar:** avatars/sage.png"
+       "content": "# IDENTITY.md - Who Am I?\n\nName: Sage\nEmoji: 🔮\nAvatar: avatars/sage.png"
      }
    }
-   ```
-
-3. **Via Filesystem**:
-   ```bash
-   # Edit the file directly
-   nano ~/.goclaw/agents/default/IDENTITY.md
    ```
 
 ### Avatar Handling
@@ -176,7 +167,7 @@ The Dashboard provides a visual editor for both files:
    - SOUL.md (personality editor)
    - IDENTITY.md (metadata form)
 4. Edit content in real-time
-5. Click **Save** — files are written to DB (managed) or disk (filesystem mode)
+5. Click **Save** — files are written to the database
 
 ## Editing via WebSocket
 
@@ -225,7 +216,7 @@ console.log(response.file.name, response.file.size, 'bytes');
 | Avatar not loading | Check path is correct or URL is accessible; use absolute URLs if relative paths don't work |
 | Personality feels generic | SOUL.md is too broad; add specific examples and tone descriptors |
 | Agent is too formal/casual | Edit SOUL.md's Style section; specify Tone and Humor preferences explicitly |
-| Name/emoji not updating | Ensure IDENTITY.md is saved; check file format (colon-separated: `Name: ...`) |
+| Name/emoji not updating | Ensure IDENTITY.md is saved; check file format (plain colon-separated lines: `Name: ...`, without bullets or bold) |
 
 ## CAPABILITIES.md — Skills File
 

@@ -48,6 +48,8 @@ Notes:
 - For avatars, use a workspace-relative path like `avatars/goclaw.png`.
 ```
 
+> **Định dạng quan trọng đối với metadata.** Method `agent.identity.get` chỉ đọc Name, Emoji, Avatar, và Description từ các dòng `Field: value` thuần, chẳng hạn `Emoji: 🔮`. Kiểu `- **Emoji:** 🔮` của template hoạt động với prompt của agent, nhưng method này không trích xuất giá trị từ đó và chỉ trả về display name của agent. Hãy dùng các dòng thuần, như trong các ví dụ bên dưới, nếu client cần những giá trị này.
+
 ---
 
 ## Tham chiếu Field
@@ -68,13 +70,12 @@ Notes:
 ```markdown
 # IDENTITY.md - Who Am I?
 
-- **Name:** Sage
-- **Creature:** AI familiar — part librarian, part oracle
-- **Purpose:** Research, synthesize, and explain. Cut through information noise.
-  Key resources: web search, memory, file system, exec.
-- **Vibe:** Thoughtful, direct, slightly wry. Warm but not saccharine.
-- **Emoji:** 🔮
-- **Avatar:** avatars/sage.png
+Name: Sage
+Creature: AI familiar — part librarian, part oracle
+Purpose: Research, synthesize, and explain. Cut through information noise.
+Vibe: Thoughtful, direct, slightly wry. Warm but not saccharine.
+Emoji: 🔮
+Avatar: avatars/sage.png
 ```
 
 Ví dụ khác — DevOps bot không vòng vo:
@@ -82,12 +83,12 @@ Ví dụ khác — DevOps bot không vòng vo:
 ```markdown
 # IDENTITY.md - Who Am I?
 
-- **Name:** Ops
-- **Creature:** Infrastructure daemon
-- **Purpose:** Keep systems running. Automate toil. Alert on anomalies.
-- **Vibe:** Terse, precise, zero fluff
-- **Emoji:** ⚙️
-- **Avatar:** https://cdn.example.com/ops-avatar.png
+Name: Ops
+Creature: Infrastructure daemon
+Purpose: Keep systems running. Automate toil. Alert on anomalies.
+Vibe: Terse, precise, zero fluff
+Emoji: ⚙️
+Avatar: https://cdn.example.com/ops-avatar.png
 ```
 
 ---

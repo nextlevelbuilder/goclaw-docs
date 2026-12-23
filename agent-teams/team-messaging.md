@@ -1,120 +1,88 @@
 # Team Messaging
 
-Team members communicate via a built-in mailbox system. Members can send direct messages and read unread messages. The lead agent does not have access to the `team_message` tool — it is removed from the lead's tool list by policy. Messages flow through the message bus with real-time delivery.
+Team members communicate through comments on tasks. The lead and the members use the `comment` action of the `team_tasks` tool, and GoClaw delivers a member's comments to the lead together with the task result. There is no separate mailbox or direct-message tool.
 
-## Mailbox Tool: `team_message`
+## Task Comments
 
-All team members access the mailbox via the `team_message` tool. Actions:
+| Param | Required | Description |
+|-------|----------|-------------|
+| `action` | Yes | `comment` |
+| `task_id` | For the lead | Task UUID. A member working on a dispatched task can leave it out — the current task is used |
+| `text` | Yes | Comment text, up to 10,000 characters |
+| `type` | No | `note` (default) or `blocker` |
 
-| Action | Params | Description |
-|--------|--------|-------------|
-| `send` | `to`, `text`, `media` (optional) | Send direct message to specific teammate |
-| `broadcast` | `text` | Send message to all teammates (except self); system/teammate channel only |
-| `read` | none | Get unread messages; auto-marks as read |
+## Post a Comment
 
-## Send a Direct Message
-
-**Member sends message to another member**:
+**Member comments on the current task**:
 
 ```json
 {
-  "action": "send",
-  "to": "analyst_agent",
-  "text": "Please review my findings from task 123. I need your input on the methodology."
+  "action": "comment",
+  "text": "Two of the five sources are paywalled, so I used the public summaries."
 }
 ```
 
 **What happens**:
-1. Message is persisted to database
-2. A "message" task is auto-created on the team task board (visible in Tasks tab)
-3. Recipient is notified in real-time via message bus (channel: `system`, sender: `teammate:{sender_key}`)
-4. Event broadcast to UI for real-time updates
+1. Comment is saved on the task
+2. A `team.task.commented` event is broadcast to the UI
+3. When the member's run ends, the 5 most recent comments are added to the result announced to the lead
 
 **Response**:
 ```
-Message sent to analyst_agent.
+Comment added to task #3 "Extract key points" (id: <uuid>). Your comment will be included in the task report sent to the leader. Continue working on the task.
 ```
 
-**Cross-team protection**: You can only message team members. Attempting to message someone outside your team fails with `"agent is not a member of your team"`.
+A member that is already running does not see new comments from the lead. To redirect the work, wait for the result and then create a follow-up task, or cancel the task and create a new one.
 
-## Broadcast to All Members
+**Cross-team protection**: You can only comment on tasks of your own team. Other task IDs fail with `"task does not belong to your team"`.
 
-Broadcast delivers a message to all team members simultaneously. This action is restricted to system/teammate channels (internal operations) — regular member agents cannot call `broadcast` directly.
+## Report a Blocker
+
+A comment with `type="blocker"` fails the task and tells the lead what is missing:
 
 ```json
 {
-  "action": "broadcast",
-  "text": "Important update: We've decided to focus on the top 5 findings. Please adjust your work accordingly."
+  "action": "comment",
+  "type": "blocker",
+  "text": "I need the raw dataset for step 2."
 }
 ```
 
-**What happens**:
-1. Message persisted as broadcast (to_agent_id = NULL)
-2. Message type: `broadcast`
-3. Each team member (except sender) receives the message
-4. Event broadcast to UI for all to see
+See [Blocker Escalation](./task-board.md#blocker-escalation) for the full flow.
 
-**Response**:
-```
-Broadcast sent to all teammates.
-```
+## Ask a Teammate for Help
 
-## Read Unread Messages
-
-**Check mailbox**:
+Members cannot message each other directly. If the team allows member requests, a member can create a `request` task for a teammate:
 
 ```json
 {
-  "action": "read"
+  "action": "create",
+  "task_type": "request",
+  "subject": "Review the methodology section",
+  "assignee": "analyst_agent"
 }
 ```
 
-**Response**:
+Member requests are off by default. Turn them on in the team settings:
+
 ```json
 {
-  "messages": [
-    {
-      "id": "550e8400-e29b-41d4-a716-446655440000",
-      "team_id": "...",
-      "from_agent_id": "...",
-      "from_agent_key": "researcher_agent",
-      "to_agent_key": "analyst_agent",
-      "message_type": "chat",
-      "content": "Please review my findings...",
-      "read": false,
-      "created_at": "2025-03-08T10:30:00Z"
-    }
-  ],
-  "count": 1
+  "member_requests": {
+    "enabled": true,
+    "auto_dispatch": true
+  }
 }
 ```
 
-**Auto-marking**: Reading messages automatically marks them as read. Next `read` call will only show new unread messages.
+With `auto_dispatch: false` (default), the request is created as `pending` instead of being dispatched to the teammate right away.
 
-**Pagination**: Returns up to 50 unread messages per call. If more exist, the response includes `"has_more": true` and a note to call `read` again after processing.
+## Read Comments
 
-## Message Routing
-
-Messages flow through the system with special routing:
-
-```mermaid
-flowchart TD
-    SEND["team_message send/broadcast"] --> PERSIST["Persist to DB"]
-    PERSIST --> BUS["Message Bus<br/>Channel: 'system'<br/>SenderID: 'teammate:{sender_key}'"]
-    BUS --> TARGET["Route to target agent session"]
-    TARGET --> DISPLAY["Display in conversation"]
-```
-
-**Message format on delivery**:
-```
-[Team message from researcher_agent]: Please review my findings...
-```
-
-The `teammate:` prefix in the sender ID tells the consumer to route the message to the correct team member's session, not the general user session.
+`team_tasks(action="get", task_id="<uuid>")` returns the task with its comments, events, and attachments.
 
 ## Domain Event Bus
 
-In addition to mailbox messages, GoClaw uses a typed **Domain Event Bus** (`eventbus.DomainEventBus`) for internal event propagation across the v3 pipeline. This is separate from the channel message bus used for routing.
+In addition to task events, GoClaw uses a typed **Domain Event Bus** (`eventbus.DomainEventBus`) for internal event propagation across the v3 pipeline. This is separate from the channel message bus used for routing.
 
 The domain event bus is defined in `internal/eventbus/domain_event_bus.go`:
 
@@ -137,7 +105,7 @@ type DomainEventBus interface {
 
 | Event Type | Trigger |
 |-----------|---------|
-| `session.completed` | Session ends or context is compacted |
+| `session.completed` | An agent run finishes |
 | `episodic.created` | Episodic memory summary stored |
 | `entity.upserted` | Knowledge graph entity updated |
 | `run.completed` | Agent pipeline run finishes |
@@ -153,22 +121,24 @@ These events power the v3 enrichment pipeline (episodic memory, knowledge graph,
 
 For UI real-time updates, team activity emits WebSocket events via `msgBus.Broadcast`. These are separate from the domain event bus and target connected dashboard clients.
 
-When messages are sent, real-time events are broadcast to UI:
+When a comment is posted, a `team.task.commented` event is broadcast to the UI:
 
 ```json
 {
-  "event": "team.message.sent",
+  "event": "team.task.commented",
   "payload": {
     "team_id": "550e8400-e29b-41d4-a716-446655440000",
-    "from_agent_key": "researcher_agent",
-    "from_display_name": "Research Expert",
-    "to_agent_key": "analyst_agent",
-    "to_display_name": "Data Analyst",
-    "message_type": "chat",
-    "preview": "Please review my findings...",
+    "task_id": "123e4567-e89b-12d3-a456-426614174000",
+    "task_number": 3,
+    "subject": "Extract key points",
+    "status": "",
     "user_id": "...",
     "channel": "telegram",
-    "chat_id": "..."
+    "chat_id": "...",
+    "timestamp": "2026-03-16T12:34:56Z",
+    "comment_text": "Two of the five sources are paywalled...",
+    "actor_type": "agent",
+    "actor_id": "researcher_agent"
   }
 }
 ```
@@ -185,13 +155,13 @@ This returns a paginated audit log of all task state changes for the team, usefu
 
 ## Use Cases
 
-**Member → Member**: "Task 123 is ready for your review. The data shows..."
+**Member note** (`comment`): "The data covers 2024 only. I left 2023 out."
 
-**Member → Member**: "I'm blocked on step 2 — do you have the raw dataset I need?"
+**Member blocker** (`comment`, `type="blocker"`): "I'm blocked on step 2 — I need the raw dataset."
 
-**Broadcast** (system-level only): "Changing priorities. Focus on tasks 1, 2, 5 instead of 3, 4."
+**Member request** (`create`, `task_type="request"`): "Review the methodology section."
 
-> **Note**: Leads coordinate via `team_tasks`, not `team_message`. Use `team_tasks(action="progress")` to report status updates instead of direct messages.
+> **Note**: Use `team_tasks(action="progress")` to report status updates instead of comments.
 
 ## Auto-Fail on Loop Kill
 
@@ -238,18 +208,17 @@ Configure notifications in team settings:
 
 ## Best Practices
 
-1. **Be concise**: Keep messages focused and actionable
-2. **Use broadcasts for team-wide info**: Don't send identical messages to multiple members
-3. **Direct message for discussion**: Back-and-forth coordination use direct messages
-4. **Reference tasks**: Mention task IDs for context ("Task 123 is blocked by...")
-5. **Check regularly**: Members should check their mailbox if waiting for updates
+1. **Be concise**: Keep comments focused and actionable
+2. **Put context in the task**: Members see the task description when they start, so include everything they need there
+3. **Use blockers only when stuck**: A `blocker` comment ends the member's run and fails the task
+4. **Reference tasks**: Mention task numbers for context ("Task #3 has the source list")
+5. **Put feedback in a task**: To change a `failed` or `stale` task, `update` its description and then `retry` it. For a completed task, create a follow-up task
 
 ## Message Persistence
 
-All messages are persisted to the database:
-- Direct messages link sender → specific recipient
-- Broadcasts link sender → NULL (means all members)
-- Timestamps and read status tracked
-- Full message history available for audit/review
+Comments are persisted to the database with the task:
+- Each comment records its author, type (`note` or `blocker`), and timestamp
+- Approvals and rejections made with `team_tasks` are recorded as comments too
+- Full comment history available for audit/review
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

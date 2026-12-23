@@ -1,6 +1,6 @@
 # Delegation & Handoff
 
-Delegation allows the lead to assign work to member agents via the task board. Handoff transfers conversation control between agents without interrupting the user's session.
+Delegation allows the lead to assign work to member agents via the task board. Agents joined by an agent link can also send work to each other directly with the `delegate` tool.
 
 ## Agent Delegation Flow
 
@@ -23,7 +23,29 @@ flowchart TD
     end
 ```
 
-> **Note**: The `spawn` tool is for **self-clone subagents only** — it does not accept an `agent` parameter. To delegate to a team member, always use `team_tasks(action="create", assignee=...)`.
+> **Note**: The `spawn` tool is for **self-clone subagents only** — it does not accept an `agent` parameter. To delegate to a team member, use `team_tasks(action="create", assignee=...)`.
+
+### The `delegate` Tool
+
+Agents connected by an agent link can delegate without the task board:
+
+```json
+{
+  "agent_key": "analyst_agent",
+  "task": "Summarize the Q1 revenue figures",
+  "mode": "sync",
+  "timeout": 300
+}
+```
+
+| Parameter | Required | Description |
+|-----------|----------|-------------|
+| `agent_key` | Yes | Key of the target agent; there must be an active link that allows this direction |
+| `task` | Yes | What the target agent should do |
+| `mode` | No | `async` (default): returns at once, and the result is announced back later. `sync`: waits and returns the result inline |
+| `timeout` | No | Seconds to wait in `sync` mode (default 300, max 600) |
+
+Links are created with the `agents.links.create` WebSocket method or in the dashboard. Creating a team does not create them.
 
 ## Creating a Delegation Task
 
@@ -49,7 +71,7 @@ The system validates and auto-dispatches:
 - Task dispatched to lead agent is blocked and auto-failed
 - Member requests (non-lead) can optionally require leader approval before dispatch
 
-> **V2 leads**: Team V2 leads cannot manually create tasks before a spawn has been issued in the current turn. This prevents premature task creation that would break the structured orchestration flow.
+> **Check first**: The lead must `search` or `list` existing tasks before its first `create` in a turn. Otherwise `create` returns an error asking it to check for similar tasks.
 
 ## Parallel Delegation
 
@@ -157,37 +179,9 @@ When a delegation finishes:
 
 ## Delegation Search
 
-When an agent has too many targets for static `AGENTS.md` (>15), use delegation search:
+There is no search tool for delegation targets. GoClaw lists every agent the current agent is linked to in a `## Delegation Targets` section of its system prompt, with the agent key, display name, and link description. Write a clear `description` on each link so the agent can pick the right target.
 
-```json
-{
-  "query": "data analysis and visualization",
-  "max_results": 5
-}
-```
-
-Call the `delegate_search` tool with the above parameters.
-
-**What it searches**:
-- Agent name and key (full-text search)
-- Agent description (full-text search)
-- Semantic similarity (if embedding provider available)
-
-**Result**:
-```json
-{
-  "agents": [
-    {
-      "agent_key": "analyst_agent",
-      "display_name": "Data Analyst",
-      "frontmatter": "Analyzes data and creates visualizations"
-    }
-  ],
-  "count": 1
-}
-```
-
-**Hybrid search**: Uses both keyword matching (FTS) and semantic embeddings for best results.
+For team members, the lead uses the member list in `TEAM.md` and the `## Team Members` section instead.
 
 ## Access Control: Agent Links
 
@@ -208,64 +202,10 @@ When limits hit, error message: `"Agent at capacity. Try a different agent or ha
 
 ## Handoff: Conversation Transfer
 
-Transfer conversation control to another agent without interrupting the user:
+Agents cannot transfer a conversation to another agent: there is no handoff tool. You have two alternatives:
 
-```json
-{
-  "action": "transfer",
-  "agent": "specialist_agent",
-  "reason": "You need specialist expertise for the next part of your request",
-  "transfer_context": true
-}
-```
-
-Call the `handoff` tool with the above parameters.
-
-### What Happens
-
-1. Routing override set: future messages from user go to target agent
-2. Conversation context (summary) passed to target agent
-3. Target agent receives handoff notification with context
-4. Event broadcast to UI
-5. User's next message routes to new agent
-6. Deliverable workspace files copied to the target agent's team workspace
-
-### Handoff Parameters
-
-- `action`: `transfer` (default) or `clear`
-- `agent`: Target agent key (required for `transfer`)
-- `reason`: Why the handoff (required for `transfer`)
-- `transfer_context`: Pass conversation summary (default true)
-
-### Clear a Handoff
-
-```json
-{
-  "action": "clear"
-}
-```
-
-Messages will route to default agent for this chat.
-
-### Handoff Messaging
-
-Handoff notification sent to the target agent:
-```
-[Handoff from researcher_agent]
-Reason: You need specialist expertise for the next part of your request
-
-Conversation context:
-[summary of recent conversation]
-
-Please greet the user and continue the conversation.
-```
-
-### Use Cases
-
-- User's question becomes specialized → handoff to expert
-- Agent reaches capacity → handoff to another instance
-- Complex problem needs multiple specialties → handoff after partial solution
-- Shift from research to implementation → handoff to engineer
+- **Consult another agent**: the current agent uses `delegate` (or `team_tasks` in a team) and replies to the user with the result. The conversation stays with the current agent.
+- **Route the chat to another agent**: add an entry to `bindings` in the gateway config, so that new messages from that chat go to the agent you choose. See [Agent Routing](/agents-explained#agent-routing).
 
 ## Evaluate Loop (Generator-Evaluator)
 
@@ -285,15 +225,15 @@ For iterative work, use the evaluate pattern with task creation:
 
 ## Progress Notifications
 
-For async delegations, the lead receives periodic grouped updates (if progress notifications are enabled for the team):
+Teams can post task updates to the chat where the task was created. Messages are sent when something happens to a task (dispatched, progress reported, completed, failed), not on a timer:
 
 ```
-🏗 Your team is working on it...
-- Data Analyst (analyst_agent): 2m15s
-- Report Writer (writer_agent): 45s
+📋 Task #3 "Analyze Q1 report" → dispatched to analyst_agent
+⏳ Task #3 "Analyze Q1 report": 50% — comparing competitors
+✅ Task #3 "Analyze Q1 report" completed
 ```
 
-**Interval**: 30 seconds. Enabled/disabled via team settings (`progress_notifications`).
+The `notifications` object in the team settings controls which events are sent. Progress and failure messages are off by default. See [Team Notification Settings](./team-messaging.md#team-notification-settings).
 
 ## Best Practices
 
@@ -301,8 +241,7 @@ For async delegations, the lead receives periodic grouped updates (if progress n
 2. **Don't use `spawn` for delegation**: `spawn` is self-clone only, not for team members
 3. **Create multiple tasks in one turn**: they dispatch in parallel after the turn ends
 4. **Use `blocked_by`**: coordinate task ordering with dependencies
-5. **Use `spawn(action=wait)`**: when lead needs all results before continuing
-6. **Handle handoffs gracefully**: Notify user of transfer; pass context
-7. **Set iteration limits in instructions**: Prevent infinite evaluate loops
+5. **Use `spawn(action=wait)`**: when lead needs all subagent results before continuing
+6. **Set iteration limits in instructions**: Prevent infinite evaluate loops
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

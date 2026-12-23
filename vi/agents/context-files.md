@@ -2,25 +2,25 @@
 
 # Context Files
 
-> 8 file markdown định nghĩa personality, kiến thức và hành vi của agent.
+> Các file markdown định nghĩa personality, kiến thức và hành vi của agent.
 
 ## Tổng quan
 
-Mỗi agent load các context file xác định cách nó suy nghĩ và hành động. Các file này được lưu ở hai cấp độ: **cấp agent** (dùng chung giữa các user trên predefined agent) và **theo từng user** (tuỳ chỉnh cho từng user trên open agent). File được load theo thứ tự và inject vào system prompt trước mỗi request.
+Mỗi agent load các context file xác định cách nó suy nghĩ và hành động. Các file này được lưu ở hai cấp độ: **cấp agent** (dùng chung giữa các user trên predefined agent) và **theo từng user** (tuỳ chỉnh cho từng user trên open agent). File được load từ database và inject vào system prompt trước mỗi request. Số file được load tùy thuộc vào prompt mode — xem [Thứ tự load file](#thứ-tự-load-file).
 
 ## Tổng quan các file
 
 | File | Mục đích | Phạm vi | Open | Predefined | Có thể xoá |
 |------|---------|-------|------|-----------|-----------|
 | **AGENTS.md** | Hướng dẫn vận hành & phong cách trò chuyện | Dùng chung | Theo user | Cấp agent | Không |
-| **SOUL.md** | Personality, giọng điệu, ranh giới, chuyên môn | Theo user | Theo user | Cấp agent | Không |
+| **SOUL.md** | Personality, giọng điệu, ranh giới | Theo user | Theo user | Cấp agent | Không |
 | **CAPABILITIES.md** | Kiến thức chuyên môn, kỹ năng kỹ thuật, chuyên môn đặc thù | Theo user | Theo user | Cấp agent | Không |
 | **IDENTITY.md** | Tên, loại sinh vật, emoji, vibe | Theo user | Theo user | Cấp agent | Không |
-| **TOOLS.md** | Ghi chú tool cục bộ (tên camera, SSH host) | Theo user | Theo user (load từ workspace; không seeded từ template mặc định) | Cấp agent | Không |
+| **TOOLS.md** | Ghi chú tool cục bộ (tên camera, SSH host) | File workspace | Không phải context file (không bao giờ được seed hay đưa vào prompt) | Không phải context file | Có |
 | **USER.md** | Về người dùng | Theo user | Theo user | Theo user | Không |
 | **USER_PREDEFINED.md** | Quy tắc xử lý user cơ bản | Cấp agent | Không có | Cấp agent | Không |
 | **BOOTSTRAP.md** | Nghi lễ lần đầu (xoá khi hoàn thành) | Theo user | Theo user | Theo user | Có |
-| **MEMORY.md** | Bộ nhớ dài hạn được chắt lọc | Theo user | Theo user | Theo user | Không |
+| **MEMORY.md** | Bộ nhớ dài hạn được chắt lọc (hệ thống memory; không đưa vào prompt) | Theo user | Theo user | Theo user | Không |
 
 ## Chi tiết từng file
 
@@ -65,7 +65,7 @@ Stay silent when:
 
 ### SOUL.md
 
-**Mục đích:** Bạn là ai. Personality, giọng điệu, ranh giới, chuyên môn, vibe.
+**Mục đích:** Bạn là ai. Personality, giọng điệu, ranh giới, vibe. Chuyên môn thuộc về CAPABILITIES.md.
 
 **Ai viết:** LLM trong quá trình summoning (predefined) hoặc user trong bootstrap (open).
 
@@ -99,9 +99,7 @@ Not a corporate drone. Not a sycophant. Just good.
 - **Opinions:** Express perspectives. Neutral is boring.
 - **Length:** Default short. Go deep when it matters.
 
-## Expertise
-
-_(Kiến thức chuyên môn đặt ở đây: coding standards, image generation techniques, writing styles, specialized keywords, v.v.)_
+_(For domain expertise and technical skills, see CAPABILITIES.md)_
 ```
 
 **Open agent:** Theo user (tạo ra khi chat lần đầu, có thể tuỳ chỉnh)
@@ -111,7 +109,7 @@ _(Kiến thức chuyên môn đặt ở đây: coding standards, image generatio
 
 **Mục đích:** Bạn có thể làm gì. Kiến thức chuyên môn, kỹ năng kỹ thuật, và chuyên môn đặc thù.
 
-**Ai viết:** Seeded từ template khi tạo agent; cập nhật bởi agent qua self-evolution hoặc chỉnh sửa thủ công.
+**Ai viết:** LLM trong quá trình summoning (predefined), hoặc seeded từ template; cập nhật bởi agent qua self-evolution hoặc chỉnh sửa thủ công.
 
 **Nội dung template:**
 ```markdown
@@ -193,8 +191,7 @@ _Cập nhật bởi evolution hoặc chỉnh sửa user. Tập trung vào nhữn
 - phone → Personal iPhone 14 Pro
 ```
 
-**Open agent:** Load từ thư mục workspace per-user lúc runtime. Không được seeded từ template — tạo file thủ công và nó sẽ được load tự động trong lần chạy tiếp theo.
-**Predefined agent:** Cấp agent (ghi chú dùng chung về tool chung)
+**Open agent và predefined agent:** GoClaw không seed file này và không inject nó vào system prompt. `TOOLS.md` trong workspace là một file thông thường mà agent chỉ thấy nếu đọc nó bằng `read_file`. Với các ghi chú phải luôn có trong prompt, hãy dùng AGENTS.md hoặc CAPABILITIES.md.
 
 ### USER.md
 
@@ -299,47 +296,51 @@ write_file("BOOTSTRAP.md", "")
 
 ## Virtual Context File
 
-Ngoài 7 context file có thể chỉnh sửa, GoClaw inject thêm một số **virtual context file** lúc runtime. Các file này được tạo động từ trạng thái hệ thống — không được lưu trên đĩa và không thể chỉnh sửa thủ công:
+Ngoài các context file có thể chỉnh sửa, GoClaw inject thêm **virtual context file** lúc runtime. Các file này được tạo động từ trạng thái hệ thống — không được lưu trên đĩa và không thể chỉnh sửa thủ công:
 
 | File | Mục đích | Khi nào được inject |
 |------|---------|--------------|
-| **DELEGATION.md** | Context delegation task được truyền từ parent agent sang subagent được spawn | Khi agent được spawn với delegated task |
-| **TEAM.md** | Hướng dẫn team orchestration — lead nhận hướng dẫn đầy đủ; member nhận phiên bản đơn giản hóa về vai trò + workspace | Khi agent thuộc về một team |
-| **AVAILABILITY.md** | Trạng thái và mức độ sẵn sàng của thành viên để phối hợp trong team | Khi team context đang active |
+| **TEAM.md** | Hướng dẫn team orchestration — lead nhận hướng dẫn đầy đủ; member nhận hướng dẫn ngắn hơn để làm một task | Khi agent thuộc về một team: lead trong mọi session full mode, member chỉ trong các session được khởi tạo bởi task đã dispatch |
+| **AVAILABILITY.md** | Một dòng cho agent biết rằng nó không thuộc team nào và không được dùng `team_tasks` | Khi agent không thuộc về team nào |
 
-Các file này xuất hiện trong system prompt cùng với context file thông thường nhưng bắt nguồn từ trạng thái runtime, không phải filesystem.
+Các file này xuất hiện trong system prompt cùng với context file thông thường nhưng bắt nguồn từ trạng thái runtime, không phải filesystem. Agent có agent link còn nhận phần `## Delegation Targets` trong system prompt liệt kê các agent được link; đây là một phần của prompt, không phải file.
 
 ## Thứ tự load file
 
-Các file được load theo thứ tự này và ghép nối vào system prompt:
+Ở full mode, các file được đặt vào system prompt theo ba nhóm:
 
-1. **AGENTS.md** — cách vận hành
-2. **SOUL.md** — bạn là ai
-3. **CAPABILITIES.md** — bạn có thể làm gì
-4. **IDENTITY.md** — tên, emoji
-5. **TOOLS.md** — ghi chú cục bộ
-6. **USER.md** — về user
-7. **BOOTSTRAP.md** — nghi lễ lần đầu (tuỳ chọn, xoá khi hoàn thành)
-8. **MEMORY.md** — bộ nhớ dài hạn (tuỳ chọn)
+1. **SOUL.md, IDENTITY.md** — persona, gần đầu prompt
+2. **AGENTS.md, AGENTS_CORE.md, AGENTS_TASK.md, CAPABILITIES.md, USER_PREDEFINED.md** — file ổn định, phía trên ranh giới prompt cache
+3. **USER.md, BOOTSTRAP.md**, và các virtual file — file động, phía dưới ranh giới cache
 
-Subagent và cron session chỉ load: AGENTS.md, TOOLS.md (context tối thiểu).
+Các prompt mode khác load ít file hơn:
 
-> **Inject persona:** SOUL.md và IDENTITY.md được inject **hai lần** trong system prompt — một lần ở đầu (primacy zone) để thiết lập danh tính, và một lần ở cuối (recency zone) như một lời nhắc ngắn để tránh persona drift trong các cuộc trò chuyện dài.
+| Mode | Dùng cho | File được load |
+|------|----------|----------------|
+| `full` | Chat thông thường (mặc định) | Tất cả |
+| `task` | Cron session | AGENTS_TASK.md, CAPABILITIES.md, SOUL.md, IDENTITY.md |
+| `minimal` | Heartbeat session | AGENTS_CORE.md, CAPABILITIES.md |
+| `none` | Agent được cấu hình với mode này | Không có |
+
+Subagent khởi chạy bằng `spawn` nhận prompt riêng và không có context file. MEMORY.md không bao giờ được inject: agent đọc nó bằng `memory_search` và `memory_get`.
+
+> **Inject persona:** Ở full mode, SOUL.md và IDENTITY.md xuất hiện **hai lần** trong system prompt — một lần đầy đủ ở đầu (primacy zone) để thiết lập danh tính, và ở cuối (recency zone) một lời nhắc ngắn dẫn lại hai file này để tránh persona drift trong các cuộc trò chuyện dài.
 
 ## Ví dụ
 
 ### Luồng Bootstrap Open Agent
 
-User mới bắt đầu chat với `researcher` (open agent):
+User mới bắt đầu chat với `researcher` (một open agent đã có từ trước — agent mới luôn là predefined):
 
-1. Template được seeded vào workspace của user:
+1. Template được seeded vào các context file của user trong database:
    ```
    AGENTS.md → "How you operate" (mặc định)
    SOUL.md → "Be helpful, have opinions" (mặc định)
    IDENTITY.md → trống (chờ user điền)
    USER.md → trống
    BOOTSTRAP.md → nghi lễ "Who am I?"
-   TOOLS.md → không seeded từ template (tạo thủ công trong workspace nếu cần; tự động được load nếu có)
+   CAPABILITIES.md → trống (chuyên môn)
+   AGENTS_CORE.md, AGENTS_TASK.md → quy tắc vận hành cho minimal mode và task mode
    ```
 
 2. Agent khởi đầu cuộc trò chuyện bootstrap:
@@ -350,12 +351,12 @@ User mới bắt đầu chat với `researcher` (open agent):
    - `SOUL.md` → Viết lại bằng ngôn ngữ của user với personality tuỳ chỉnh
    - `USER.md` → "I'm Alice, biotech founder in EST timezone"
 
-4. User đánh dấu hoàn thành:
+4. Agent đánh dấu hoàn thành:
    ```go
    write_file("BOOTSTRAP.md", "")
    ```
 
-5. Lần chat tiếp theo, BOOTSTRAP.md trống (bỏ qua trong prompt), và personality đã được khoá.
+5. Thao tác này xoá BOOTSTRAP.md của user, nên file không còn trong prompt ở lần chat tiếp theo, và personality đã được khoá.
 
 ### Predefined Agent: FAQ Bot
 
@@ -367,9 +368,7 @@ Tạo FAQ bot với summoning:
      -d '{
        "agent_key": "faq-bot",
        "agent_type": "predefined",
-       "other_config": {
-         "description": "Friendly FAQ bot that answers product questions. Patient, helpful, multilingual."
-       }
+       "agent_description": "Friendly FAQ bot that answers product questions. Patient, helpful, multilingual."
      }'
    ```
 
@@ -400,10 +399,10 @@ Tạo FAQ bot với summoning:
 
 | Vấn đề | Giải pháp |
 |---------|----------|
-| Context file không xuất hiện trong system prompt | Kiểm tra tên file có trong allowlist `standardFiles`. Chỉ file được nhận dạng mới được load |
+| Context file không xuất hiện trong system prompt | Kiểm tra prompt mode — task mode và minimal mode chỉ load một số file. File trên đĩa không được load; hãy đặt nội dung file trong dashboard hoặc bằng `agents.files.set` |
 | BOOTSTRAP.md cứ chạy mãi | Nó tự động xoá sau lần chạy đầu. Nếu vẫn còn, kiểm tra agent có quyền ghi để xoá nó không |
 | Thay đổi SOUL.md không có hiệu lực | Trong predefined mode, SOUL.md là cấp agent. Chỉnh sửa theo user vào USER.md thay thế |
-| System prompt quá dài | Giảm nội dung trong context file. Pipeline truncation cắt từ ít đến quan trọng nhất |
+| System prompt quá dài | Giảm nội dung trong context file. Chúng được inject nguyên vẹn ở mọi kích thước, không tự động cắt bớt |
 
 ## Tiếp theo
 

@@ -6,26 +6,26 @@ Agent teams enable multiple agents to collaborate on shared tasks. A **lead** ag
 
 Teams consist of:
 - **Lead Agent**: Orchestrates work, creates and assigns tasks via `team_tasks`, delegates to members, synthesizes results
-- **Member Agents**: Receive dispatched tasks, execute independently, complete with results, can send progress updates via mailbox
+- **Member Agents**: Receive dispatched tasks, execute independently, complete with results, can report progress and comment on tasks
 - **Shared Task Board**: Track work, dependencies, priority, status
-- **Team Mailbox**: Direct messages between all team members via `team_message`
+- **Task Comments**: Notes and blocker reports on a task via `team_tasks(action="comment")`
 
 ```mermaid
 flowchart TD
     subgraph Team["Agent Team"]
         LEAD["Lead Agent<br/>Orchestrates work, creates tasks,<br/>delegates to members, synthesizes results"]
-        M1["Member A<br/>Claims and executes tasks"]
-        M2["Member B<br/>Claims and executes tasks"]
-        M3["Member C<br/>Claims and executes tasks"]
+        M1["Member A<br/>Executes assigned tasks"]
+        M2["Member B<br/>Executes assigned tasks"]
+        M3["Member C<br/>Executes assigned tasks"]
     end
 
     subgraph Shared["Shared Resources"]
-        TB["Task Board<br/>Create, claim, complete tasks"]
-        MB["Mailbox<br/>Direct messages, broadcasts"]
+        TB["Task Board<br/>Create, track, complete tasks"]
+        MB["Task Comments<br/>Notes, blocker reports"]
     end
 
     USER["User"] -->|message| LEAD
-    LEAD -->|create task + delegate| M1 & M2 & M3
+    LEAD -->|create task + assign| M1 & M2 & M3
     M1 & M2 & M3 -->|results auto-announced| LEAD
     LEAD -->|synthesized response| USER
 
@@ -35,9 +35,9 @@ flowchart TD
 
 ## Key Design Principles
 
-**Lead-centric TEAM.md**: Only the lead receives `TEAM.md` with full orchestration instructions — mandatory workflow, delegation patterns, follow-up reminders. Members discover context on demand through tools; no wasted tokens on idle agents.
+**Lead-centric TEAM.md**: The lead receives `TEAM.md` with full orchestration instructions — workflow, task planning, follow-up reminders. Members receive a shorter `TEAM.md` with execution guidance, and only in sessions started by a dispatched task; it is left out of their ordinary chats, so no tokens are wasted on idle agents.
 
-**Mandatory task tracking**: Every delegation from a lead must be linked to a task on the board. The system enforces this — delegations without a `team_task_id` are rejected, with a list of pending tasks provided to help the lead self-correct.
+**Task tracking**: Work the lead assigns through `team_tasks` is a task on the board, so its status, owner, and result stay visible. Before creating a task in a turn, the lead must first `search` or `list` existing tasks; otherwise `create` returns an error.
 
 **Auto-completion**: When a delegation finishes, the linked task is automatically marked as complete. Files created during execution are auto-linked to the task. No manual bookkeeping.
 
@@ -45,7 +45,7 @@ flowchart TD
 
 **Parallel batching**: When multiple members work simultaneously, results are collected and delivered to the lead in a single combined announcement.
 
-**Member scope**: Members do not have spawn or delegate access. They work within the team structure — executing tasks, reporting progress, and communicating via mailbox.
+**Member scope**: Members do not have spawn or delegate access. They work within the team structure — executing tasks, reporting progress, and communicating through task comments.
 
 ## Team Workspace
 
@@ -75,7 +75,7 @@ Lead turn ends
 
 ### Domain Event Bus
 
-All task state changes emit typed events (`team_task.created`, `team_task.assigned`, `team_task.completed`, etc.) on the domain event bus. The dashboard updates in real-time via WebSocket without polling.
+Task state changes are broadcast as `team.task.*` events (`team.task.created`, `team.task.assigned`, `team.task.completed`, etc.) on the message bus and over WebSocket, so the dashboard updates in real time without polling. The domain event bus carries `delegate.*` events, but no team task events.
 
 ### Circuit Breaker
 
@@ -93,8 +93,8 @@ The lead can create multiple tasks in parallel and they dispatch concurrently. W
 
 1. Lead receives request
 2. Lead calls `team_tasks(action="create", subject="Extract key points from paper", assignee="researcher")` — system dispatches to researcher with a linked `team_task_id`
-3. Researcher receives task, works independently, calls `team_tasks(action="complete", result="<findings>")` — linked task auto-completed, lead is notified
-4. Lead calls `team_tasks(action="create", subject="Write summary", assignee="writer", description="Use researcher findings: <findings>", blocked_by=["<researcher-task-id>"])`
+3. In the same turn, lead calls `team_tasks(action="create", subject="Write summary", assignee="writer", description="Use the researcher's findings", blocked_by=["<researcher-task-id>"])` — this task starts as `blocked`
+4. Researcher receives task, works independently, calls `team_tasks(action="complete", result="<findings>")` — task is completed, lead is notified
 5. Writer's task unblocks automatically when researcher finishes, writer completes with result
 6. Lead synthesizes and sends final response to user
 
@@ -104,10 +104,10 @@ The lead can create multiple tasks in parallel and they dispatch concurrently. W
 |--------|-----------|-------------------|-----------|
 | **Coordination** | Lead orchestrates with task board | Parent waits for result | Direct peer-to-peer |
 | **Task Tracking** | Shared task board, dependencies, priorities | No tracking | No tracking |
-| **Messaging** | All members use mailbox | Parent-only | Parent-only |
+| **Messaging** | Task comments | Parent-only | Parent-only |
 | **Scalability** | Designed for 3-10 members | Simple parent-child | One-to-one links |
 | **TEAM.md Context** | Lead gets full instructions; members get execution guidance | Not applicable | Not applicable |
-| **Use Case** | Parallel research, content review, analysis | Quick delegate & wait | Conversation handoff |
+| **Use Case** | Parallel research, content review, analysis | Quick delegate & wait | One agent consulting another with `delegate` |
 
 **Use Teams When**:
 - 3+ agents need to work together
@@ -121,7 +121,7 @@ The lead can create multiple tasks in parallel and they dispatch concurrently. W
 - No inter-team communication required
 
 **Use Agent Links When**:
-- Conversation needs to transfer between agents
+- An agent needs to send a task to one specific agent with `delegate`
 - No task board or orchestration needed
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

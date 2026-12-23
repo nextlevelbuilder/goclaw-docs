@@ -27,73 +27,70 @@ graph LR
     AC -->|Yes| TO[ToolStage<br/>execute tools]
     TO --> OB[ObserveStage<br/>process results]
     OB --> TH
-    AC -->|No| CP[CheckpointStage<br/>exit check]
+    AC -->|No| CP[CheckpointStage<br/>periodic save]
     CP --> FI[FinalizeStage<br/>sanitize + flush]
 ```
 
-The loop repeats up to 20 iterations per turn. GoClaw detects tool loop patterns: a **warning** is raised after 3 identical consecutive calls, and the loop is **force-stopped** after 5 identical no-progress calls. `exec`/`bash` tools and MCP bridge tools (`mcp_*` prefix) are treated as **neutral** — they neither reset nor increment the read-only streak.
+The loop repeats up to 30 iterations per turn by default. GoClaw detects tool loop patterns: a **warning** is raised after 3 identical consecutive calls, and the loop is **force-stopped** after 5 identical no-progress calls. `exec`/`bash` tools and MCP bridge tools (`mcp_*` prefix) are treated as **neutral** — they neither reset nor increment the read-only streak.
 
 ## Agent Types
 
-GoClaw has two agent types with different sharing models:
+GoClaw has two agent types with different sharing models. New agents are always created as **predefined**. Open agents are deprecated: create requests that ask for `open` are converted to `predefined`, so only existing and imported agents can be open.
 
 ### Open Agents
 
 Each user gets their own complete copy of all context files. Every user can fully customize the agent's personality, instructions, and behavior — the agent adapts independently per user. Files persist across sessions.
 
-- All 7 context files are per-user (including MEMORY.md)
+- All context files are per-user, and so is MEMORY.md
 - Users can read and edit any file (SOUL.md, IDENTITY.md, AGENTS.md, USER.md, etc.)
-- New users start from agent-level templates, then diverge as they customize
-- Best for: personal assistants, individual workflows, rapid prototyping and testing (each user can tweak personality without affecting others)
+- New users start from built-in templates, then diverge as they customize
+- Best for: personal assistants, individual workflows (each user can tweak personality without affecting others)
 
 ### Predefined Agents
 
 The agent has a fixed, shared personality that no user can change through chat. Each user only gets personal profile files. Think of it as a company chatbot — same brand voice for everyone, but it knows who you are.
 
-- 4 context files shared across all users (SOUL, IDENTITY, AGENTS, TOOLS) — read-only from chat
-- 3 files per-user (USER.md, USER_PREDEFINED.md, BOOTSTRAP.md)
+- Context files shared across all users (AGENTS, SOUL, IDENTITY, CAPABILITIES, USER_PREDEFINED, plus AGENTS_CORE and AGENTS_TASK) — read-only from chat, except SOUL and CAPABILITIES when `self_evolve` is on
+- 2 files per-user (USER.md, BOOTSTRAP.md)
 - Shared files can only be edited from the management dashboard (not through conversations)
 - Best for: team bots, branded assistants, customer support where consistent personality matters
 
 | Aspect | Open | Predefined |
 |--------|------|-----------|
-| Agent-level files | Templates (copied to each user) | 4 shared (SOUL, IDENTITY, AGENTS, TOOLS) |
-| Per-user files | All 7 | 3 (USER.md, USER_PREDEFINED.md, BOOTSTRAP.md) |
+| Agent-level files | None (each user is seeded from built-in templates) | 7 shared (AGENTS, AGENTS_CORE, AGENTS_TASK, SOUL, IDENTITY, CAPABILITIES, USER_PREDEFINED) |
+| Per-user files | All 8 | 2 (USER.md, BOOTSTRAP.md) |
 | User can edit via chat | All files | USER.md only |
 | Personality | Diverges per user | Fixed, same for everyone |
 | Use case | Personal assistant | Team/company bot |
 
 ## Context Files
 
-Every agent has up to 7 context files that shape its behavior:
+These are the main context files that shape an agent's behavior:
 
 | File | Purpose | Example Content |
 |------|---------|----------------|
 | `AGENTS.md` | Operating instructions, memory rules, safety guidelines | "Always save important facts to memory..." |
 | `SOUL.md` | Personality and tone | "You are a friendly coding mentor..." |
 | `IDENTITY.md` | Name, avatar, greeting | "Name: CodeBot, Emoji: 🤖" |
-| `TOOLS.md` | Tool usage guidance *(loaded from filesystem only — not DB-routed, excluded from context file interceptor)* | "Use web_search for current events..." |
+| `CAPABILITIES.md` | Domain expertise and technical skills | "Expertise: Go, PostgreSQL, Kubernetes..." |
 | `USER.md` | User profile, timezone, preferences | "Timezone: Asia/Saigon, Language: Vietnamese" |
-| `USER_PREDEFINED.md` | Predefined agent user profile *(predefined agents only, replaces USER.md at agent level)* | "Team member info, shared preferences..." |
+| `USER_PREDEFINED.md` | Baseline user-handling rules *(predefined agents only, shared by all users)* | "Default language: Vietnamese..." |
 | `BOOTSTRAP.md` | First-run ritual (auto-deleted after completion) | "Introduce yourself and learn about the user..." |
 
-Plus `MEMORY.md` — persistent notes auto-updated by the agent (routed to the memory system).
+Plus `MEMORY.md` — persistent notes auto-updated by the agent (routed to the memory system, not injected into the prompt). A `TOOLS.md` file is not a context file: GoClaw does not load it into the prompt.
 
 Context files are Markdown. Edit them via the web dashboard, API, or let the agent modify them during conversations.
 
 ### Truncation
 
-Large context files are automatically truncated to fit the LLM's context window:
-- Per-file limit: 20,000 characters
-- Total budget: 24,000 characters
-- Truncation keeps 70% from the start and 20% from the end
+Context files are not truncated. They are injected whole at any size on every run, so keep them short to save tokens and leave room for the conversation.
 
 ## Agent Lifecycle
 
 ```mermaid
 graph LR
     C[Create] --> CF[Configure<br/>Context + Tools]
-    CF --> S[Summon<br/>First message]
+    CF --> S[Summon<br/>Generate personality]
     S --> CH[Chat<br/>Conversations]
     CH --> E[Edit<br/>Refine over time]
     E --> CH
@@ -101,8 +98,8 @@ graph LR
 
 1. **Create** — Define agent name, provider, model via dashboard or API
 2. **Configure** — Write context files, set tool permissions
-3. **Summon** — Send the first message; bootstrap files are seeded automatically
-4. **Chat** — Ongoing conversations with memory and tool use
+3. **Summon** — If the agent has a description, an LLM generates its personality files in the background right after creation
+4. **Chat** — Ongoing conversations with memory and tool use. Each user's first chat seeds their own USER.md and BOOTSTRAP.md and starts a short onboarding
 5. **Edit** — Refine context files, adjust settings as needed
 
 ## Agent Access Control
@@ -114,7 +111,7 @@ When a user tries to access an agent, GoClaw checks in order:
 3. Is the user the owner? → Allow with owner role
 4. Does the user have a share record? → Allow with shared role
 
-Roles: `admin` (full control), `operator` (use + edit), `viewer` (read-only)
+The role on a share (`admin`, `operator`, `viewer`, or the default `user`) is a stored label. It does not change what the shared user can do. See [Sharing and Access](/sharing-and-access).
 
 ## Agent Routing
 
@@ -122,26 +119,32 @@ The `bindings` config maps channels to agents:
 
 ```jsonc
 {
-  "bindings": {
-    "telegram": {
-      "direct": {
-        "386246614": "code-helper"  // This user talks to code-helper
-      },
-      "group": {
-        "-100123456": "team-bot"    // This group uses team-bot
+  "bindings": [
+    {
+      "agentId": "code-helper",     // This user talks to code-helper
+      "match": {
+        "channel": "telegram",
+        "peer": { "kind": "direct", "id": "386246614" }
+      }
+    },
+    {
+      "agentId": "team-bot",        // This group uses team-bot
+      "match": {
+        "channel": "telegram",
+        "peer": { "kind": "group", "id": "-100123456" }
       }
     }
-  }
+  ]
 }
 ```
 
-Unbound conversations go to the default agent.
+Bindings are checked in order and the first match wins. Leave out `peer` to match every conversation on the channel, and put such entries last. Unbound conversations go to the default agent.
 
 ## Common Issues
 
 | Problem | Solution |
 |---------|----------|
-| Agent ignores instructions | Check SOUL.md and AGENTS.md content; ensure context files aren't truncated |
+| Agent ignores instructions | Check SOUL.md and AGENTS.md content; keep context files short and specific |
 | "Agent not found" error | Verify agent exists in dashboard; check `agents.list` in config |
 | Context files not updating | For predefined agents, shared files update for all users; per-user files need per-user edits |
 
@@ -153,21 +156,25 @@ An agent can be in one of four states:
 |--------|---------|
 | `active` | Agent is running and accepting conversations |
 | `inactive` | Agent is disabled; conversations are rejected |
-| `summoning` | Agent is being initialized for the first time |
-| `summon_failed` | Initialization failed; check provider config and model availability |
+| `summoning` | An LLM is generating the agent's personality files from its description |
+| `summon_failed` | Generation failed; check provider config and model availability |
 
 ## Self-Evolution
 
-Predefined agents with `self_evolve` enabled can update their own `SOUL.md` during conversations. This allows the agent's tone and style to evolve over time based on interactions. The update is applied at the agent level and affects all users. Other shared files (IDENTITY.md, AGENTS.md) remain protected and can only be edited from the dashboard.
+Predefined agents with `self_evolve` enabled can update their own `SOUL.md` and `CAPABILITIES.md` during conversations. This allows the agent's tone, style, and expertise to evolve over time based on interactions. The update is applied at the agent level and affects all users. Other shared files (IDENTITY.md, AGENTS.md) remain protected and can only be edited from the dashboard.
 
 In v3, evolution goes further: agents with `self_evolution_metrics` enabled track tool usage and retrieval patterns, and agents with `self_evolution_suggestions` enabled can auto-apply prompt/tool adaptations. See [Agent Evolution](/agent-evolution) for details.
 
 ## System Prompt Modes
 
-GoClaw builds the system prompt in two modes:
+GoClaw builds the system prompt in four modes:
 
-- **PromptFull** — used for main agent runs. Includes all 19+ sections: skills, MCP tools, memory recall, user identity, messaging, silent-reply rules, and full context files.
-- **PromptMinimal** — used for subagents (spawned via `spawn` tool) and cron jobs. Stripped-down context with only the essential sections (tooling, safety, workspace, bootstrap files). Reduces startup time and token usage for lightweight operations.
+- **`full`** — the default, used for main agent runs. Includes all sections: skills, MCP tools, memory recall, user identity, silent-reply rules, and full context files.
+- **`task`** — used for cron jobs, or set per agent. Keeps the persona, skills search, and a short memory hint, and loads a smaller set of context files.
+- **`minimal`** — used for heartbeat runs. Only the essential sections (tooling, safety, workspace) and two context files.
+- **`none`** — only when set per agent. Identity, tooling, slim safety, pinned skills, MCP tool search, workspace, and runtime info.
+
+Subagents started with the `spawn` tool do not use these modes. They get a short prompt of their own without context files. See [System Prompt Anatomy](/system-prompt-anatomy).
 
 For **group chat** sessions, the system prompt additionally injects group-chat context — participant and group information — so the agent knows it is one of several speakers and can address participants appropriately.
 
@@ -177,15 +184,15 @@ Agents can signal `NO_REPLY` in their final response to suppress sending a visib
 
 ## Mid-Loop Compaction
 
-During long-running tasks, GoClaw triggers context compaction **mid-loop** — not just after a run completes. When prompt tokens exceed 75% of the context window (configurable via `MaxHistoryShare`, default `0.75`), the agent summarizes the first ~70% of in-memory messages, keeping the last ~30%, then continues iterating. This prevents context overflow without aborting the current task.
+During long-running tasks, GoClaw triggers context compaction **mid-loop** — not just after a run completes. When the history no longer fits its budget (the context window minus the system prompt, tool schemas, max output tokens, and the optional `reserveTokensFloor`), the agent summarizes the first ~70% of in-memory messages, keeping the last ~30%, then continues iterating. This prevents context overflow without aborting the current task.
 
 ## Auto-Summarization and Memory Flush
 
 After each conversation run, GoClaw evaluates whether to compact session history:
 
-- **Trigger**: history exceeds 50 messages OR estimated tokens exceed 75% of context window
+- **Trigger**: estimated history tokens exceed 85% of the context window (`maxHistoryShare`, default `0.85`). The number of messages does not matter
 - **Memory flush first** (synchronous): agent writes important facts to `memory/YYYY-MM-DD.md` files before history is truncated
-- **Summarize** (background): LLM summarizes older messages; history is truncated to the last 4 messages; summary is saved for the next session
+- **Summarize** (background): LLM summarizes older messages; history is truncated to the last 4 messages (`keepLastMessages`); summary is saved for the next session
 
 In v3, the [3-Tier Memory](../core-concepts/memory-system.md) system adds async consolidation on top: episodic workers extract facts, semantic workers abstract them, and dreaming workers synthesize novel insights — all driven by the DomainEventBus.
 
@@ -222,7 +229,7 @@ Configurable `MaxRetries` (default `2`) with linear backoff handles transient LL
 
 ### SubagentDenyAlways
 
-Subagents cannot spawn nested subagents — the `team_tasks` tool is blocked in subagent context. All delegation must originate from a top-level agent.
+Some tools are always blocked in subagents, including `team_tasks`, `cron`, `memory_search`, and `memory_get`. Nested spawning is limited by depth instead: `spawn` is blocked once a subagent reaches `maxSpawnDepth` (default `1`, up to `5` under `agents.defaults.subagents`), so by default a subagent cannot spawn its own subagents.
 
 ### Producer-Consumer Announce Queue
 

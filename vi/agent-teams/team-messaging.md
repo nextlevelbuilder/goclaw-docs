@@ -2,121 +2,89 @@
 
 # Team Messaging
 
-Các thành viên team giao tiếp qua hệ thống mailbox tích hợp sẵn. Member có thể gửi tin nhắn trực tiếp và đọc tin nhắn chưa đọc. Lead agent không có tool `team_message` — nó bị xóa khỏi danh sách tool của lead theo policy. Tin nhắn chạy qua message bus với phân phối theo thời gian thực.
+Các thành viên team giao tiếp qua comment trên task. Lead và member dùng hành động `comment` của tool `team_tasks`, và GoClaw gửi comment của member đến lead cùng với kết quả task. Không có mailbox hay tool nhắn tin trực tiếp riêng.
 
-## Tool Mailbox: `team_message`
+## Comment trên Task
 
-Tất cả thành viên team truy cập mailbox qua tool `team_message`. Các hành động:
+| Tham số | Bắt buộc | Mô tả |
+|---------|----------|-------|
+| `action` | Có | `comment` |
+| `task_id` | Với lead | UUID của task. Member đang làm một task được dispatch có thể bỏ qua — task hiện tại sẽ được dùng |
+| `text` | Có | Nội dung comment, tối đa 10.000 ký tự |
+| `type` | Không | `note` (mặc định) hoặc `blocker` |
 
-| Hành động | Tham số | Mô tả |
-|--------|--------|-------------|
-| `send` | `to`, `text`, `media` (tùy chọn) | Gửi tin nhắn trực tiếp đến một teammate cụ thể |
-| `broadcast` | `text` | Gửi tin nhắn đến tất cả teammate (trừ bản thân); chỉ system/teammate channel |
-| `read` | không có | Lấy tin nhắn chưa đọc; tự động đánh dấu đã đọc |
+## Đăng Comment
 
-## Gửi Tin nhắn Trực tiếp
-
-**Member gửi tin nhắn đến member khác**:
+**Member comment trên task hiện tại**:
 
 ```json
 {
-  "action": "send",
-  "to": "analyst_agent",
-  "text": "Vui lòng xem lại phát hiện của tôi từ task 123. Tôi cần ý kiến của bạn về phương pháp luận."
+  "action": "comment",
+  "text": "Hai trong năm nguồn bị giới hạn trả phí, nên tôi đã dùng bản tóm tắt công khai."
 }
 ```
 
 **Điều gì xảy ra**:
-1. Tin nhắn được lưu vào database
-2. Một task loại "message" được tự động tạo trên bảng task của team (hiển thị trong tab Tasks)
-3. Người nhận được thông báo theo thời gian thực qua message bus (channel: `system`, sender: `teammate:{sender_key}`)
-4. Sự kiện broadcast đến UI để cập nhật thời gian thực
+1. Comment được lưu trên task
+2. Event `team.task.commented` được broadcast đến UI
+3. Khi run của member kết thúc, 5 comment gần nhất được thêm vào kết quả thông báo cho lead
 
 **Phản hồi**:
 ```
-Message sent to analyst_agent.
+Comment added to task #3 "Extract key points" (id: <uuid>). Your comment will be included in the task report sent to the leader. Continue working on the task.
 ```
 
-**Bảo vệ xuyên team**: Bạn chỉ có thể nhắn tin cho thành viên trong team của mình. Cố nhắn tin cho người ngoài team sẽ thất bại với lỗi `"agent is not a member of your team"`.
+Member đang chạy sẽ không thấy comment mới từ lead. Để đổi hướng công việc, hãy chờ kết quả rồi tạo task tiếp theo, hoặc hủy task và tạo task mới.
 
-## Broadcast Đến Tất cả Member
+**Bảo vệ xuyên team**: Bạn chỉ có thể comment trên task của team mình. Task ID khác sẽ thất bại với lỗi `"task does not belong to your team"`.
 
-Broadcast gửi tin nhắn đến tất cả thành viên team đồng thời. Hành động này chỉ dành cho system/teammate channel (các operation nội bộ) — agent member thông thường không thể gọi `broadcast` trực tiếp.
+## Báo cáo Blocker
+
+Comment với `type="blocker"` làm fail task và cho lead biết còn thiếu gì:
 
 ```json
 {
-  "action": "broadcast",
-  "text": "Cập nhật quan trọng: Chúng ta đã quyết định tập trung vào 5 phát hiện hàng đầu. Vui lòng điều chỉnh công việc cho phù hợp."
+  "action": "comment",
+  "type": "blocker",
+  "text": "Tôi cần dataset thô cho bước 2."
 }
 ```
 
-**Điều gì xảy ra**:
-1. Tin nhắn được lưu dưới dạng broadcast (to_agent_id = NULL)
-2. Loại tin nhắn: `broadcast`
-3. Mỗi thành viên team (trừ người gửi) nhận tin nhắn
-4. Sự kiện broadcast đến UI để tất cả cùng thấy
+Xem [Blocker Escalation](./task-board.md#blocker-escalation) để biết toàn bộ luồng.
 
-**Phản hồi**:
-```
-Broadcast sent to all teammates.
-```
+## Nhờ Teammate Giúp đỡ
 
-## Đọc Tin nhắn Chưa đọc
-
-**Kiểm tra mailbox**:
+Member không thể nhắn tin trực tiếp cho nhau. Nếu team cho phép member request, member có thể tạo task `request` cho một teammate:
 
 ```json
 {
-  "action": "read"
+  "action": "create",
+  "task_type": "request",
+  "subject": "Xem lại phần phương pháp luận",
+  "assignee": "analyst_agent"
 }
 ```
 
-**Phản hồi**:
+Member request tắt theo mặc định. Bật trong team settings:
+
 ```json
 {
-  "messages": [
-    {
-      "id": "550e8400-e29b-41d4-a716-446655440000",
-      "team_id": "...",
-      "from_agent_id": "...",
-      "from_agent_key": "researcher_agent",
-      "to_agent_key": "analyst_agent",
-      "message_type": "chat",
-      "content": "Vui lòng xem lại phát hiện của tôi...",
-      "read": false,
-      "created_at": "2025-03-08T10:30:00Z"
-    }
-  ],
-  "count": 1
+  "member_requests": {
+    "enabled": true,
+    "auto_dispatch": true
+  }
 }
 ```
 
-**Tự động đánh dấu**: Đọc tin nhắn tự động đánh dấu chúng là đã đọc. Lần gọi `read` tiếp theo chỉ hiển thị tin nhắn chưa đọc mới.
+Với `auto_dispatch: false` (mặc định), request được tạo ở trạng thái `pending` thay vì được dispatch ngay cho teammate.
 
-**Phân trang**: Trả về tối đa 50 tin nhắn chưa đọc mỗi lần gọi. Nếu còn nhiều hơn, response sẽ có `"has_more": true` và ghi chú để gọi `read` lại sau khi xử lý xong.
+## Đọc Comment
 
-## Định tuyến Tin nhắn
-
-Tin nhắn chạy qua hệ thống với routing đặc biệt:
-
-```mermaid
-flowchart TD
-    SEND["team_message send/broadcast"] --> PERSIST["Lưu vào DB"]
-    PERSIST --> BUS["Message Bus<br/>Channel: 'system'<br/>SenderID: 'teammate:{sender_key}'"]
-    BUS --> TARGET["Định tuyến đến session agent đích"]
-    TARGET --> DISPLAY["Hiển thị trong hội thoại"]
-```
-
-**Định dạng tin nhắn khi phân phối**:
-```
-[Team message from researcher_agent]: Vui lòng xem lại phát hiện của tôi...
-```
-
-Tiền tố `teammate:` trong sender ID cho consumer biết cần định tuyến tin nhắn đến session của thành viên team đúng, không phải session người dùng chung.
+`team_tasks(action="get", task_id="<uuid>")` trả về task kèm comment, event và tệp đính kèm.
 
 ## Domain Event Bus
 
-Ngoài tin nhắn mailbox, GoClaw còn sử dụng **Domain Event Bus** có kiểu (`eventbus.DomainEventBus`) để lan truyền sự kiện nội bộ qua pipeline v3. Bus này tách biệt với message bus channel dùng cho routing.
+Ngoài các event task, GoClaw còn sử dụng **Domain Event Bus** có kiểu (`eventbus.DomainEventBus`) để lan truyền sự kiện nội bộ qua pipeline v3. Bus này tách biệt với message bus channel dùng cho routing.
 
 Domain event bus được định nghĩa trong `internal/eventbus/domain_event_bus.go`:
 
@@ -139,7 +107,7 @@ type DomainEventBus interface {
 
 | Loại sự kiện | Kích hoạt khi |
 |-------------|--------------|
-| `session.completed` | Session kết thúc hoặc context được compaction |
+| `session.completed` | Một agent run kết thúc |
 | `episodic.created` | Tóm tắt bộ nhớ episodic được lưu |
 | `entity.upserted` | Entity trong knowledge graph được cập nhật |
 | `run.completed` | Agent pipeline run kết thúc |
@@ -155,22 +123,24 @@ Các sự kiện này cung cấp năng lượng cho pipeline enrichment v3 (bộ
 
 Để cập nhật UI theo thời gian thực, hoạt động team phát sự kiện WebSocket qua `msgBus.Broadcast`. Các sự kiện này tách biệt với domain event bus và nhắm đến các client dashboard đang kết nối.
 
-Khi tin nhắn được gửi, sự kiện thời gian thực được broadcast đến UI:
+Khi một comment được đăng, event `team.task.commented` được broadcast đến UI:
 
 ```json
 {
-  "event": "team.message.sent",
+  "event": "team.task.commented",
   "payload": {
     "team_id": "550e8400-e29b-41d4-a716-446655440000",
-    "from_agent_key": "researcher_agent",
-    "from_display_name": "Research Expert",
-    "to_agent_key": "analyst_agent",
-    "to_display_name": "Data Analyst",
-    "message_type": "chat",
-    "preview": "Vui lòng xem lại phát hiện của tôi...",
+    "task_id": "123e4567-e89b-12d3-a456-426614174000",
+    "task_number": 3,
+    "subject": "Extract key points",
+    "status": "",
     "user_id": "...",
     "channel": "telegram",
-    "chat_id": "..."
+    "chat_id": "...",
+    "timestamp": "2026-03-16T12:34:56Z",
+    "comment_text": "Two of the five sources are paywalled...",
+    "actor_type": "agent",
+    "actor_id": "researcher_agent"
   }
 }
 ```
@@ -187,13 +157,13 @@ Endpoint này trả về nhật ký kiểm toán phân trang của tất cả th
 
 ## Trường hợp Sử dụng
 
-**Member → Member**: "Task 123 đã sẵn sàng cho bạn review. Dữ liệu cho thấy..."
+**Ghi chú của member** (`comment`): "Dữ liệu chỉ bao gồm năm 2024. Tôi đã bỏ qua năm 2023."
 
-**Member → Member**: "Tôi bị blocked ở bước 2 — bạn có dataset thô tôi cần không?"
+**Blocker của member** (`comment`, `type="blocker"`): "Tôi bị blocked ở bước 2 — tôi cần dataset thô."
 
-**Broadcast** (chỉ system-level): "Thay đổi ưu tiên. Tập trung vào task 1, 2, 5 thay vì 3, 4."
+**Yêu cầu của member** (`create`, `task_type="request"`): "Xem lại phần phương pháp luận."
 
-> **Lưu ý**: Lead điều phối qua `team_tasks`, không qua `team_message`. Dùng `team_tasks(action="progress")` để báo cáo trạng thái thay vì tin nhắn trực tiếp.
+> **Lưu ý**: Dùng `team_tasks(action="progress")` để báo cáo cập nhật trạng thái thay vì comment.
 
 ## Tự động Fail khi Loop Kill
 
@@ -240,18 +210,17 @@ Cấu hình thông báo trong team settings:
 
 ## Thực hành Tốt nhất
 
-1. **Ngắn gọn**: Giữ tin nhắn tập trung và có thể hành động được
-2. **Dùng broadcast cho thông tin toàn team**: Đừng gửi tin nhắn giống hệt nhau cho nhiều member
-3. **Tin nhắn trực tiếp cho thảo luận**: Phối hợp qua lại dùng direct message
-4. **Tham chiếu task**: Nhắc đến task ID để tạo context ("Task 123 đang bị blocked bởi...")
-5. **Kiểm tra thường xuyên**: Member nên kiểm tra mailbox nếu đang chờ cập nhật
+1. **Ngắn gọn**: Giữ comment tập trung và có thể hành động được
+2. **Đưa context vào task**: Member thấy mô tả task khi bắt đầu, nên hãy ghi mọi thứ họ cần vào đó
+3. **Chỉ dùng blocker khi bị kẹt**: Comment `blocker` kết thúc run của member và làm fail task
+4. **Tham chiếu task**: Nhắc đến số task để tạo context ("Task #3 có danh sách nguồn")
+5. **Đưa phản hồi vào task**: Để thay đổi một task `failed` hoặc `stale`, hãy `update` mô tả rồi `retry` nó. Với task đã hoàn thành, hãy tạo task tiếp theo
 
 ## Lưu trữ Tin nhắn
 
-Tất cả tin nhắn được lưu vào database:
-- Tin nhắn trực tiếp liên kết người gửi → người nhận cụ thể
-- Broadcast liên kết người gửi → NULL (nghĩa là tất cả member)
-- Timestamps và trạng thái đọc được theo dõi
-- Toàn bộ lịch sử tin nhắn có sẵn để kiểm tra/xem xét
+Comment được lưu vào database cùng với task:
+- Mỗi comment ghi lại tác giả, loại (`note` hoặc `blocker`), và timestamp
+- Các phê duyệt và từ chối thực hiện bằng `team_tasks` cũng được ghi lại dưới dạng comment
+- Toàn bộ lịch sử comment có sẵn để kiểm tra/xem xét
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

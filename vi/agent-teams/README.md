@@ -1,38 +1,34 @@
 # Tài liệu Agent Teams
 
-Agent teams cho phép nhiều agent cộng tác với bảng công việc chung, hộp thư, và hệ thống ủy quyền phối hợp.
+Agent teams cho phép nhiều agent cộng tác với bảng công việc chung, comment trên task, và ủy quyền phối hợp.
 
 ## Điều hướng nhanh
 
 1. **[Agent Teams là gì?](/teams-what-are-teams)** — Tổng quan mô hình team, nguyên tắc thiết kế, ví dụ thực tế
-2. **[Tạo & Quản lý Teams](/teams-creating)** — Tạo team qua API/CLI/Dashboard, quản lý thành viên, cài đặt
+2. **[Tạo & Quản lý Teams](/teams-creating)** — Tạo team qua dashboard hoặc WebSocket API, agent link tùy chọn cho `delegate`, quản lý thành viên, cài đặt
 3. **[Bảng công việc](/teams-task-board)** — Vòng đời task, trạng thái, các hành động core
-4. **[Nhắn tin Team](/teams-messaging)** — Tin nhắn trực tiếp, broadcast, định tuyến qua bus
-5. **[Ủy quyền & Chuyển giao](/teams-delegation)** — Liên kết task bắt buộc, sync/async, tìm kiếm
+4. **[Nhắn tin Team](/teams-messaging)** — Comment trên task và blocker escalation, yêu cầu từ member, domain event và WebSocket event, cài đặt thông báo
+5. **[Ủy quyền & Chuyển giao](/teams-delegation)** — Ủy quyền dựa trên task, tool `delegate` (sync và async), target ủy quyền trong system prompt, định tuyến chat sang agent khác
 
 ## Khái niệm chính
 
 **Lead Agent**: Điều phối công việc, tạo task, ủy quyền cho thành viên, tổng hợp kết quả. Nhận `TEAM.md` với hướng dẫn đầy đủ.
 
-**Member Agent**: Thực thi công việc được ủy quyền, nhận task, báo cáo kết quả. Truy cập ngữ cảnh qua tools.
+**Member Agent**: Thực thi task được dispatch, báo cáo tiến độ và kết quả. Truy cập ngữ cảnh qua tools.
 
 **Bảng công việc**: Theo dõi công việc chung với độ ưu tiên, phụ thuộc, và vòng đời.
 
-**Hộp thư**: Tin nhắn trực tiếp, broadcast, gửi thời gian thực qua message bus.
+**Comment trên task**: Ghi chú và báo cáo blocker mà member và lead để lại trên task.
 
-**Ủy quyền**: Parent tạo công việc cho child agent với liên kết task bắt buộc.
-
-**Chuyển giao**: Chuyển quyền kiểm soát hội thoại mà không gián đoạn phiên người dùng.
+**Ủy quyền**: Lead giao task cho member bằng `team_tasks`; các agent được nối bằng agent link cũng có thể dùng `delegate`.
 
 ## Tham khảo Tool
 
 | Tool | Hành động | Người dùng |
 |------|---------|-------|
-| `team_tasks` | list, get, create, claim, complete, cancel, search | Tất cả thành viên |
-| `team_message` | send, broadcast, read | Tất cả thành viên |
+| `team_tasks` | list, get, create, claim, complete, cancel, search, comment, progress, và các hành động khác | Tất cả thành viên |
 | `spawn` | (hành động ngầm) | Chỉ Lead |
-| `handoff` | transfer, clear | Bất kỳ agent |
-| `delegate_search` | (hành động ngầm) | Agent có nhiều target |
+| `delegate` | (hành động ngầm) | Agent có agent link tới target |
 
 ## Bắt đầu
 
@@ -57,17 +53,17 @@ Agent teams cho phép nhiều agent cộng tác với bảng công việc chung,
 4. Review phản hồi
 5. Lặp lại nếu cần
 
-### Chuyển giao hội thoại
+### Hỏi chuyên gia (agent có link)
 1. Người dùng hỏi câu chuyên gia
 2. Agent hiện tại nhận ra thiếu chuyên môn
-3. Dùng `handoff` để chuyển cho chuyên gia
-4. Chuyên gia tiếp tục tự nhiên
-5. Người dùng không nhận thấy sự chuyển đổi
+3. Dùng `delegate` để gửi câu hỏi tới chuyên gia đã được link
+4. Câu trả lời của chuyên gia trở về agent hiện tại
+5. Agent hiện tại trả lời người dùng
 
 ## Triết lý thiết kế
 
-- **Tập trung Lead**: Chỉ lead nhận TEAM.md đầy đủ; member giữ gọn nhẹ
-- **Theo dõi bắt buộc**: Mỗi ủy quyền liên kết với một task
+- **Tập trung Lead**: Lead nhận TEAM.md đầy đủ; member nhận bản ngắn hơn trong các session thực thi task
+- **Theo dõi task**: Công việc giao qua `team_tasks` được theo dõi trên bảng
 - **Tự động hoàn thành**: Không cần quản lý state thủ công
 - **Batch song song**: Tổng hợp kết quả hiệu quả
 - **Fail-open**: Kiểm soát truy cập mặc định mở nếu cấu hình sai

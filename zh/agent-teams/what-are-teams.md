@@ -8,26 +8,26 @@ Agent 团队让多个 agent 协作完成共享任务。**Lead** agent 负责编�
 
 团队由以下部分组成：
 - **Lead Agent**：编排工作，通过 `team_tasks` 创建和分配任务，委派给成员，汇总结果
-- **Member Agent**：接收分派的任务，独立执行，完成后提交结果，可通过 mailbox 发送进度更新
+- **Member Agent**：接收分派的任务，独立执行，完成后提交结果，可报告进度并在任务上发表评论
 - **共享任务板**：跟踪工作、依赖关系、优先级和状态
-- **团队 Mailbox**：所有团队成员通过 `team_message` 进行直接通信
+- **任务评论**：通过 `team_tasks(action="comment")` 在任务上留下备注和阻塞报告
 
 ```mermaid
 flowchart TD
     subgraph Team["Agent 团队"]
         LEAD["Lead Agent<br/>编排工作，创建任务，<br/>委派给成员，汇总结果"]
-        M1["Member A<br/>认领并执行任务"]
-        M2["Member B<br/>认领并执行任务"]
-        M3["Member C<br/>认领并执行任务"]
+        M1["Member A<br/>执行分配的任务"]
+        M2["Member B<br/>执行分配的任务"]
+        M3["Member C<br/>执行分配的任务"]
     end
 
     subgraph Shared["共享资源"]
-        TB["任务板<br/>创建、认领、完成任务"]
-        MB["Mailbox<br/>直接消息、广播"]
+        TB["任务板<br/>创建、跟踪、完成任务"]
+        MB["任务评论<br/>备注、阻塞报告"]
     end
 
     USER["用户"] -->|消息| LEAD
-    LEAD -->|创建任务 + 委派| M1 & M2 & M3
+    LEAD -->|创建任务 + 分配| M1 & M2 & M3
     M1 & M2 & M3 -->|结果自动通报| LEAD
     LEAD -->|汇总响应| USER
 
@@ -37,9 +37,9 @@ flowchart TD
 
 ## 关键设计原则
 
-**以 Lead 为中心的 TEAM.md**：只有 lead 收到包含完整编排指令的 `TEAM.md`——强制工作流、委派模式、跟进提醒。成员按需通过工具获取 context，空闲 agent 不浪费 token。
+**以 Lead 为中心的 TEAM.md**：lead 收到包含完整编排指令的 `TEAM.md`——工作流、任务规划、跟进提醒。成员收到较短的 `TEAM.md`，包含执行引导，且仅出现在由分派任务启动的会话中；普通聊天中不包含该文件，因此空闲 agent 不浪费 token。
 
-**强制任务跟踪**：lead 的每次委派必须关联任务板上的一个任务。系统强制执行——没有 `team_task_id` 的委派会被拒绝，并提供待处理任务列表供 lead 自我纠正。
+**任务跟踪**：lead 通过 `team_tasks` 分配的工作就是任务板上的任务，因此其状态、负责人和结果始终可见。在一个轮次中创建任务之前，lead 必须先 `search` 或 `list` 现有任务；否则 `create` 会返回错误。
 
 **自动完成**：委派完成后，关联任务自动标记为完成。执行期间创建的文件自动关联到任务。无需手动记录。
 
@@ -47,7 +47,7 @@ flowchart TD
 
 **并行批处理**：当多个成员同时工作时，结果会被收集并以单条合并通报发送给 lead。
 
-**成员范围**：成员没有 spawn 或委派权限。他们在团队结构内工作——执行任务、报告进度、通过 mailbox 通信。
+**成员范围**：成员没有 spawn 或委派权限。他们在团队结构内工作——执行任务、报告进度、通过任务评论沟通。
 
 ## 团队 Workspace
 
@@ -77,7 +77,7 @@ Lead 轮次结束
 
 ### 领域事件总线
 
-所有任务状态变更都在领域事件总线上 emit 类型化事件（`team_task.created`、`team_task.assigned`、`team_task.completed` 等）。Dashboard 通过 WebSocket 实时更新，无需轮询。
+任务状态变更以 `team.task.*` 事件（`team.task.created`、`team.task.assigned`、`team.task.completed` 等）的形式在消息总线和 WebSocket 上广播，因此 dashboard 可实时更新，无需轮询。领域事件总线承载 `delegate.*` 事件，但不包含团队任务事件。
 
 ### 断路器
 
@@ -95,8 +95,8 @@ Lead 可以并行创建多个任务，它们同时分派。当所有成员任务
 
 1. Lead 接收请求
 2. Lead 调用 `team_tasks(action="create", subject="Extract key points from paper", assignee="researcher")` — 系统将任务分派给 researcher，附带关联的 `team_task_id`
-3. Researcher 接收任务，独立工作，调用 `team_tasks(action="complete", result="<findings>")` — 关联任务自动完成，lead 收到通知
-4. Lead 调用 `team_tasks(action="create", subject="Write summary", assignee="writer", description="Use researcher findings: <findings>", blocked_by=["<researcher-task-id>"])`
+3. 在同一轮次中，lead 调用 `team_tasks(action="create", subject="Write summary", assignee="writer", description="Use the researcher's findings", blocked_by=["<researcher-task-id>"])` — 该任务以 `blocked` 状态开始
+4. Researcher 接收任务，独立工作，调用 `team_tasks(action="complete", result="<findings>")` — 任务完成，lead 收到通知
 5. Writer 的任务在 researcher 完成后自动解除阻塞，writer 完成并提交结果
 6. Lead 汇总并向用户发送最终响应
 
@@ -106,10 +106,10 @@ Lead 可以并行创建多个任务，它们同时分派。当所有成员任务
 |------|-----------|---------|-----------|
 | **协调方式** | Lead 通过任务板编排 | 父级等待结果 | 点对点直连 |
 | **任务跟踪** | 共享任务板、依赖关系、优先级 | 无跟踪 | 无跟踪 |
-| **消息通信** | 所有成员使用 mailbox | 仅父级 | 仅父级 |
+| **消息通信** | 任务评论 | 仅父级 | 仅父级 |
 | **可扩展性** | 设计支持 3-10 名成员 | 简单父子结构 | 一对一链接 |
 | **TEAM.md Context** | Lead 获得完整指令；成员获得执行引导 | 不适用 | 不适用 |
-| **使用场景** | 并行研究、内容审核、分析 | 快速委派并等待 | 对话切换 |
+| **使用场景** | 并行研究、内容审核、分析 | 快速委派并等待 | 一个 agent 通过 `delegate` 咨询另一个 agent |
 
 **适合使用团队的情况**：
 - 3+ 个 agent 需要协同工作
@@ -123,7 +123,7 @@ Lead 可以并行创建多个任务，它们同时分派。当所有成员任务
 - 不需要团队内通信
 
 **适合 Agent Link 的情况**：
-- 对话需要在 agent 之间转移
+- 某个 agent 需要通过 `delegate` 将任务发送给特定的 agent
 - 不需要任务板或编排
 
 <!-- goclaw-source: 050aafc9 | 更新: 2026-04-09 -->

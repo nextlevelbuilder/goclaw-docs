@@ -2,25 +2,25 @@
 
 # Context 文件
 
-> 定义 agent personality、知识和行为的 8 个 markdown 文件。
+> 定义 agent personality、知识和行为的 markdown 文件。
 
 ## 概述
 
-每个 agent 加载 context 文件来定义其思考和行动方式。这些文件存储在两个层级：**agent 级**（predefined agent 上跨用户共享）和**每用户**（open agent 上为每个用户定制）。文件按顺序加载，在每次请求前注入到 system prompt 中。
+每个 agent 加载 context 文件来定义其思考和行动方式。这些文件存储在两个层级：**agent 级**（predefined agent 上跨用户共享）和**每用户**（open agent 上为每个用户定制）。文件从数据库加载，在每次请求前注入到 system prompt 中。加载多少文件取决于 prompt 模式——参见[文件加载顺序](#文件加载顺序)。
 
 ## 文件速览
 
 | 文件 | 用途 | 范围 | Open | Predefined | 可删除 |
 |------|------|------|------|-----------|--------|
 | **AGENTS.md** | 操作指令与对话风格 | 共享 | 每用户 | Agent 级 | 否 |
-| **SOUL.md** | Personality、语调、边界、专业能力 | 每用户 | 每用户 | Agent 级 | 否 |
+| **SOUL.md** | Personality、语调、边界 | 每用户 | 每用户 | Agent 级 | 否 |
 | **CAPABILITIES.md** | 领域知识、技术技能、专业能力 | 每用户 | 每用户 | Agent 级 | 否 |
 | **IDENTITY.md** | 名称、形态、emoji、气质 | 每用户 | 每用户 | Agent 级 | 否 |
-| **TOOLS.md** | 本地 tool 备注（摄像头名称、SSH 主机等） | 每用户 | 每用户（从 workspace 加载，默认不从模板初始化） | Agent 级 | 否 |
+| **TOOLS.md** | 本地 tool 备注（摄像头名称、SSH 主机等） | Workspace 文件 | 不是 context 文件（从不初始化，也不放入 prompt） | 不是 context 文件 | 是 |
 | **USER.md** | 关于用户的信息 | 每用户 | 每用户 | 每用户 | 否 |
 | **USER_PREDEFINED.md** | 基础用户处理规则 | Agent 级 | 不适用 | Agent 级 | 否 |
 | **BOOTSTRAP.md** | 首次运行仪式（完成后删除） | 每用户 | 每用户 | 每用户 | 是 |
-| **MEMORY.md** | 长期精选记忆 | 每用户 | 每用户 | 每用户 | 否 |
+| **MEMORY.md** | 长期精选记忆（记忆系统；不放入 prompt） | 每用户 | 每用户 | 每用户 | 否 |
 
 ## 详细说明
 
@@ -65,7 +65,7 @@ Stay silent when:
 
 ### SOUL.md
 
-**用途：** 你是谁。Personality、语调、边界、专业能力、气质。
+**用途：** 你是谁。Personality、语调、边界、气质。领域专业知识应写在 CAPABILITIES.md 中。
 
 **由谁编写：** LLM（predefined 的 summoning 阶段）或用户（open 的 bootstrap 阶段）。
 
@@ -99,9 +99,7 @@ Not a corporate drone. Not a sycophant. Just good.
 - **Opinions:** Express perspectives. Neutral is boring.
 - **Length:** Default short. Go deep when it matters.
 
-## Expertise
-
-_(Domain-specific knowledge goes here: coding standards, image generation techniques, writing styles, specialized keywords, etc.)_
+_(For domain expertise and technical skills, see CAPABILITIES.md)_
 ```
 
 **Open agent：** 每用户（首次对话时生成，可自定义）
@@ -111,7 +109,7 @@ _(Domain-specific knowledge goes here: coding standards, image generation techni
 
 **用途：** 你能做什么。领域专业知识、技术技能、工具和方法论。
 
-**由谁编写：** 在 agent 创建时从模板初始化；由 agent 通过自我进化或手动编辑更新。
+**由谁编写：** LLM（predefined 的 summoning 阶段），或从模板初始化；由 agent 通过自我进化或手动编辑更新。
 
 **模板内容：**
 ```markdown
@@ -193,8 +191,7 @@ _Updated by evolution or user edits. Focus on what you DO, not who you ARE (that
 - phone → Personal iPhone 14 Pro
 ```
 
-**Open agent：** 运行时从每用户 workspace 目录加载。不从模板初始化——手动创建文件后，下次运行时会自动加载。
-**Predefined agent：** Agent 级（关于通用 tool 的共享备注）
+**Open agent 和 predefined agent：** GoClaw 不会初始化此文件，也不会将其注入 system prompt。Workspace 中的 `TOOLS.md` 是普通文件，agent 只有通过 `read_file` 读取才能看到。对于必须始终出现在 prompt 中的备注，请使用 AGENTS.md 或 CAPABILITIES.md。
 
 ### USER.md
 
@@ -299,47 +296,51 @@ write_file("BOOTSTRAP.md", "")
 
 ## 虚拟 Context 文件
 
-除 7 个可编辑的 context 文件外，GoClaw 还会在运行时注入若干**虚拟 context 文件**。这些文件从系统状态动态生成——不存储在磁盘上，也无法手动编辑：
+除可编辑的 context 文件外，GoClaw 还会在运行时注入**虚拟 context 文件**。这些文件从系统状态动态生成——不存储在磁盘上，也无法手动编辑：
 
 | 文件 | 用途 | 注入时机 |
 |------|------|----------|
-| **DELEGATION.md** | 从父 agent 传递给子 agent 的任务委派 context | agent 被以委派任务方式启动时 |
-| **TEAM.md** | 团队编排指令——lead 收到完整编排指南；成员收到简化版角色 + workspace 信息 | agent 属于某个团队时 |
-| **AVAILABILITY.md** | 团队协调用的成员可用性与状态 | 团队 context 激活时 |
+| **TEAM.md** | 团队编排指令——lead 收到完整编排指南；成员收到较短的任务执行指南 | agent 属于某个团队时：lead 在每个 full 模式会话中，成员仅在由分派任务启动的会话中 |
+| **AVAILABILITY.md** | 一行说明，告知 agent 它不在任何团队中，不得使用 `team_tasks` | agent 不属于任何团队时 |
 
-这些文件与普通 context 文件一起出现在 system prompt 中，但来源于运行时状态，不来自文件系统。
+这些文件与普通 context 文件一起出现在 system prompt 中，但来源于运行时状态，不来自文件系统。拥有 agent link 的 agent 还会在 system prompt 中获得 `## Delegation Targets` 部分，列出已链接的 agent；它是 prompt 的一个部分，而不是文件。
 
 ## 文件加载顺序
 
-文件按以下顺序加载并拼接到 system prompt：
+在 full 模式下，文件分三组放入 system prompt：
 
-1. **AGENTS.md** — 操作方式
-2. **SOUL.md** — 你是谁
-3. **CAPABILITIES.md** — 你能做什么
-4. **IDENTITY.md** — 名称、emoji
-5. **TOOLS.md** — 本地备注
-6. **USER.md** — 用户信息
-7. **BOOTSTRAP.md** — 首次运行仪式（可选，完成后删除）
-8. **MEMORY.md** — 长期记忆（可选）
+1. **SOUL.md、IDENTITY.md** — persona，靠近 prompt 开头
+2. **AGENTS.md、AGENTS_CORE.md、AGENTS_TASK.md、CAPABILITIES.md、USER_PREDEFINED.md** — 稳定文件，位于 prompt 缓存边界之上
+3. **USER.md、BOOTSTRAP.md** 以及虚拟文件 — 动态文件，位于缓存边界之下
 
-子 agent 和定时任务会话仅加载：AGENTS.md、TOOLS.md（最小 context）。
+其他 prompt 模式加载的文件较少：
 
-> **Persona 注入：** SOUL.md 和 IDENTITY.md 在 system prompt 中注入**两次**——一次在开头（首要位置）建立身份，一次在结尾（最近位置）作为简短提醒，防止长对话中 persona 漂移。
+| 模式 | 用途 | 加载的文件 |
+|------|------|------------|
+| `full` | 普通对话（默认） | 全部 |
+| `task` | 定时任务会话 | AGENTS_TASK.md、CAPABILITIES.md、SOUL.md、IDENTITY.md |
+| `minimal` | Heartbeat 会话 | AGENTS_CORE.md、CAPABILITIES.md |
+| `none` | 配置为此模式的 agent | 无 |
+
+通过 `spawn` 启动的子 agent 使用自己的 prompt，不含 context 文件。MEMORY.md 从不注入：agent 通过 `memory_search` 和 `memory_get` 读取它。
+
+> **Persona 注入：** 在 full 模式下，SOUL.md 和 IDENTITY.md 在 system prompt 中出现**两次**——一次在开头（首要位置）完整注入以建立身份，一次在结尾（最近位置）以简短提醒引用它们，防止长对话中 persona 漂移。
 
 ## 示例
 
 ### Open Agent Bootstrap 流程
 
-新用户与 `researcher`（open agent）开始对话：
+新用户与 `researcher`（已存在的 open agent——新 agent 始终是 predefined）开始对话：
 
-1. 模板初始化到用户的 workspace：
+1. 模板初始化到数据库中该用户的 context 文件：
    ```
    AGENTS.md → "How you operate" (default)
    SOUL.md → "Be helpful, have opinions" (default)
    IDENTITY.md → blank (ready for user input)
    USER.md → blank
    BOOTSTRAP.md → "Who am I?" ritual
-   TOOLS.md → 不从模板初始化（如需，在 workspace 中手动创建，存在时自动加载）
+   CAPABILITIES.md → blank (domain expertise)
+   AGENTS_CORE.md, AGENTS_TASK.md → minimal 和 task 模式的操作规则
    ```
 
 2. Agent 发起 bootstrap 对话：
@@ -350,12 +351,12 @@ write_file("BOOTSTRAP.md", "")
    - `SOUL.md` → 用用户的语言重写，带有自定义 personality
    - `USER.md` → "I'm Alice, biotech founder in EST timezone"
 
-4. 用户标记完成：
+4. Agent 标记完成：
    ```go
    write_file("BOOTSTRAP.md", "")
    ```
 
-5. 下次对话时，BOOTSTRAP.md 为空（跳过），personality 已锁定。
+5. 此操作会删除该用户的 BOOTSTRAP.md，因此下次对话时它不在 prompt 中，personality 已锁定。
 
 ### Predefined Agent：FAQ Bot
 
@@ -367,9 +368,7 @@ write_file("BOOTSTRAP.md", "")
      -d '{
        "agent_key": "faq-bot",
        "agent_type": "predefined",
-       "other_config": {
-         "description": "Friendly FAQ bot that answers product questions. Patient, helpful, multilingual."
-       }
+       "agent_description": "Friendly FAQ bot that answers product questions. Patient, helpful, multilingual."
      }'
    ```
 
@@ -400,10 +399,10 @@ write_file("BOOTSTRAP.md", "")
 
 | 问题 | 解决方案 |
 |------|----------|
-| Context 文件未出现在 system prompt 中 | 检查文件名是否在 `standardFiles` 白名单中，只有被识别的文件才会加载 |
+| Context 文件未出现在 system prompt 中 | 检查 prompt 模式——task 和 minimal 模式只加载部分文件。磁盘上的文件不会被加载；请在 dashboard 中或通过 `agents.files.set` 设置文件 |
 | BOOTSTRAP.md 持续触发 | 应在首次运行后自动删除。若持续存在，检查 agent 是否有写权限删除它 |
 | SOUL.md 修改未生效 | Predefined 模式下 SOUL.md 是 agent 级的，每用户编辑应写入 USER.md |
-| System prompt 过长 | 减少 context 文件内容。截断流程按重要性从低到高裁减 |
+| System prompt 过长 | 减少 context 文件内容。无论大小都会完整注入，不会自动截断 |
 
 ## 下一步
 

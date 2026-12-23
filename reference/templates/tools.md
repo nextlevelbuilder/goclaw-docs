@@ -6,11 +6,11 @@
 
 `TOOLS.md` is your agent's **cheat sheet for your setup**. Skills define _how_ tools work in general; this file captures the specifics that are unique to your environment.
 
-GoClaw loads this file in the **Project Context** section of the system prompt. It's also loaded in **minimal mode** (subagents, cron sessions) — so notes here are available to automated tasks too.
+GoClaw does **not** load this file into the system prompt. It is not seeded when an agent is created, and it cannot be set through the dashboard or `agents.files.set`. A `TOOLS.md` in the agent's workspace is an ordinary file: the agent sees it only when it reads it with `read_file`.
 
-**Scope:**
-- Open agents: per-user (environment-specific, private to each user)
-- Predefined agents: agent-level (shared notes about tools common to all users of that agent)
+To use these notes, choose one:
+- **Always in the prompt**: put them in `AGENTS.md` or `CAPABILITIES.md`, which are loaded as context files
+- **On demand**: keep `TOOLS.md` in the workspace and tell the agent in `AGENTS.md` to read it when it needs environment details
 
 The file is intentionally freeform — add whatever helps your agent do its job.
 
@@ -114,14 +114,14 @@ A TOOLS.md for a home automation agent:
 - **Keep it current** — stale entries confuse the agent. Remove devices you no longer have.
 - **Be specific** — "192.168.1.100, user: admin" is more useful than "home server"
 - **Don't put secrets here** — SSH keys, passwords, API tokens belong in environment variables or a secrets manager, not in a plain markdown file
-- **Subagents see this too** — notes here are available in cron jobs and spawned subagents, which is useful for automation tasks
+- **Subagents and cron jobs** — they do not see this file automatically either; include the needed details in the task or cron message, or tell the agent to read the file
 
 ---
 
 ## What's Next
 
-- [Context Files](../../agents/context-files.md) — all 7 context files and their loading order
-- [System Prompt Anatomy](/system-prompt-anatomy) — where TOOLS.md fits in the prompt (minimal mode included)
+- [Context Files](../../agents/context-files.md) — the context files and their loading order
+- [System Prompt Anatomy](/system-prompt-anatomy) — which context files each prompt mode loads
 - [AGENTS.md Template](/template-agents) — operating instructions that reference tools
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

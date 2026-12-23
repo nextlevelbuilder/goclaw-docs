@@ -8,7 +8,7 @@
 
 `AGENTS.md` 是你的 agent 的**行为规则手册**。它告诉 agent _如何_运作：如何说话、如何记忆事物、何时在群聊中发言，以及如何按平台格式化消息。
 
-GoClaw 在每次完整模式会话中，将此文件作为系统提示**项目上下文**部分（第 11 节）加载。对于子 agent 和 cron 会话（最小模式），它也会被加载——所以其规则适用于所有地方。
+GoClaw 在每次完整模式会话中，将此文件作为系统提示**项目上下文**部分（第 11 节）加载。其他模式不加载它：cron 会话（task 模式）改为加载 `AGENTS_TASK.md`，heartbeat 会话（最小模式）加载 `AGENTS_CORE.md`。通过 `spawn` 启动的子 agent 使用自己的提示，不含上下文文件。
 
 **范围：**
 - Open agent：按用户（每个用户可以自定义其 agent 的操作风格）
@@ -134,7 +134,7 @@ Tips:
 
 ## Voice
 
-If you have TTS capability, use voice for stories and "storytime" moments.
+If you have TTS capability, only use voice when the user explicitly asks for it (e.g. "read aloud", "respond with voice", "tell me a story in voice").
 ```
 
 ---
@@ -171,7 +171,7 @@ Stay silent during off-topic discussions.
 
 ## 下一步
 
-- [上下文文件](../../../agents/context-files.md) — 全部 7 个上下文文件解析
+- [上下文文件](../../../agents/context-files.md) — 上下文文件解析
 - [系统提示结构](/system-prompt-anatomy) — AGENTS.md 在完整提示中的位置
 - [SOUL.md 模板](/template-soul) — 与 AGENTS.md 配合使用的个性文件
 

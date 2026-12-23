@@ -2,121 +2,89 @@
 
 # 团队消息
 
-团队成员通过内置 mailbox 系统进行通信。成员可发送直接消息和读取未读消息。根据策略，lead agent 没有 `team_message` 工具的访问权限——该工具已从 lead 的工具列表中移除。消息通过消息总线实时投递。
+团队成员通过任务评论进行沟通。Lead 和成员使用 `team_tasks` 工具的 `comment` 操作，GoClaw 会将成员的评论与任务结果一起发送给 lead。没有单独的 mailbox 或直接消息工具。
 
-## Mailbox 工具：`team_message`
+## 任务评论
 
-所有团队成员通过 `team_message` 工具访问 mailbox。可用操作：
-
-| 操作 | 参数 | 说明 |
+| 参数 | 必填 | 说明 |
 |------|------|------|
-| `send` | `to`, `text`, `media`（可选） | 向特定队友发送直接消息 |
-| `broadcast` | `text` | 向所有队友（除自己）发送消息；仅限 system/teammate channel |
-| `read` | 无 | 获取未读消息；自动标记为已读 |
+| `action` | 是 | `comment` |
+| `task_id` | lead 必填 | 任务 UUID。正在执行已分派任务的成员可以省略——使用当前任务 |
+| `text` | 是 | 评论文本，最多 10,000 个字符 |
+| `type` | 否 | `note`（默认）或 `blocker` |
 
-## 发送直接消息
+## 发布评论
 
-**Member 向另一个 member 发送消息**：
+**Member 在当前任务上评论**：
 
 ```json
 {
-  "action": "send",
-  "to": "analyst_agent",
-  "text": "请审阅我在任务 123 中的发现。我需要您对方法论的意见。"
+  "action": "comment",
+  "text": "五个来源中有两个需要付费，因此我使用了公开摘要。"
 }
 ```
 
 **发生的事情**：
-1. 消息持久化到数据库
-2. 在团队任务板上自动创建一个"message"类型任务（在 Tasks 标签中可见）
-3. 接收方通过消息总线实时收到通知（channel: `system`，sender: `teammate:{sender_key}`）
-4. 向 UI 广播事件以实现实时更新
+1. 评论保存到任务上
+2. 向 UI 广播 `team.task.commented` 事件
+3. 成员的运行结束时，最近 5 条评论会附加到通报给 lead 的结果中
 
 **响应**：
 ```
-Message sent to analyst_agent.
+Comment added to task #3 "Extract key points" (id: <uuid>). Your comment will be included in the task report sent to the leader. Continue working on the task.
 ```
 
-**跨团队保护**：只能向同团队成员发送消息。尝试向团队外成员发消息会失败，错误为 `"agent is not a member of your team"`。
+正在运行的成员看不到 lead 的新评论。若要调整工作方向，请等待结果后创建后续任务，或取消该任务并创建新任务。
 
-## 向所有成员广播
+**跨团队保护**：只能在自己团队的任务上评论。其他任务 ID 会失败，错误为 `"task does not belong to your team"`。
 
-Broadcast 同时向所有团队成员发送消息。此操作仅限 system/teammate channel（内部操作）——普通成员 agent 不能直接调用 `broadcast`。
+## 报告阻塞
+
+带 `type="blocker"` 的评论会使任务失败，并告知 lead 缺少什么：
 
 ```json
 {
-  "action": "broadcast",
-  "text": "重要更新：我们决定聚焦于前 5 项发现。请相应调整您的工作。"
+  "action": "comment",
+  "type": "blocker",
+  "text": "第 2 步需要原始数据集。"
 }
 ```
 
-**发生的事情**：
-1. 消息以广播形式持久化（to_agent_id = NULL）
-2. 消息类型：`broadcast`
-3. 每个团队成员（除发送者）收到消息
-4. 向 UI 广播事件，供所有人查看
+完整流程参见 [Blocker 升级](./task-board.md#blocker-升级)。
 
-**响应**：
-```
-Broadcast sent to all teammates.
-```
+## 向队友求助
 
-## 读取未读消息
-
-**检查 mailbox**：
+成员之间不能直接发消息。如果团队允许成员请求，成员可以为队友创建 `request` 任务：
 
 ```json
 {
-  "action": "read"
+  "action": "create",
+  "task_type": "request",
+  "subject": "审阅方法论部分",
+  "assignee": "analyst_agent"
 }
 ```
 
-**响应**：
+成员请求默认关闭。在团队设置中开启：
+
 ```json
 {
-  "messages": [
-    {
-      "id": "550e8400-e29b-41d4-a716-446655440000",
-      "team_id": "...",
-      "from_agent_id": "...",
-      "from_agent_key": "researcher_agent",
-      "to_agent_key": "analyst_agent",
-      "message_type": "chat",
-      "content": "请审阅我的发现...",
-      "read": false,
-      "created_at": "2025-03-08T10:30:00Z"
-    }
-  ],
-  "count": 1
+  "member_requests": {
+    "enabled": true,
+    "auto_dispatch": true
+  }
 }
 ```
 
-**自动标记**：读取消息后自动标记为已读。下次调用 `read` 只会显示新的未读消息。
+当 `auto_dispatch: false`（默认）时，请求以 `pending` 状态创建，而不是立即分派给队友。
 
-**分页**：每次调用最多返回 50 条未读消息。若还有更多，响应包含 `"has_more": true`，提示处理完后再次调用 `read`。
+## 读取评论
 
-## 消息路由
-
-消息通过系统的特殊路由流转：
-
-```mermaid
-flowchart TD
-    SEND["team_message send/broadcast"] --> PERSIST["持久化到 DB"]
-    PERSIST --> BUS["消息总线<br/>Channel: 'system'<br/>SenderID: 'teammate:{sender_key}'"]
-    BUS --> TARGET["路由到目标 agent 会话"]
-    TARGET --> DISPLAY["在对话中显示"]
-```
-
-**投递时的消息格式**：
-```
-[Team message from researcher_agent]: 请审阅我的发现...
-```
-
-sender ID 中的 `teammate:` 前缀告知消费者将消息路由到正确的团队成员会话，而非通用用户会话。
+`team_tasks(action="get", task_id="<uuid>")` 返回任务及其评论、事件和附件。
 
 ## Domain Event Bus
 
-除 mailbox 消息外，GoClaw 还使用类型化的 **Domain Event Bus**（`eventbus.DomainEventBus`）在 v3 pipeline 内部传播事件。这与用于路由的 channel 消息总线相互独立。
+除任务事件外，GoClaw 还使用类型化的 **Domain Event Bus**（`eventbus.DomainEventBus`）在 v3 pipeline 内部传播事件。这与用于路由的 channel 消息总线相互独立。
 
 Domain event bus 定义于 `internal/eventbus/domain_event_bus.go`：
 
@@ -139,7 +107,7 @@ type DomainEventBus interface {
 
 | 事件类型 | 触发时机 |
 |---------|---------|
-| `session.completed` | 会话结束或 context 被压缩 |
+| `session.completed` | 一次 agent 运行结束 |
 | `episodic.created` | 情节记忆摘要已存储 |
 | `entity.upserted` | 知识图谱实体已更新 |
 | `run.completed` | Agent pipeline 运行完成 |
@@ -155,22 +123,24 @@ type DomainEventBus interface {
 
 为实现 UI 实时更新，团队活动通过 `msgBus.Broadcast` 发出 WebSocket 事件。这些事件与 domain event bus 相互独立，针对已连接的 dashboard 客户端。
 
-消息发送时，向 UI 广播实时事件：
+发布评论时，向 UI 广播 `team.task.commented` 事件：
 
 ```json
 {
-  "event": "team.message.sent",
+  "event": "team.task.commented",
   "payload": {
     "team_id": "550e8400-e29b-41d4-a716-446655440000",
-    "from_agent_key": "researcher_agent",
-    "from_display_name": "Research Expert",
-    "to_agent_key": "analyst_agent",
-    "to_display_name": "Data Analyst",
-    "message_type": "chat",
-    "preview": "请审阅我的发现...",
+    "task_id": "123e4567-e89b-12d3-a456-426614174000",
+    "task_number": 3,
+    "subject": "Extract key points",
+    "status": "",
     "user_id": "...",
     "channel": "telegram",
-    "chat_id": "..."
+    "chat_id": "...",
+    "timestamp": "2026-03-16T12:34:56Z",
+    "comment_text": "Two of the five sources are paywalled...",
+    "actor_type": "agent",
+    "actor_id": "researcher_agent"
   }
 }
 ```
@@ -187,13 +157,13 @@ GET /v1/teams/{id}/events
 
 ## 使用场景
 
-**Member → Member**："任务 123 已准备好供您审阅。数据显示..."
+**成员备注**（`comment`）："数据仅涵盖 2024 年。我没有包含 2023 年。"
 
-**Member → Member**："我在第 2 步被阻塞——您有我需要的原始数据集吗？"
+**成员阻塞**（`comment`、`type="blocker"`）："我在第 2 步被阻塞——我需要原始数据集。"
 
-**Broadcast**（仅系统级）："调整优先级。专注于任务 1、2、5，而非 3、4。"
+**成员请求**（`create`、`task_type="request"`）："审阅方法论部分。"
 
-> **注意**：Lead 通过 `team_tasks` 协调，而非 `team_message`。使用 `team_tasks(action="progress")` 报告状态更新，而非直接发消息。
+> **注意**：使用 `team_tasks(action="progress")` 报告状态更新，而非使用评论。
 
 ## Loop Kill 时自动失败
 
@@ -240,18 +210,17 @@ GET /v1/teams/{id}/events
 
 ## 最佳实践
 
-1. **保持简洁**：消息聚焦且可操作
-2. **用 broadcast 发送全团队信息**：不要向多个成员发送相同消息
-3. **用直接消息进行讨论**：来回协调使用直接消息
-4. **引用任务**：提及任务 ID 以建立 context（"任务 123 被...阻塞"）
-5. **定期检查**：等待更新时，成员应检查 mailbox
+1. **保持简洁**：评论聚焦且可操作
+2. **将 context 写入任务**：成员开始时会看到任务描述，因此请在其中包含他们需要的一切
+3. **仅在卡住时使用 blocker**：`blocker` 评论会结束成员的运行并使任务失败
+4. **引用任务**：提及任务编号以建立 context（"任务 #3 中有来源列表"）
+5. **将反馈写入任务**：要更改 `failed` 或 `stale` 任务，先 `update` 其描述，再 `retry`。对于已完成的任务，创建后续任务
 
 ## 消息持久化
 
-所有消息持久化到数据库：
-- 直接消息关联发送者 → 特定接收者
-- 广播关联发送者 → NULL（即所有成员）
-- 跟踪时间戳和已读状态
-- 完整消息历史可用于审计/审阅
+评论随任务一起持久化到数据库：
+- 每条评论记录其作者、类型（`note` 或 `blocker`）和时间戳
+- 通过 `team_tasks` 进行的审批和拒绝也会记录为评论
+- 完整评论历史可用于审计/审阅
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

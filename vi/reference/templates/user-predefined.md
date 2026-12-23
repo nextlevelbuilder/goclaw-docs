@@ -8,7 +8,7 @@
 
 `USER_PREDEFINED.md` định nghĩa các quy tắc cơ bản về cách một predefined agent tương tác với **mọi** user. Khác với `USER.md` (là cá nhân và per-user), file này ở cấp agent — được viết một lần bởi người tạo agent và áp dụng cho tất cả các cuộc trò chuyện.
 
-GoClaw load file này vào phần **Agent Configuration** của full-mode system prompt (không phải minimal mode). Các quy tắc trong file này là có thẩm quyền: các file `USER.md` cá nhân có thể bổ sung thêm context, nhưng không thể ghi đè chúng.
+GoClaw load file này vào phần **Agent Configuration** của full-mode system prompt (không phải trong task, minimal, hay none mode). Các quy tắc trong file này là có thẩm quyền: các file `USER.md` cá nhân có thể bổ sung thêm context, nhưng không thể ghi đè chúng.
 
 **Phạm vi:**
 - Open agent: không sử dụng (open agent không có user rules ở cấp agent)
@@ -23,7 +23,7 @@ GoClaw load file này vào phần **Agent Configuration** của full-mode system
 `USER_PREDEFINED.md` chỉ được load khi:
 
 1. Agent là **predefined** (không phải open)
-2. Chế độ system prompt là **full** (không phải minimal — minimal mode dùng cho subagent và cron task)
+2. Chế độ system prompt là **full** (cron session chạy ở task mode và heartbeat chạy ở minimal mode, nên chúng không load file này)
 
 Khi có file này, GoClaw inject hướng dẫn sau vào system prompt:
 

@@ -32,30 +32,30 @@ graph TD
 
 ```
 Setup（运行一次）
-└─ ContextStage — 注入 agent/用户/工作空间上下文
+└─ ContextStage — 注入 agent/用户/工作空间上下文，构建系统提示词
 
-迭代循环（每轮最多 20 次）
-├─ ThinkStage   — 构建系统提示词、过滤工具、调用 LLM
-├─ PruneStage   — 裁剪上下文（需要时触发记忆刷新）
+迭代循环（默认每轮最多 30 次）
+├─ ThinkStage   — 过滤工具、调用 LLM
+├─ PruneStage   — 裁剪旧工具结果，超出预算时刷新记忆并压缩
 ├─ ToolStage    — 执行工具调用（只读批次有界并行；其余串行）
 ├─ ObserveStage — 处理工具结果，追加到消息缓冲区
-└─ CheckpointStage — 跟踪迭代次数，检查退出条件
+└─ CheckpointStage — 每 5 次迭代保存待处理消息
 
 Finalize（运行一次，即使被取消也会执行）
-└─ FinalizeStage — 净化输出、原子刷新消息、更新 session 元数据
+└─ FinalizeStage — 净化输出、检测 NO_REPLY、原子刷新消息、更新 session 元数据
 ```
 
 ### 阶段详情
 
 | 阶段 | 运行时机 | 功能 |
 |------|---------|------|
-| **ContextStage** | Setup | 注入 agent/用户/工作空间上下文；解析每用户文件 |
-| **ThinkStage** | 迭代 | 构建系统提示词（15+ 个部分），调用 LLM，发送流式 chunk |
-| **PruneStage** | 迭代 | 上下文 ≥ 30% 时软裁剪，≥ 50% 时硬裁剪；触发记忆刷新 |
+| **ContextStage** | Setup | 注入 agent/用户/工作空间上下文；解析每用户文件；为本次运行构建一次系统提示词 |
+| **ThinkStage** | 迭代 | 过滤工具，调用 LLM，发送流式 chunk |
+| **PruneStage** | 迭代 | 当历史超过其 token 预算的 70% 时生效：裁剪或清除旧工具结果。若历史仍超出整个预算，则刷新记忆并压缩 |
 | **ToolStage** | 迭代 | 执行工具调用。只有已注册的**只读**工具才进行有界并行；变更类（mutating）、async、MCP 桥接（`mcp_*`）、`exec`/`bash`、`wait`、未知/未注册工具，以及超预算批次均**串行**执行。包含任一不合格调用的混合批次将整体串行执行。`PreToolUse` hook 在任何并行 I/O 之前运行，结果按原始 assistant 顺序处理 |
-| **ObserveStage** | 迭代 | 处理工具结果；处理 `NO_REPLY` 静默完成 |
-| **CheckpointStage** | 迭代 | 递增计数器；达到最大迭代次数或上下文取消时退出 |
-| **FinalizeStage** | Finalize | 运行 7 步输出净化；原子刷新消息；更新 session 元数据 |
+| **ObserveStage** | 迭代 | 处理工具结果；捕获最终响应 |
+| **CheckpointStage** | 迭代 | 每 5 次迭代将待处理消息保存到 session，用于崩溃恢复。迭代计数和结束循环由 pipeline runner 自身负责 |
+| **FinalizeStage** | Finalize | 运行 8 步输出净化；检测 `NO_REPLY` 静默完成；原子刷新消息；更新 session 元数据 |
 
 ## 消息流
 
@@ -66,7 +66,7 @@ Finalize（运行一次，即使被取消也会执行）
 3. **路由** — 调度器根据 channel 绑定将消息分配给 agent
 4. **排队** — 每 session 队列管理并发（DM 默认每 session 1 个；group 最多 3 个）
 5. **构建上下文** — ContextStage 注入身份、工作空间、每用户文件
-6. **Pipeline 循环** — 8 阶段 pipeline 每轮最多运行 20 次
+6. **Pipeline 循环** — 8 阶段 pipeline 默认每轮最多运行 30 次
 7. **净化** — FinalizeStage 清理响应（移除 thinking 标签、乱码 XML、重复内容）
 8. **投递** — 响应通过原始 channel 发回给用户
 
@@ -99,7 +99,7 @@ GoClaw 使用基于通道的调度器管理并发：
 | **三层记忆** | Episodic（近期事实）→ Semantic（抽象摘要）→ Dreaming（新颖合成）；由 consolidation worker 驱动 |
 | **编排模块** | 泛型 `BatchQueue[T]` 用于结果聚合；ChildResult 捕获；媒体转换辅助工具 |
 | **Consolidation Worker** | Episodic、semantic、dreaming、dedup worker 消费 DomainEventBus 的事件 |
-| **Channel 管理器** | Telegram、Discord、WhatsApp（通过 Baileys bridge 原生支持）、Zalo、Feishu 适配器 |
+| **Channel 管理器** | Telegram、Discord、WhatsApp（通过 `whatsmeow` 原生支持，无需单独的 bridge）、Zalo、Feishu 适配器 |
 | **调度器** | 4 通道并发，每 session 队列 |
 
 ## v3 系统概览
@@ -111,7 +111,7 @@ GoClaw v3 新增五个系统——每个系统都有专属页面：
 | [Knowledge Vault](/knowledge-vault) | Wikilink 语义网格、BM25 + 向量混合搜索、L0 自动注入到提示词 |
 | [三层记忆](./memory-system.md) | 由 DomainEventBus 驱动的 episodic → semantic → dreaming 整合 pipeline |
 | [Agent 进化](/agent-evolution) | 追踪工具/检索使用模式；自动建议并应用提示词/工具适配 |
-| [模式提示词系统](/model-steering) | 可切换的提示词模式（PromptFull 与 PromptMinimal），支持每 agent 覆盖 |
+| [模式提示词系统](/model-steering) | 可切换的提示词模式（`full`、`task`、`minimal`、`none`），支持每 agent 覆盖 |
 | [多租户 v3](/multi-tenancy) | 跨所有 22+ 存储接口的复合用户 ID 作用域；vault grant；skill grant |
 
 ## 常见问题
@@ -120,7 +120,7 @@ GoClaw v3 新增五个系统——每个系统都有专属页面：
 |------|----------|
 | Agent 不响应 | 检查调度器通道并发；验证 provider API key |
 | 响应缓慢 | 大上下文窗口 + 大量工具 = LLM 调用更慢；减少工具数量或上下文 |
-| 工具调用失败 | 检查 `tools.exec_approval` 级别；查看 shell 命令的拒绝模式 |
+| 工具调用失败 | 检查 `tools.execApproval` 设置；查看 shell 命令的拒绝模式 |
 
 ## 下一步
 

@@ -6,7 +6,7 @@
 
 `CAPABILITIES.md` is your agent's **expertise resume**. It lists areas of deep knowledge, preferred tools, and methodologies — separate from personality (`SOUL.md`) and identity (`IDENTITY.md`).
 
-GoClaw loads this file in the **Project Context** section of the system prompt on every session, including minimal mode (subagents, cron, heartbeat). It is also referenced from `SOUL.md` (line 39: *"For domain expertise and technical skills, see CAPABILITIES.md"*).
+GoClaw loads this file in the **Project Context** section of the system prompt in full, task (cron), and minimal (heartbeat) modes. Subagents started with `spawn` use their own prompt and do not get it. It is also referenced from `SOUL.md` (*"For domain expertise and technical skills, see CAPABILITIES.md"*).
 
 **Scope:**
 - Open agents: per-user (each user defines their agent's expertise)

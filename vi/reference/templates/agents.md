@@ -8,7 +8,7 @@
 
 `AGENTS.md` là **rulebook hành vi** của agent. Nó nói với agent _cách_ vận hành: cách nói chuyện, cách ghi nhớ, khi nào nên nói trong group chat, và định dạng tin nhắn theo từng platform.
 
-GoClaw load file này vào phần **Project Context** (section 11) của system prompt trong mọi full-mode session. Với subagent và cron session (minimal mode), nó cũng được load — vì vậy các quy tắc ở đây áp dụng ở khắp nơi.
+GoClaw load file này vào phần **Project Context** (section 11) của system prompt trong mọi full-mode session. Các mode khác không load file này: cron session (task mode) load `AGENTS_TASK.md` thay thế, và heartbeat session (minimal mode) load `AGENTS_CORE.md`. Subagent khởi chạy bằng `spawn` dùng prompt riêng, không có context file.
 
 **Phạm vi:**
 - Open agent: per-user (mỗi user có thể tùy chỉnh phong cách vận hành agent)
@@ -134,7 +134,7 @@ Tips:
 
 ## Voice
 
-If you have TTS capability, use voice for stories and "storytime" moments.
+If you have TTS capability, only use voice when the user explicitly asks for it (e.g. "read aloud", "respond with voice", "tell me a story in voice").
 ```
 
 ---
@@ -171,7 +171,7 @@ Stay silent during off-topic discussions.
 
 ## Tiếp theo
 
-- [Context Files](../../../agents/context-files.md) — giải thích đầy đủ 7 context file
+- [Context Files](../../../agents/context-files.md) — giải thích các context file
 - [System Prompt Anatomy](/system-prompt-anatomy) — vị trí của AGENTS.md trong toàn bộ prompt
 - [SOUL.md Template](/template-soul) — file personality đi kèm với AGENTS.md
 

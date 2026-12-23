@@ -2,7 +2,7 @@
 
 # Delegation & Handoff
 
-Delegation cho phép lead giao việc cho member agent thông qua task board. Handoff chuyển giao quyền kiểm soát hội thoại giữa các agent mà không làm gián đoạn session của người dùng.
+Delegation cho phép lead giao việc cho member agent thông qua task board. Các agent được nối bằng agent link cũng có thể gửi việc trực tiếp cho nhau bằng tool `delegate`.
 
 ## Luồng Delegation của Agent
 
@@ -25,7 +25,29 @@ flowchart TD
     end
 ```
 
-> **Lưu ý**: Tool `spawn` chỉ dùng cho **self-clone subagent** — không nhận tham số `agent`. Để delegate cho team member, luôn dùng `team_tasks(action="create", assignee=...)`.
+> **Lưu ý**: Tool `spawn` chỉ dùng cho **self-clone subagent** — không nhận tham số `agent`. Để delegate cho team member, dùng `team_tasks(action="create", assignee=...)`.
+
+### Tool `delegate`
+
+Các agent được kết nối bằng agent link có thể delegate mà không cần task board:
+
+```json
+{
+  "agent_key": "analyst_agent",
+  "task": "Summarize the Q1 revenue figures",
+  "mode": "sync",
+  "timeout": 300
+}
+```
+
+| Tham số | Bắt buộc | Mô tả |
+|---------|----------|-------|
+| `agent_key` | Có | Key của agent đích; phải có một link đang hoạt động cho phép hướng này |
+| `task` | Có | Việc agent đích cần làm |
+| `mode` | Không | `async` (mặc định): trả về ngay, kết quả được thông báo lại sau. `sync`: chờ và trả kết quả trực tiếp |
+| `timeout` | Không | Số giây chờ ở chế độ `sync` (mặc định 300, tối đa 600) |
+
+Link được tạo bằng method WebSocket `agents.links.create` hoặc trong dashboard. Việc tạo team không tạo link.
 
 ## Tạo Delegation Task
 
@@ -51,7 +73,7 @@ Hệ thống validate và auto-dispatch:
 - Task dispatch đến lead agent bị chặn và auto-fail
 - Member request (non-lead) có thể yêu cầu leader phê duyệt trước khi dispatch
 
-> **Lead V2**: Lead V2 không thể tạo task thủ công trước khi spawn được phát ra trong turn hiện tại. Điều này ngăn việc tạo task sớm làm hỏng luồng điều phối có cấu trúc.
+> **Kiểm tra trước**: Lead phải `search` hoặc `list` các task hiện có trước lần `create` đầu tiên trong một turn. Nếu không, `create` trả về lỗi yêu cầu kiểm tra các task tương tự.
 
 ## Delegation Song song
 
@@ -159,35 +181,9 @@ Khi một delegation kết thúc:
 
 ## Tìm kiếm Delegation
 
-Khi một agent có quá nhiều target để liệt kê tĩnh trong `AGENTS.md` (>15), dùng tool `delegate_search`:
+Không có tool tìm kiếm target delegation. GoClaw liệt kê mọi agent mà agent hiện tại được link tới trong phần `## Delegation Targets` của system prompt, kèm agent key, display name và mô tả của link. Hãy viết `description` rõ ràng cho mỗi link để agent chọn đúng target.
 
-```json
-{
-  "query": "phân tích dữ liệu và trực quan hóa",
-  "max_results": 5
-}
-```
-
-**Tìm kiếm trên**:
-- Tên và key của agent (full-text search)
-- Mô tả agent (full-text search)
-- Độ tương đồng ngữ nghĩa (nếu có embedding provider)
-
-**Kết quả**:
-```json
-{
-  "agents": [
-    {
-      "agent_key": "analyst_agent",
-      "display_name": "Data Analyst",
-      "frontmatter": "Analyzes data and creates visualizations"
-    }
-  ],
-  "count": 1
-}
-```
-
-**Tìm kiếm kết hợp**: Sử dụng cả keyword matching (FTS) và semantic embedding để cho kết quả tốt nhất.
+Với team member, lead dùng danh sách member trong `TEAM.md` và phần `## Team Members`.
 
 ## Kiểm soát Truy cập: Agent Link
 
@@ -208,64 +204,10 @@ Khi đạt giới hạn, thông báo lỗi: `"Agent at capacity. Try a different
 
 ## Handoff: Chuyển giao Hội thoại
 
-Chuyển quyền kiểm soát hội thoại sang agent khác mà không làm gián đoạn người dùng:
+Agent không thể chuyển hội thoại sang agent khác: không có tool handoff. Bạn có hai cách thay thế:
 
-```json
-{
-  "action": "transfer",
-  "agent": "specialist_agent",
-  "reason": "Bạn cần chuyên môn chuyên biệt cho phần tiếp theo của yêu cầu",
-  "transfer_context": true
-}
-```
-
-Gọi tool `handoff` với các tham số trên.
-
-### Điều gì Xảy ra
-
-1. Override routing được thiết lập: tin nhắn tương lai từ người dùng đến agent đích
-2. Context hội thoại (tóm tắt) được chuyển cho agent đích
-3. Agent đích nhận thông báo handoff kèm context
-4. Sự kiện broadcast đến UI
-5. Tin nhắn tiếp theo của người dùng định tuyến đến agent mới
-6. Các file workspace deliverable được sao chép sang workspace team của agent đích
-
-### Tham số Handoff
-
-- `action`: `transfer` (mặc định) hoặc `clear`
-- `agent`: Key của agent đích (bắt buộc khi dùng `transfer`)
-- `reason`: Lý do handoff (bắt buộc khi dùng `transfer`)
-- `transfer_context`: Chuyển tóm tắt hội thoại (mặc định true)
-
-### Hủy Handoff
-
-```json
-{
-  "action": "clear"
-}
-```
-
-Tin nhắn sẽ định tuyến về agent mặc định của chat này.
-
-### Nội dung Thông báo Handoff
-
-Thông báo handoff gửi đến agent đích:
-```
-[Handoff from researcher_agent]
-Reason: Bạn cần chuyên môn chuyên biệt cho phần tiếp theo của yêu cầu
-
-Conversation context:
-[tóm tắt hội thoại gần đây]
-
-Please greet the user and continue the conversation.
-```
-
-### Trường hợp Sử dụng
-
-- Câu hỏi của người dùng trở nên chuyên biệt → handoff cho chuyên gia
-- Agent đạt capacity → handoff cho instance khác
-- Vấn đề phức tạp cần nhiều chuyên môn → handoff sau khi giải quyết một phần
-- Chuyển từ nghiên cứu sang triển khai → handoff cho kỹ sư
+- **Tham vấn agent khác**: agent hiện tại dùng `delegate` (hoặc `team_tasks` trong một team) và trả lời người dùng bằng kết quả nhận được. Hội thoại vẫn ở agent hiện tại.
+- **Định tuyến chat sang agent khác**: thêm một mục vào `bindings` trong gateway config, để tin nhắn mới từ chat đó đến agent bạn chọn. Xem [Định tuyến Agent](/agents-explained#định-tuyến-agent).
 
 ## Vòng lặp Đánh giá (Generator-Evaluator)
 
@@ -285,15 +227,15 @@ Với công việc lặp đi lặp lại, dùng mẫu evaluate với task creati
 
 ## Cập nhật Tiến độ
 
-Với delegation bất đồng bộ, lead nhận cập nhật nhóm định kỳ (nếu thông báo tiến độ được bật cho team):
+Team có thể đăng cập nhật task vào chat nơi task được tạo. Tin nhắn được gửi khi có sự kiện xảy ra với task (được dispatch, báo cáo tiến độ, hoàn thành, thất bại), không theo chu kỳ thời gian:
 
 ```
-🏗 Your team is working on it...
-- Data Analyst (analyst_agent): 2m15s
-- Report Writer (writer_agent): 45s
+📋 Task #3 "Analyze Q1 report" → dispatched to analyst_agent
+⏳ Task #3 "Analyze Q1 report": 50% — comparing competitors
+✅ Task #3 "Analyze Q1 report" completed
 ```
 
-**Khoảng thời gian**: 30 giây. Bật/tắt qua team settings (`progress_notifications`).
+Object `notifications` trong team settings quyết định event nào được gửi. Thông báo tiến độ và thất bại tắt theo mặc định. Xem [Cấu hình Thông báo Team](./team-messaging.md#cấu-hình-thông-báo-team).
 
 ## Thực hành Tốt nhất
 
@@ -301,8 +243,7 @@ Với delegation bất đồng bộ, lead nhận cập nhật nhóm định kỳ
 2. **Không dùng `spawn` để delegation**: `spawn` chỉ dùng cho self-clone, không dùng cho team member
 3. **Tạo nhiều task trong một turn**: chúng dispatch song song sau turn
 4. **Dùng `blocked_by`**: phối hợp thứ tự task với dependency
-5. **Dùng `spawn(action=wait)`**: khi lead cần tất cả kết quả trước khi tiếp tục
-6. **Xử lý handoff khéo léo**: Thông báo người dùng về việc chuyển giao; truyền context
-7. **Đặt giới hạn vòng lặp trong hướng dẫn**: Tránh vòng lặp evaluate vô hạn
+5. **Dùng `spawn(action=wait)`**: khi lead cần tất cả kết quả của subagent trước khi tiếp tục
+6. **Đặt giới hạn vòng lặp trong hướng dẫn**: Tránh vòng lặp evaluate vô hạn
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

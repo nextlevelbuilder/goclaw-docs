@@ -1,24 +1,24 @@
 # Context Files
 
-> The 8 markdown files that define an agent's personality, knowledge, and behavior.
+> The markdown files that define an agent's personality, knowledge, and behavior.
 
 ## Overview
 
-Each agent loads context files that define how it thinks and acts. These files are stored at two levels: **agent-level** (shared across users on predefined agents) and **per-user** (customized for each user on open agents). Files are loaded in order and injected into the system prompt before each request.
+Each agent loads context files that define how it thinks and acts. These files are stored at two levels: **agent-level** (shared across users on predefined agents) and **per-user** (customized for each user on open agents). Files are loaded from the database and injected into the system prompt before each request. How many are loaded depends on the prompt mode — see [File Loading Order](#file-loading-order).
 
 ## Files at a Glance
 
 | File | Purpose | Scope | Open | Predefined | Deletable |
 |------|---------|-------|------|-----------|-----------|
 | **AGENTS.md** | Operating instructions & conversational style | Shared | Per-user | Agent-level | No |
-| **SOUL.md** | Personality, tone, boundaries, expertise | Per-user | Per-user | Agent-level | No |
+| **SOUL.md** | Personality, tone, boundaries | Per-user | Per-user | Agent-level | No |
 | **CAPABILITIES.md** | Domain knowledge, technical skills, specialized expertise | Per-user | Per-user | Agent-level | No |
 | **IDENTITY.md** | Name, creature, emoji, vibe | Per-user | Per-user | Agent-level | No |
-| **TOOLS.md** | Local tool notes (camera names, SSH hosts) | Per-user | Per-user (loaded from workspace; not template-seeded by default) | Agent-level | No |
+| **TOOLS.md** | Local tool notes (camera names, SSH hosts) | Workspace file | Not a context file (never seeded or put in the prompt) | Not a context file | Yes |
 | **USER.md** | About the human user | Per-user | Per-user | Per-user | No |
 | **USER_PREDEFINED.md** | Baseline user-handling rules | Agent-level | N/A | Agent-level | No |
 | **BOOTSTRAP.md** | First-run ritual (deleted when complete) | Per-user | Per-user | Per-user | Yes |
-| **MEMORY.md** | Long-term curated memory | Per-user | Per-user | Per-user | No |
+| **MEMORY.md** | Long-term curated memory (memory system; not put in the prompt) | Per-user | Per-user | Per-user | No |
 
 ## Detailed Walkthrough
 
@@ -63,7 +63,7 @@ Stay silent when:
 
 ### SOUL.md
 
-**Purpose:** Who you are. Personality, tone, boundaries, expertise, vibe.
+**Purpose:** Who you are. Personality, tone, boundaries, vibe. Domain expertise belongs in CAPABILITIES.md.
 
 **Who writes it:** LLM during summoning (predefined) or user during bootstrap (open).
 
@@ -97,9 +97,7 @@ Not a corporate drone. Not a sycophant. Just good.
 - **Opinions:** Express perspectives. Neutral is boring.
 - **Length:** Default short. Go deep when it matters.
 
-## Expertise
-
-_(Domain-specific knowledge goes here: coding standards, image generation techniques, writing styles, specialized keywords, etc.)_
+_(For domain expertise and technical skills, see CAPABILITIES.md)_
 ```
 
 **Open agent:** Per-user (generated on first chat, customizable)
@@ -109,7 +107,7 @@ _(Domain-specific knowledge goes here: coding standards, image generation techni
 
 **Purpose:** What you can do. Domain expertise, technical skills, tools, and methodologies.
 
-**Who writes it:** Seeded from template at agent creation; updated by the agent via self-evolution or manual edits.
+**Who writes it:** LLM during summoning (predefined), or seeded from template; updated by the agent via self-evolution or manual edits.
 
 **Template content:**
 ```markdown
@@ -191,8 +189,7 @@ _Updated by evolution or user edits. Focus on what you DO, not who you ARE (that
 - phone → Personal iPhone 14 Pro
 ```
 
-**Open agent:** Loaded from the per-user workspace directory at runtime. Not template-seeded — create the file manually and it will be picked up automatically on the next run.
-**Predefined agent:** Agent-level (shared notes about common tools)
+**Open and predefined agents:** GoClaw does not seed this file and does not inject it into the system prompt. A `TOOLS.md` in the workspace is an ordinary file that the agent sees only if it reads it with `read_file`. For notes that must always be in the prompt, use AGENTS.md or CAPABILITIES.md.
 
 ### USER.md
 
@@ -297,47 +294,51 @@ write_file("BOOTSTRAP.md", "")
 
 ## Virtual Context Files
 
-In addition to the 7 editable context files, GoClaw injects several **virtual context files** at runtime. These are dynamically generated from system state — they are never stored on disk and cannot be manually edited:
+In addition to the editable context files, GoClaw injects **virtual context files** at runtime. These are dynamically generated from system state — they are never stored on disk and cannot be manually edited:
 
 | File | Purpose | When injected |
 |------|---------|--------------|
-| **DELEGATION.md** | Task delegation context passed from a parent agent to a spawned subagent | When agent is spawned with a delegated task |
-| **TEAM.md** | Team orchestration instructions — lead gets full orchestration guide; members get simplified role + workspace info | When agent belongs to a team |
-| **AVAILABILITY.md** | Member availability and status for team coordination | When team context is active |
+| **TEAM.md** | Team orchestration instructions — lead gets full orchestration guide; members get a shorter guide for working on a task | When agent belongs to a team: leads in every full-mode session, members only in sessions started by a dispatched task |
+| **AVAILABILITY.md** | One line telling the agent that it is not in a team and must not use `team_tasks` | When agent does not belong to a team |
 
-These files appear in the system prompt alongside regular context files but originate from runtime state, not the filesystem.
+These files appear in the system prompt alongside regular context files but originate from runtime state, not the filesystem. Agents with agent links also get a `## Delegation Targets` section in the system prompt that lists the linked agents; it is a prompt section, not a file.
 
 ## File Loading Order
 
-Files are loaded in this order and concatenated into the system prompt:
+In full mode, files are placed in the system prompt in three groups:
 
-1. **AGENTS.md** — how to operate
-2. **SOUL.md** — who you are
-3. **CAPABILITIES.md** — what you can do
-4. **IDENTITY.md** — name, emoji
-5. **TOOLS.md** — local notes
-6. **USER.md** — about the user
-7. **BOOTSTRAP.md** — first-run ritual (optional, deleted when complete)
-8. **MEMORY.md** — long-term memory (optional)
+1. **SOUL.md, IDENTITY.md** — persona, near the start of the prompt
+2. **AGENTS.md, AGENTS_CORE.md, AGENTS_TASK.md, CAPABILITIES.md, USER_PREDEFINED.md** — stable files, above the prompt cache boundary
+3. **USER.md, BOOTSTRAP.md**, and the virtual files — dynamic files, below the cache boundary
 
-Subagent and cron sessions load only: AGENTS.md, TOOLS.md (minimal context).
+Other prompt modes load fewer files:
 
-> **Persona injection:** SOUL.md and IDENTITY.md are injected **twice** in the system prompt — once early (primacy zone) to establish identity, and once at the end (recency zone) as a brief reminder to prevent persona drift in long conversations.
+| Mode | Used for | Files loaded |
+|------|----------|--------------|
+| `full` | Normal chats (default) | All |
+| `task` | Cron sessions | AGENTS_TASK.md, CAPABILITIES.md, SOUL.md, IDENTITY.md |
+| `minimal` | Heartbeat sessions | AGENTS_CORE.md, CAPABILITIES.md |
+| `none` | Agents configured with this mode | None |
+
+Subagents started with `spawn` get their own prompt and no context files. MEMORY.md is never injected: the agent reads it with `memory_search` and `memory_get`.
+
+> **Persona injection:** In full mode, SOUL.md and IDENTITY.md appear **twice** in the system prompt — in full once early (primacy zone) to establish identity, and at the end (recency zone) a brief reminder refers back to them to prevent persona drift in long conversations.
 
 ## Examples
 
 ### Open Agent Bootstrap Flow
 
-New user starts a chat with `researcher` (open agent):
+New user starts a chat with `researcher` (an existing open agent — new agents are always predefined):
 
-1. Templates seeded to user's workspace:
+1. Templates seeded to the user's context files in the database:
    ```
    AGENTS.md → "How you operate" (default)
    SOUL.md → "Be helpful, have opinions" (default)
    IDENTITY.md → blank (ready for user input)
    USER.md → blank
    BOOTSTRAP.md → "Who am I?" ritual
-   TOOLS.md → not template-seeded (create manually in workspace if needed; loaded automatically if present)
+   CAPABILITIES.md → blank (domain expertise)
+   AGENTS_CORE.md, AGENTS_TASK.md → operating rules for minimal and task mode
    ```
 
 2. Agent initiates bootstrap conversation:
@@ -348,12 +349,12 @@ New user starts a chat with `researcher` (open agent):
    - `SOUL.md` → Rewritten in user's language with custom personality
    - `USER.md` → "I'm Alice, biotech founder in EST timezone"
 
-4. User marks complete:
+4. Agent marks complete:
    ```go
    write_file("BOOTSTRAP.md", "")
    ```
 
-5. On next chat, BOOTSTRAP.md is empty (skipped in prompt), and personality is locked in.
+5. This deletes BOOTSTRAP.md for the user, so it is not in the prompt on the next chat, and personality is locked in.
 
 ### Predefined Agent: FAQ Bot
 
@@ -365,9 +366,7 @@ FAQ bot creation with summoning:
      -d '{
        "agent_key": "faq-bot",
        "agent_type": "predefined",
-       "other_config": {
-         "description": "Friendly FAQ bot that answers product questions. Patient, helpful, multilingual."
-       }
+       "agent_description": "Friendly FAQ bot that answers product questions. Patient, helpful, multilingual."
      }'
    ```
 
@@ -398,10 +397,10 @@ FAQ bot creation with summoning:
 
 | Problem | Solution |
 |---------|----------|
-| Context file not appearing in system prompt | Check if the file name is in the `standardFiles` allowlist. Only recognized files are loaded |
+| Context file not appearing in system prompt | Check the prompt mode — task and minimal modes load only some files. Files on disk are not loaded; set the file in the dashboard or with `agents.files.set` |
 | BOOTSTRAP.md keeps running | It should auto-delete after first run. If it persists, check that the agent has write access to delete it |
 | Changes to SOUL.md not taking effect | In predefined mode, SOUL.md is agent-level. Per-user edits go to USER.md instead |
-| System prompt too long | Reduce content in context files. The truncation pipeline cuts from least to most important |
+| System prompt too long | Reduce content in context files. They are injected whole at any size, with no automatic truncation |
 
 ## What's Next
 

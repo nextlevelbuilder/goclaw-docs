@@ -1,6 +1,6 @@
 # Agent Teams Documentation
 
-Agent teams enable multi-agent collaboration with a shared task board, mailbox, and coordinated delegation system.
+Agent teams enable multi-agent collaboration with a shared task board, task comments, and coordinated delegation.
 
 ## Quick Navigation
 
@@ -11,8 +11,8 @@ Agent teams enable multi-agent collaboration with a shared task board, mailbox, 
    - Comparison with other delegation models
 
 2. **[Creating & Managing Teams](/teams-creating)** (169 lines)
-   - Create teams via API/CLI/Dashboard
-   - Auto-delegation link creation
+   - Create teams via the dashboard or WebSocket API
+   - Optional agent links for `delegate`
    - Manage membership
    - Team settings and access control
    - TEAM.md injection
@@ -25,18 +25,18 @@ Agent teams enable multi-agent collaboration with a shared task board, mailbox, 
    - Pagination and user scoping
 
 4. **[Team Messaging](/teams-messaging)** (156 lines)
-   - `team_message` tool actions
-   - Direct messages and broadcasts
-   - Message routing via bus
-   - Event broadcasting
+   - Task comments and blocker escalation
+   - Member requests
+   - Domain and WebSocket events
+   - Notification settings
    - Best practices
 
 5. **[Delegation & Handoff](/teams-delegation)** (297 lines)
-   - Mandatory task linking
-   - Sync vs async delegation
+   - Task-based delegation
+   - The `delegate` tool (sync and async)
    - Parallel batching
-   - Delegation search (hybrid FTS + semantic)
-   - Handoff for conversation transfer
+   - Delegation targets in the system prompt
+   - Routing a chat to another agent
    - Evaluate loop pattern
    - Access control and concurrency limits
 
@@ -44,25 +44,21 @@ Agent teams enable multi-agent collaboration with a shared task board, mailbox, 
 
 **Lead Agent**: Orchestrates work, creates tasks, delegates to members, synthesizes results. Receives `TEAM.md` with full instructions.
 
-**Member Agents**: Execute delegated work, claim tasks, report results. Access context via tools.
+**Member Agents**: Execute dispatched tasks, report progress and results. Access context via tools.
 
 **Task Board**: Shared work tracker with priorities, dependencies, and lifecycle tracking.
 
-**Mailbox**: Direct messages, broadcasts, real-time delivery via message bus.
+**Task comments**: Notes and blocker reports that members and the lead leave on a task.
 
-**Delegation**: Parent spawns work on child agents with mandatory task linking.
-
-**Handoff**: Transfer conversation control without interrupting user session.
+**Delegation**: The lead assigns tasks to members with `team_tasks`; agents joined by an agent link can also use `delegate`.
 
 ## Tool Reference
 
 | Tool | Actions | Users |
 |------|---------|-------|
-| `team_tasks` | list, get, create, claim, complete, cancel, search | All team members |
-| `team_message` | send, broadcast, read | All team members |
+| `team_tasks` | list, get, create, claim, complete, cancel, search, comment, progress, and more | All team members |
 | `spawn` | (action implicit) | Lead only |
-| `handoff` | transfer, clear | Any agent |
-| `delegate_search` | (action implicit) | Agents with many targets |
+| `delegate` | (action implicit) | Agents with an agent link to the target |
 
 ## Implementation Files
 
@@ -70,9 +66,8 @@ GoClaw source files (read-only reference):
 
 - `internal/tools/team_tool_manager.go` - Shared backend
 - `internal/tools/team_tasks_tool.go` - Task board tool
-- `internal/tools/team_message_tool.go` - Mailbox tool
-- `internal/tools/delegate*.go` - Delegation system
-- `internal/tools/handoff_tool.go` - Handoff tool
+- `internal/tools/team_tasks_mutations.go` - Task comments, progress, attachments
+- `internal/tools/delegate_tool.go` - `delegate` tool
 - `internal/store/pg/teams.go` - PostgreSQL implementation
 
 ## Getting Started
@@ -98,17 +93,17 @@ GoClaw source files (read-only reference):
 4. Reviews feedback
 5. Loops back if needed
 
-### Conversation Handoff
+### Specialist Question (linked agents)
 1. User asks specialist question
 2. Current agent recognizes expertise gap
-3. Uses `handoff` to transfer to specialist
-4. Specialist continues naturally
-5. User doesn't notice the switch
+3. Uses `delegate` to send the question to a linked specialist
+4. Specialist's answer comes back to the current agent
+5. Current agent replies to the user
 
 ## Design Philosophy
 
-- **Lead-centric**: Only lead gets full TEAM.md; members are kept lean
-- **Mandatory tracking**: Every delegation links to a task
+- **Lead-centric**: Lead gets the full TEAM.md; members get a shorter version in their task sessions
+- **Task tracking**: Work assigned through `team_tasks` is tracked on the board
 - **Auto-completion**: No manual state management
 - **Parallel batching**: Efficient result aggregation
 - **Fail-open**: Access control defaults to open if malformed

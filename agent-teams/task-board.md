@@ -1,6 +1,6 @@
 # Task Board
 
-The task board is a shared work tracker accessible to all team members. Tasks can be created with priorities, dependencies, and blocking constraints. Members claim pending tasks, work independently, and mark them complete with results.
+The task board is a shared work tracker accessible to all team members. Tasks can be created with priorities, dependencies, and blocking constraints. The lead creates tasks with an assignee, the system dispatches them automatically after the lead's turn, and members work independently and mark them complete with results.
 
 The dashboard renders the board as a **Kanban layout** with columns per status. The board toolbar includes a workspace button and agent emoji display for quick identification of who owns each task.
 
@@ -8,21 +8,25 @@ The dashboard renders the board as a **Kanban layout** with columns per status. 
 
 ```mermaid
 flowchart TD
-    PENDING["Pending<br/>(just created, ready to claim)"] -->|claim| IN_PROGRESS["In Progress<br/>(agent working)"]
+    PENDING["Pending<br/>(just created)"] -->|dispatch or claim| IN_PROGRESS["In Progress<br/>(agent working)"]
     PENDING -->|blocked_by set| BLOCKED["Blocked<br/>(waiting for dependencies)"]
-    BLOCKED -->|all blockers done| PENDING
+    BLOCKED -->|all blockers finished| PENDING
     IN_PROGRESS -->|complete| COMPLETED["Completed<br/>(with result)"]
     IN_PROGRESS -->|review| IN_REVIEW["In Review<br/>(awaiting approval)"]
     IN_REVIEW -->|approve| COMPLETED
-    IN_REVIEW -->|reject| CANCELLED["Cancelled"]
+    IN_REVIEW -->|reject by lead| IN_PROGRESS
+    IN_REVIEW -->|reject in dashboard| CANCELLED["Cancelled"]
     PENDING -->|cancel| CANCELLED
     IN_PROGRESS -->|cancel| CANCELLED
     IN_PROGRESS -->|agent error| FAILED["Failed<br/>(error)"]
-    PENDING -->|system failure| STALE["Stale<br/>(timed out)"]
-    IN_PROGRESS -->|system failure| STALE
-    FAILED -->|retry| PENDING
-    STALE -->|retry| PENDING
+    IN_PROGRESS -->|lock expired| PENDING
+    PENDING -->|over 2 hours| STALE["Stale<br/>(timed out)"]
+    IN_REVIEW -->|over 4 hours| STALE
+    FAILED -->|retry| IN_PROGRESS
+    STALE -->|retry| IN_PROGRESS
 ```
+
+The lock-expired and stale transitions, like follow-up reminders, run only for teams whose settings contain `"version": 2` (see [Team Settings](./creating-managing-teams.md#team-settings--access-control)).
 
 ## Core Tool: `team_tasks`
 
@@ -33,22 +37,22 @@ All team members access the task board via the `team_tasks` tool. Available acti
 | `list` | `action` | Show tasks (default filter: all statuses; page size: 30) |
 | `get` | `action`, `task_id` | Get full task detail with comments, events, attachments (result: 8,000 char limit) |
 | `create` | `action`, `subject`, `assignee` | Create new task (lead only); `assignee` is **mandatory**; optional: `description`, `priority`, `blocked_by`, `require_approval` |
-| `claim` | `action`, `task_id` | Atomically claim a pending task |
+| `claim` | `action`, `task_id` | Atomically claim a pending task that has no owner (tasks created through this tool always have one) |
 | `complete` | `action`, `task_id`, `result` | Mark task done with result summary |
 | `cancel` | `action`, `task_id` | Cancel task (lead only); optional: `text` (reason) |
-| `assign` | `action`, `task_id`, `assignee` | Admin-assign a pending task to an agent |
-| `search` | `action`, `query` | Full-text search over subject + description (check before creating to avoid duplicates) |
+| `search` | `action`, `query` | Hybrid search (full-text, plus embeddings when an embedding provider is configured); returns up to 5 tasks (check before creating to avoid duplicates) |
 | `review` | `action`, `task_id` | Submit in-progress task for review; transitions to `in_review` (owner only) |
 | `approve` | `action`, `task_id` | Approve a task in review → `completed` (lead/admin only) |
-| `reject` | `action`, `task_id` | Reject a task in review → `cancelled` with reason injected to lead (lead/admin only); optional: `text` |
-| `comment` | `action`, `task_id`, `text` | Add a comment; use `type="blocker"` to flag a blocker (triggers auto-fail + lead escalation) |
+| `reject` | `action`, `task_id` | Reject a task in review (lead only): the task is dispatched again to its assignee, and becomes `cancelled` only if it has no assignee or cannot be reset; optional: `text` (reason, saved as a comment) |
+| `comment` | `action`, `task_id`, `text` | Add a comment; use `type="blocker"` to flag a blocker (auto-fails the task + escalates to the lead) |
 | `progress` | `action`, `task_id`, `percent` | Update progress 0-100 (owner only); optional: `text` (step description) |
 | `update` | `action`, `task_id` | Update task subject or description (lead only) |
-| `attach` | `action`, `task_id`, `file_id` | Attach a workspace file to a task |
+| `attach` | `action`, `task_id`, `path` | Attach a workspace file to a task; `path` is relative to the team workspace |
 | `ask_user` | `action`, `task_id`, `text` | Set a periodic follow-up reminder sent to user (owner only) |
-| `clear_followup` | `action`, `task_id` | Clear ask_user reminders (owner or lead) |
-| `retry` | `action`, `task_id` | Re-dispatch a `stale` or `failed` task back to `pending` (admin/lead) |
-| `delete` | `action`, `task_id` | Hard-delete a task in terminal status (completed/cancelled/failed) from the board |
+| `clear_ask_user` | `action`, `task_id` | Clear ask_user reminders (owner or lead) |
+| `retry` | `action`, `task_id` | Re-dispatch a `stale` or `failed` task to its assignee right away; status becomes `in_progress` (lead only) |
+
+Assigning and deleting tasks are not `team_tasks` actions. Do them in the dashboard, or with the WebSocket methods `teams.tasks.assign` and `teams.tasks.delete`.
 
 ## Create a Task
 
@@ -56,9 +60,7 @@ All team members access the task board via the `team_tasks` tool. Available acti
 
 > **Note**: The `assignee` field is **mandatory** at task creation. Omitting it returns an error: `"assignee is required — specify which team member should handle this task"`.
 
-> **Note**: Agents must call `search` before `create` to avoid duplicate tasks. Creating without checking first returns an error prompting the search.
-
-> **Note**: Team V2 leads cannot manually create tasks before a spawn has been issued in the current turn — this prevents premature task creation that breaks the structured orchestration flow.
+> **Note**: Agents must call `search` or `list` before `create` to avoid duplicate tasks. Creating without checking first returns an error prompting the search.
 
 ```json
 {
@@ -73,10 +75,10 @@ All team members access the task board via the `team_tasks` tool. Available acti
 
 **Response**:
 ```
-Task created: Extract key points from research paper (id=<uuid>, identifier=TSK-1, status=pending)
+Task created: Extract key points from research paper (id=<uuid>, task_number=1, status=pending, assignee=Researcher)
 ```
 
-The `identifier` field (e.g. `TSK-1`) is a short human-readable reference generated from the team name prefix and task number.
+Each task also gets an `identifier` (e.g. `T-001-ab12`), a short human-readable reference built from the task number and the last 4 characters of the task ID. It appears in `list`, `search`, and `get` results.
 
 **With dependencies** (blocked_by):
 
@@ -90,7 +92,7 @@ The `identifier` field (e.g. `TSK-1`) is a short human-readable reference genera
 }
 ```
 
-This task stays `blocked` until the first task is `completed`. When you complete the blocker, this task automatically transitions to `pending` and becomes claimable.
+This task stays `blocked` until the first task finishes. When the blocker is completed, failed, or cancelled, this task automatically transitions to `pending` and is dispatched to its assignee.
 
 **With approval required** (require_approval):
 
@@ -103,11 +105,13 @@ This task stays `blocked` until the first task is `completed`. When you complete
 }
 ```
 
-Task starts in `pending` status with `require_approval` flag set. After the member calls `review`, it enters `in_review` and must be approved before completing.
+The task is created directly in `in_review` and is not dispatched to the assignee. Approving it moves it straight to `completed`, so the member does no work on it. To have a member do the work and then wait for approval, leave `require_approval` out and tell the member to call `review` — see [Review Workflow](#review-workflow).
 
 ## Claim & Complete a Task
 
-**Member claims a pending task**:
+**Dispatched tasks need no claim**: they are already `in_progress` and owned by the member who receives them. Claiming applies only to pending tasks with no owner, such as unassigned tasks created in the dashboard.
+
+**Member claims an unassigned pending task**:
 
 ```json
 {
@@ -128,41 +132,41 @@ Task starts in `pending` status with `require_approval` flag set. After the memb
 }
 ```
 
-**Auto-claim**: You can skip the claim step. Calling `complete` on a pending task auto-claims it (one API call instead of two).
+**Auto-claim**: You can skip the claim step. Calling `complete` on an unassigned pending task auto-claims it (one API call instead of two).
 
-> **Note**: Delegate agents cannot call `complete` directly — their results are auto-completed when delegation finishes.
+> **Note**: Members are told to call `complete` when they finish a dispatched task. If a member's run ends normally without calling `complete` or `review`, the system completes the task with the member's final response. If the run ends with an error, the task becomes `failed`.
 
 ## Task Delete
 
-Terminal-status tasks (completed, cancelled, failed) can be hard-deleted from the board:
+Terminal-status tasks (completed, cancelled, failed) can be hard-deleted from the board. Use the delete button in the dashboard's task detail view, or the WebSocket method `teams.tasks.delete`:
 
 ```json
 {
-  "action": "delete",
-  "task_id": "550e8400-e29b-41d4-a716-446655440000"
+  "teamId": "123e4567-e89b-12d3-a456-426614174000",
+  "taskId": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
 
-Delete is only permitted when the task is in a terminal state. Attempting to delete an active task returns an error. The dashboard also exposes a delete button in the task detail view. A `team.task.deleted` WebSocket event is emitted on success.
+Agents cannot delete tasks: `team_tasks` has no `delete` action. Delete is only permitted when the task is in a terminal state. Attempting to delete an active task returns an error. A `team.task.deleted` WebSocket event is emitted on success.
 
 ## Task Dependencies & Auto-Unblock
 
 When you create a task with `blocked_by: [task_A, task_B]`:
 - Task status is set to `blocked`
 - Task remains unclaimable
-- When **all** blockers are `completed`, task automatically transitions to `pending`
-- Members are notified the task is ready
+- When **all** blockers have finished, task automatically transitions to `pending` and is dispatched to its assignee
+- `failed` and `cancelled` blockers count as finished too, so a dependent task can run without its prerequisite's result
 
 ```mermaid
 flowchart LR
-    A["Task A<br/>Research"] -->|complete| A_DONE["Task A: completed"]
-    B["Task B<br/>Analysis"] -->|complete| B_DONE["Task B: completed"]
+    A["Task A<br/>Research"] -->|complete, fail, or cancel| A_DONE["Task A: finished"]
+    B["Task B<br/>Analysis"] -->|complete, fail, or cancel| B_DONE["Task B: finished"]
 
     C["Task C: blocked<br/>blockers=[A,B]"]
 
     A_DONE --> UNBLOCK["Check blockers"]
     B_DONE --> UNBLOCK
-    UNBLOCK -->|all done| C_READY["Task C: pending<br/>(ready to claim)"]
+    UNBLOCK -->|all done| C_READY["Task C: pending<br/>(then dispatched)"]
 ```
 
 **Blocked_by validation**: The system validates that `blocked_by` references do not create circular dependencies or reference tasks in terminal states that would make the block unresolvable.
@@ -195,36 +199,21 @@ The lead can then fix the issue and re-dispatch:
 }
 ```
 
-Blocker escalation is enabled by default. Disable per-team via settings: `{"blocker_escalation": {"enabled": false}}`.
+The escalation message is enabled by default. Turn it off per team via settings: `{"blocker_escalation": {"enabled": false}}`. This disables only step 4: the task still auto-fails.
 
 ## Review Workflow
 
-For tasks requiring human approval, set `require_approval: true` at creation:
+When a member's work needs approval, ask for it in the task description so that the member calls `review` instead of `complete`:
 
 1. **Member submits**: `action="review"` → task moves to `in_review`
-2. **Human approves** (dashboard): `action="approve"` → task moves to `completed`
-3. **Human rejects** (dashboard): `action="reject"` → task moves to `cancelled`; lead receives notification with reason
+2. **Lead or human approves** (`action="approve"`, or the dashboard) → task moves to `completed`
+3. **Rejection** depends on who rejects:
+   - **Lead** (`action="reject"`) → the reason is saved as a comment and the task is dispatched again to its assignee
+   - **Human** (dashboard) → task moves to `cancelled` with the reason; it is not dispatched again
 
-Without `require_approval`, tasks move directly to `completed` after `complete` (no in_review stage).
+If the member calls `complete` instead, the task moves directly to `completed` (no in_review stage).
 
 **Filtering**: The dashboard supports filtering by all task statuses including `in_review`, `cancelled`, and `failed`. The default status filter shows **all** tasks (page size: 30).
-
-## Task Snapshots
-
-Completed tasks automatically store snapshots in their `metadata` field for board visualization:
-
-```json
-{
-  "snapshot": {
-    "completed_at": "2026-03-16T12:34:56Z",
-    "result_preview": "First 100 chars of result...",
-    "final_status": "completed",
-    "ai_summary": "Brief AI-generated summary of what was accomplished"
-  }
-}
-```
-
-The Kanban board displays these snapshots as cards, allowing users to review completed work at a glance without opening the full task detail.
 
 ## List & Search
 
@@ -250,7 +239,7 @@ Valid `status` filter values:
 | Value | Returns |
 |-------|---------|
 | `""` or `"all"` (default) | All tasks regardless of status |
-| `"active"` | Active tasks: pending, in_progress, blocked |
+| `"active"` | Everything except completed and cancelled: pending, in_progress, blocked, in_review, failed, stale |
 | `"completed"` | Completed and cancelled tasks |
 | `"in_review"` | Tasks awaiting approval |
 
@@ -263,7 +252,7 @@ Valid `status` filter values:
 }
 ```
 
-Results show snippet (500 char max) of full result. Use `action=get` for complete result.
+Returns at most 5 matching tasks, without their result text. Use `action=get` for the result.
 
 ## Priority & Ordering
 
@@ -288,7 +277,7 @@ Access differs by channel:
 Results are truncated:
 - `action=list`: Results not shown (use `get` for full)
 - `action=get`: 8,000 characters max
-- `action=search`: 500 character snippets
+- `action=search`: Up to 5 tasks, results not shown (use `get` for full)
 
 ## Get Full Task Details
 
@@ -300,7 +289,7 @@ Results are truncated:
 ```
 
 **Response** includes:
-- Full task metadata (including `identifier`, `task_number`, `progress_percent`, snapshot)
+- Full task metadata (including `identifier`, `status`, `priority`, `progress_percent`)
 - Complete result text (truncated at 8,000 chars if needed)
 - Owner agent key and display name with emoji
 - Timestamps
@@ -331,17 +320,17 @@ Task dispatch uses a post-turn queue to avoid race conditions: tasks created by 
 
 - Dependencies set via `blocked_by` are fully resolved before any dispatch fires
 - Only one task per assignee is dispatched per round (priority-ordered) to prevent cancellation conflicts
-- Completed blocker results are automatically appended to the dispatch content for unblocked tasks
+- Results of finished blockers are automatically appended to the dispatch content for unblocked tasks
 
 ## Best Practices
 
-1. **Create tasks first**: Always create a task before delegating work (lead only)
+1. **Create tasks together**: Create all related tasks in one turn (lead only)
 2. **Always set assignee**: The `assignee` field is mandatory — specify the team member at creation
 3. **Search before creating**: Use `action=search` to check for similar tasks before creating to avoid duplicates
 4. **Use priority**: Set priority based on urgency (100 = urgent, 10 = high, 0 = normal)
 5. **Add dependencies**: Link related tasks with `blocked_by` to enforce order
 6. **Include context**: Write clear descriptions so members know what to do
 7. **Use blocker comments**: If stuck, post a `type="blocker"` comment — the lead is automatically notified
-8. **Delete completed clutter**: Use `action=delete` on terminal tasks to keep the board clean
+8. **Delete completed clutter**: Delete terminal tasks in the dashboard to keep the board clean
 
 <!-- goclaw-source: 050aafc9 | updated: 2026-04-09 -->

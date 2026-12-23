@@ -8,11 +8,11 @@
 
 `TOOLS.md` 是你的 agent 的**你的设置备忘单**。技能定义工具_通常_如何工作；此文件记录你环境独有的具体信息。
 
-GoClaw 在系统提示的**项目上下文**部分加载此文件。它也在**最小模式**（子 agent、cron 会话）中加载——所以这里的笔记对自动化任务也可用。
+GoClaw **不会**将此文件加载到系统提示中。创建 agent 时不会初始化它，也无法通过仪表盘或 `agents.files.set` 设置它。Agent 工作区中的 `TOOLS.md` 是普通文件：agent 只有通过 `read_file` 读取时才能看到它。
 
-**范围：**
-- Open agent：按用户（环境特定，每个用户私有）
-- 预定义 agent：agent 级别（关于该 agent 所有用户共用工具的共享笔记）
+要使用这些笔记，请选择其一：
+- **始终在提示中**：将其放入 `AGENTS.md` 或 `CAPABILITIES.md`，它们会作为上下文文件加载
+- **按需读取**：将 `TOOLS.md` 保留在工作区中，并在 `AGENTS.md` 中告诉 agent 在需要环境详情时读取它
 
 此文件故意是自由格式的——添加任何有助于 agent 完成工作的内容。
 
@@ -111,14 +111,14 @@ Add whatever helps you do your job. This is your cheat sheet.
 - **保持更新** — 过时的条目会让 agent 困惑。删除不再拥有的设备。
 - **具体一点** — "192.168.1.100, user: admin" 比 "home server" 更有用
 - **不要在这里放密钥** — SSH key、密码、API token 应放在环境变量或密钥管理器中，而不是纯文本 markdown 文件
-- **子 agent 也能看到** — 这里的笔记在 cron 任务和派生的子 agent 中也可用，对自动化任务很有用
+- **子 agent 和 cron 任务** — 它们同样不会自动看到此文件；请在任务或 cron 消息中包含所需详情，或告诉 agent 读取该文件
 
 ---
 
 ## 下一步
 
-- [上下文文件](../../../agents/context-files.md) — 全部 7 个上下文文件及其加载顺序
-- [系统提示结构](/system-prompt-anatomy) — TOOLS.md 在提示中的位置（包含最小模式）
+- [上下文文件](../../../agents/context-files.md) — 上下文文件及其加载顺序
+- [系统提示结构](/system-prompt-anatomy) — 每种提示模式加载哪些上下文文件
 - [AGENTS.md 模板](/template-agents) — 引用工具的操作指令
 
 <!-- goclaw-source: 050aafc9 | 更新: 2026-04-09 -->

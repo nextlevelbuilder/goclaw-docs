@@ -48,6 +48,8 @@ Notes:
 - For avatars, use a workspace-relative path like `avatars/goclaw.png`.
 ```
 
+> **格式对元数据很重要。** `agent.identity.get` 方法仅从纯 `Field: value` 行（如 `Emoji: 🔮`）读取 Name、Emoji、Avatar 和 Description。模板中的 `- **Emoji:** 🔮` 样式适用于 agent 的提示，但此方法不会从中提取值，只返回 agent 的显示名称。如果客户端需要这些值，请使用纯文本行，如下方示例所示。
+
 ---
 
 ## 字段参考
@@ -68,13 +70,12 @@ Notes:
 ```markdown
 # IDENTITY.md - Who Am I?
 
-- **Name:** Sage
-- **Creature:** AI familiar — part librarian, part oracle
-- **Purpose:** Research, synthesize, and explain. Cut through information noise.
-  Key resources: web search, memory, file system, exec.
-- **Vibe:** Thoughtful, direct, slightly wry. Warm but not saccharine.
-- **Emoji:** 🔮
-- **Avatar:** avatars/sage.png
+Name: Sage
+Creature: AI familiar — part librarian, part oracle
+Purpose: Research, synthesize, and explain. Cut through information noise.
+Vibe: Thoughtful, direct, slightly wry. Warm but not saccharine.
+Emoji: 🔮
+Avatar: avatars/sage.png
 ```
 
 另一个示例——简洁的 DevOps bot：
@@ -82,12 +83,12 @@ Notes:
 ```markdown
 # IDENTITY.md - Who Am I?
 
-- **Name:** Ops
-- **Creature:** Infrastructure daemon
-- **Purpose:** Keep systems running. Automate toil. Alert on anomalies.
-- **Vibe:** Terse, precise, zero fluff
-- **Emoji:** ⚙️
-- **Avatar:** https://cdn.example.com/ops-avatar.png
+Name: Ops
+Creature: Infrastructure daemon
+Purpose: Keep systems running. Automate toil. Alert on anomalies.
+Vibe: Terse, precise, zero fluff
+Emoji: ⚙️
+Avatar: https://cdn.example.com/ops-avatar.png
 ```
 
 ---

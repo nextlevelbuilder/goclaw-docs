@@ -22,13 +22,13 @@ graph TD
 
 | Tier | Storage | Content | Lifespan | Search |
 |------|---------|---------|---------|--------|
-| **L0 Working** | `memory_documents` + `memory_embeddings` | Agent-curated facts, auto-flush notes, dreaming output | Permanent until deleted | FTS + vector hybrid |
-| **L1 Episodic** | `episodic_summaries` | Session summaries, key topics, L0 abstracts (plus approved [passive channel facts](#passive-channel-memory-extraction)) | 90 days (configurable) | FTS + HNSW vector |
+| **L0 Working** | `memory_documents` + `memory_chunks` (text and embeddings) | Agent-curated facts, auto-flush notes, dreaming output | Permanent until deleted | FTS + vector hybrid |
+| **L1 Episodic** | `episodic_summaries` | Session summaries, key topics, L0 abstracts (plus approved [passive channel facts](#passive-channel-memory-extraction)) | 90 days | FTS + HNSW vector |
 | **L2 Semantic** | Knowledge Graph tables | Entities, relations, temporal validity windows | Permanent | Graph traversal |
 
 ### Tier Boundaries and Promotion Rules
 
-- **Session → L1**: When a session completes, `episodic_worker` summarizes it into an `episodic_summaries` row. Uses the compaction summary if available; otherwise calls the LLM with the session messages (30-second timeout, max 1,024 tokens).
+- **Session → L1**: After an agent run, `episodic_worker` summarizes the session into an `episodic_summaries` row, unless that session already has one (see [`episodic_worker`](#episodic_worker)). Uses the compaction summary if available; otherwise calls the LLM with the session messages (30-second timeout, max 1,024 tokens).
 - **L1 → L2**: After each episodic summary is created, `semantic_worker` extracts KG entities and relations from the summary text and ingests them into the knowledge graph with temporal validity (`valid_from` = now).
 - **L1 → L0**: When ≥5 unpromoted episodic entries accumulate for an agent/user pair, `dreaming_worker` synthesizes them into a long-term Markdown document written to `_system/dreaming/YYYYMMDD-consolidated.md` and marks the episodes as promoted.
 
@@ -38,7 +38,7 @@ graph TD
 graph LR
     W[Agent writes<br/>MEMORY.md or memory/*] --> CH[Chunk<br/>Split by paragraphs]
     CH --> EM[Embed<br/>Generate vectors]
-    EM --> DB[(PostgreSQL<br/>memory_documents +<br/>memory_embeddings)]
+    EM --> DB[(PostgreSQL<br/>memory_documents +<br/>memory_chunks)]
     Q[Agent queries memory] --> HS[Hybrid Search<br/>FTS + Vector]
     HS --> DB
     DB --> R[Ranked Results]
@@ -74,7 +74,7 @@ Results are then ranked:
 
 **Embedding cache**: The `embedding_cache` table is wired into the `IndexDocument` hot path. Repeated re-indexing of unchanged content reuses cached embeddings instead of calling the embedding provider, reducing latency and API cost.
 
-**Fallback behavior**: if per-user search returns no results, GoClaw falls back to the global memory pool. This applies to both `MEMORY.md` and `memory/*.md` files.
+**Scope**: every search covers the current user's documents and the agent's global documents together, then merges and ranks them as above. This applies to both `MEMORY.md` and `memory/*.md` files. `memory_get` is different: it reads the user's copy first and uses the global copy only when the user has none.
 
 ### Knowledge Graph Search
 
@@ -108,14 +108,14 @@ sequenceDiagram
 
 ### `episodic_worker`
 
-**Trigger**: `session.completed` event
-**Action**: Creates an `episodic_summaries` row for each completed session.
+**Trigger**: `session.completed` event, published after every agent run
+**Action**: Creates an `episodic_summaries` row for the session.
 
-- Checks `source_id` (`sessionKey:compactionCount`) to prevent duplicate summaries.
+- Checks `source_id` (`sessionKey:compactionCount`) to prevent duplicate summaries. The count is the number of mid-loop compactions in that one run, not in the whole session. Runs without a mid-loop compaction therefore share one `source_id`, and only the first of them creates a summary.
 - Uses the compaction summary if present; otherwise reads session messages and calls the LLM with a 30-second timeout.
 - Generates an **L0 abstract** — a 1-sentence extractive summary (~200 runes) for fast context injection, with no LLM call.
 - Extracts `key_topics` as capitalized proper noun phrases for FTS boosting.
-- Sets `expires_at` to 90 days from creation (configurable via `episodic_ttl_days`).
+- Sets `expires_at` to 90 days from creation.
 - Publishes `episodic.created` for downstream workers.
 
 ### `semantic_worker`
@@ -144,8 +144,8 @@ sequenceDiagram
 **Trigger**: `episodic.created` event
 **Action**: Consolidates unpromoted episodic summaries into long-term L0 memory.
 
-- **Debounce**: skips if already ran within the last 10 minutes for the same agent/user pair.
-- **Threshold**: requires ≥5 unpromoted episodic entries before running (configurable).
+- **Debounce**: skips if already ran within the last 10 minutes for the same agent/user pair (`memory_config.dreaming.debounce_ms`).
+- **Threshold**: requires ≥5 unpromoted episodic entries before running (`memory_config.dreaming.threshold`).
 - Fetches up to 10 unpromoted entries and calls the LLM to synthesize long-term facts (max 4,096 tokens).
 - Synthesis prompt extracts: user preferences, project facts, recurring patterns, key decisions.
 - Writes output to `_system/dreaming/YYYYMMDD-consolidated.md` in L0 memory and indexes it for search.
@@ -197,16 +197,29 @@ Enable it per channel instance under `config.passive_memory` (see [Channel Insta
 The **auto-injector** automatically surfaces relevant memories into the agent's system prompt at the start of each turn, before the LLM call.
 
 - **Interface**: `AutoInjector.Inject(ctx, InjectParams)` — called once per turn in the context build stage.
-- **How it works**: Checks the user's message against the memory index. Returns a formatted section for the system prompt (empty string if nothing is relevant). Budget: max ~200 tokens of L0 abstracts.
-- **Default parameters** (overridable per agent in `agents.settings` JSONB):
+- **How it works**: Checks the user's message against the memory index. Returns a formatted section for the system prompt (empty string if nothing is relevant). At most 5 L0 abstracts are injected; there is no token limit.
+- **Fixed values** (the same for every agent, with no setting to change them or turn them off):
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `auto_inject_enabled` | `true` | Enable/disable auto-injection |
-| `auto_inject_threshold` | `0.3` | Minimum relevance score (0–1) for a memory to be injected |
-| `auto_inject_max_tokens` | `200` | Token budget for injected memory section |
-| `episodic_ttl_days` | `90` | Days before episodic summaries expire |
-| `consolidation_enabled` | `true` | Enable/disable consolidation pipeline |
+| Behavior | Value |
+|----------|-------|
+| Auto-injection and consolidation | Always on |
+| Minimum relevance score (0–1) for a memory to be injected | `0.3` |
+| Maximum memories injected per turn | `5` |
+| Lifetime of episodic summaries | 90 days |
+
+The one part of the pipeline you can tune per agent is the dreaming worker, under `memory_config.dreaming`:
+
+```json
+{
+  "memory_config": {
+    "dreaming": {
+      "enabled": true,
+      "threshold": 5,
+      "debounce_ms": 600000
+    }
+  }
+}
+```
 
 The injector returns an `InjectResult` with observability fields: `MatchCount`, `Injected`, and `TopScore`.
 
@@ -231,7 +244,7 @@ Memory is for things worth remembering forever. Sessions are for conversation fl
 
 During [auto-compaction](../core-concepts/sessions-and-history.md), GoClaw extracts important facts from the conversation and saves them to memory before summarizing the history.
 
-- **Trigger**: >50 messages OR >85% context window (either condition triggers compaction)
+- **Trigger**: after a run, when estimated history tokens exceed 85% of the context window; or during a run, when history no longer fits its budget (see [Mid-Loop Compaction](../core-concepts/sessions-and-history.md#mid-loop-compaction)). The number of messages does not matter
 - **Process**: Synchronous flush, max 5 iterations, 90-second timeout
 - **What's saved**: Key facts, user preferences, decisions, action items
 - **Order**: Memory flush runs **before** history compaction — facts are persisted first, then history is summarized and truncated
@@ -248,7 +261,7 @@ GoClaw recognizes four memory file types:
 
 | File | Role | Notes |
 |---|---|---|
-| `MEMORY.md` | Curated memory (Markdown) | Primary file; auto-included in system prompt |
+| `MEMORY.md` | Curated memory (Markdown) | Primary file; not included in the system prompt — the agent reads it with `memory_search` or `memory_get` |
 | `memory.md` | Fallback for `MEMORY.md` | Checked if `MEMORY.md` is absent |
 | `MEMORY.json` | Machine-readable index | Deprecated — no longer recommended |
 | Inline (`memory/*.md`) | Date-stamped files from auto-flush | Indexed and searchable; e.g. `memory/2026-03-23.md` |
@@ -260,18 +273,28 @@ All `.md` variants are chunked, embedded, and searchable via `memory_search`. `M
 Memory requires:
 
 - **PostgreSQL 15+** with the `pgvector` extension
-- An **embedding provider** configured (OpenAI, Anthropic, or compatible)
-- `memory: true` in agent config (enabled by default)
+- An **embedding provider** configured (OpenAI or an OpenAI-compatible provider that serves embeddings). Native Anthropic, Vertex, ChatGPT OAuth, Claude CLI, and ACP providers cannot be used for embeddings
+- `memory_config.enabled` not set to `false` on the agent (memory is enabled by default)
 
-Set `memory: false` in an agent's config to disable memory entirely for that agent — no reads, no writes, no auto-flush.
+To turn memory off for an agent, set its `memory_config`:
+
+```json
+{
+  "memory_config": { "enabled": false }
+}
+```
+
+This removes the memory instructions from the agent's system prompt. To take the memory tools away as well, add `memory_search` and `memory_get` to the `deny` list in the agent's `tools_config`.
 
 ## Team Memory Sharing
 
-When agents work as a [team](#agent-teams), team members can **read the leader's memory** as a fallback:
+When agents work as a [team](/teams-what-are-teams), team members can **read the leader's memory** while they work on a task dispatched by the team:
 
-- **`memory_search`**: Searches the member's own memory first. If no results, automatically falls back to the leader's memory and merges results.
+- **`memory_search`**: Always searches both the member's own memory and the leader's memory, and merges the results.
 - **`memory_get`**: Reads from the member's own memory first. If the file isn't found, falls back to the leader's memory.
-- **Writes are blocked**: Team members cannot save or modify memory files — only the team leader can write memory. Members attempting to write receive: *"memory is read-only for team members"*.
+- **Writes are blocked**: During a dispatched task, members cannot save or modify memory files — only the team leader can write memory. Members attempting to write receive: *"memory is read-only for team members"*.
+
+When a member chats with a user directly, outside a team task, none of this applies: it reads and writes its own memory as usual.
 
 This allows knowledge sharing within a team without duplication. The leader accumulates shared knowledge, and all members benefit from it automatically.
 
@@ -280,10 +303,10 @@ This allows knowledge sharing within a team without duplication. The leader accu
 | Problem | Solution |
 |---------|----------|
 | Memory search returns nothing | Check that pgvector extension is installed; verify embedding provider is configured |
-| Agent forgets things | Ensure `memory: true` in config; check if auto-compaction is running |
+| Agent forgets things | Ensure `memory_config.enabled` is not `false`; check if auto-compaction is running |
 | Irrelevant memories surfacing | Memory accumulates over time; consider clearing old memories via the API |
 | Episodic summaries not created | Verify consolidation workers are registered at startup; check event bus is running |
-| Dreaming worker never promotes | Check that ≥5 sessions have completed for the agent/user pair; review debounce logs |
+| Dreaming worker never promotes | Check that ≥5 unpromoted episodic summaries exist for the agent/user pair (usually one per session), and that `memory_config.dreaming.enabled` is not `false`; review debounce logs |
 | Passive channel memory not extracting | `passive_memory.enabled` is off, the conversation is not a group (group-only in v1), or the buffer has fewer than `min_messages`. Approved items also require review unless `review_mode` is disabled. |
 
 ## What's Next
